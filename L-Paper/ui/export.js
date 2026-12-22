@@ -8,11 +8,12 @@ const PCExport = (() => {
   let busy = false;
   let lastKind = "pdf";
   let lastSubmission = false;
+  let lastLineNumbers = false;
 
   const paperUrl = () => `/api/papers/${encodeURIComponent(state.paper.name)}`;
 
   /** → true when it compiled (列印 waits for it). */
-  async function run(kind = "pdf", submission = false) {
+  async function run(kind = "pdf", submission = false, lineNumbers = false) {
     if (!state.paper || busy) return false;
     // A paragraph being edited saves on blur; let that land first.
     const ta = document.querySelector(".para textarea");
@@ -20,10 +21,11 @@ const PCExport = (() => {
     busy = true;
     lastKind = kind;
     lastSubmission = submission;
+    lastLineNumbers = lineNumbers;
     show(kind, null);
     let r;
     // 投稿版 (and the LaTeX package) is refused while 待補 marks remain; the list jumps to each
-    try { r = await api(`${paperUrl()}/export`, { kind, final: submission }); }
+    try { r = await api(`${paperUrl()}/export`, { kind, final: submission, line_numbers: lineNumbers }); }
     catch (e) { r = { ok: false, errors: [{ message: e.message }] }; }
     busy = false;
     show(kind, r);
@@ -54,11 +56,13 @@ const PCExport = (() => {
     const b = el("button", "ex-at");
     b.append(el("span", "ex-sec", name), el("span", "", at));
     if (si >= 0) {
+      b.title = "點擊跳至該段落";
+      b.append(el("span", "ex-go", "↗"));
       b.onclick = () => {
         close();
         const pi = e.para ?? 0;
         select(si, pi);
-        PCLazy.jump(paraEl(si, pi) ?? document.getElementById(`sec-${si}`));
+        PCLazy.jump(paraEl(si, pi) ?? document.getElementById(`sec-${si}`), { block: "center", behavior: "smooth", highlight: true });
       };
     } else b.disabled = true;
     return b;
@@ -105,7 +109,7 @@ const PCExport = (() => {
         const fix = el("button", "small", "全部換成 LaTeX，再編譯");
         fix.onclick = async () => {
           fix.disabled = true;
-          try { await api(`${paperUrl()}/fix-unicode`, {}); await openPaper(state.paper.name); run(kind, lastSubmission); }
+          try { await api(`${paperUrl()}/fix-unicode`, {}); await openPaper(state.paper.name); run(kind, lastSubmission, lastLineNumbers); }
           catch (e) { LoreShell.toast(e.message, { err: true }); fix.disabled = false; }
         };
         ul.append(item("warn", "pdflatex 不認得的字元", [fix]));

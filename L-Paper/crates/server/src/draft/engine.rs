@@ -46,6 +46,9 @@ pub struct Live<'a> {
 #[async_trait]
 impl Engines for Live<'_> {
     fn candidates(&self, task: &str, picked: Option<&str>) -> Vec<String> {
+        if self.llm.local_only {
+            return vec![picked.unwrap_or("local:managed").to_owned()];
+        }
         // the shared routing (engine.toml: class routes, overrides); a pick is the only one
         self.table.candidates_for(task, &picked.map(lore_llm::RouteOptions::only).unwrap_or_default())
     }
@@ -206,6 +209,7 @@ pub async fn record(e: &dyn Engines, key_value: &str, lens: &Lens, records: &str
         }
         Some(b) => record_in_pieces(e, &c, b, key_value, lens, records, material).await,
     })?;
+    fb::check_labelled(records, &r.experiments)?;
     fb::flag_unfound_numbers(&mut r.tables, records);
     Ok((r, used))
 }

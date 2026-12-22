@@ -83,10 +83,30 @@ html, body { height: 100%; }
   padding: 0 32px;
 }
 .paper {
+  position: relative;
   width: min(680px, 100%); margin: 0 auto; min-height: 880px;
   background: var(--paper); color: var(--paper-ink);
   padding: 72px 76px; box-shadow: 0 10px 40px #0005;
   font: 400 15px/1.7 var(--serif);
+}
+.paper-linenos {
+  position: absolute; left: 0; top: 0; width: 62px; height: 100%;
+  pointer-events: none; user-select: none;
+}
+.paper-linenos .lineno {
+  position: absolute; right: 14px;
+  font: 400 11px/1.7 var(--mono); color: #9a9aa3;
+  font-variant-numeric: tabular-nums;
+}
+.statusbar .lineno-btn {
+  background: none; border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 9px; font: 500 12px var(--sans); color: var(--muted);
+  cursor: pointer; white-space: nowrap;
+}
+.statusbar .lineno-btn:hover { border-color: var(--line-strong); color: var(--text); }
+.statusbar .lineno-btn.on {
+  border-color: var(--accent-text); color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .paper h1 { font: 600 22px/1.3 var(--serif); margin: 0 0 24px; }
 .para { margin: 0 0 14px; padding: 2px 6px; margin-left: -6px; margin-right: -6px; border-radius: 3px; cursor: text; text-align: justify; hyphens: auto; }
@@ -546,11 +566,12 @@ table.plan .src { color: var(--faint); font-size: 11px; }
 .ex-list li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding-left: 10px; border-left: 2px solid var(--line-strong); font-size: 12.5px; }
 .ex-list li.err { border-color: var(--err); }
 .ex-list li.warn { border-color: var(--warn); }
-.ex-list .ex-ctx, .ex-list code.ex-hint { font: 11.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-.ex-list .ex-hint { color: var(--faint); font-size: 11.5px; }
-.ex-list .ex-at { justify-self: start; max-width: 100%; display: flex; gap: 6px; white-space: nowrap; background: none; border: 0; padding: 0; font: 500 11.5px var(--mono); color: var(--accent-text); cursor: pointer; }
+.ex-list .ex-ctx, .ex-list code.ex-hint { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.ex-list .ex-hint { color: var(--text); font-size: 12.5px; line-height: 1.45; }
+.ex-list .ex-at { justify-self: start; max-width: 100%; display: flex; gap: 6px; white-space: nowrap; background: none; border: 0; padding: 0; font: 500 12px var(--mono); color: var(--accent-text); cursor: pointer; }
 .ex-list .ex-at .ex-sec { overflow: hidden; text-overflow: ellipsis; }
 .ex-list .ex-at :last-child { flex: none; }
+.ex-list .ex-at .ex-go { opacity: .8; }
 .ex-list .ex-at:disabled { color: var(--faint); cursor: default; }
 .ex-list .ex-at:not(:disabled):hover { text-decoration: underline; }
 

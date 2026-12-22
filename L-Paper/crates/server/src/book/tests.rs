@@ -246,6 +246,8 @@ async fn a_book_from_a_paper_end_to_end() {
     assert_eq!(v["state"], "review");
     let rv = &v["review"];
     assert_eq!(rv["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(rv["prerequisites"], json!([["InfoNCE","cosine similarity"]]));
+    assert!(rv["chapters"][0]["goal"].is_string());
     assert!(rv["chapters"].as_array().unwrap().iter().all(|c| c["found"].is_array()), "追一層 per chapter");
     assert_eq!(rv["suggestions"].as_array().unwrap().len(), 1, "a suggestion on a row that is not there is dropped");
     assert_eq!(rv["license"], "cc-by");
@@ -256,7 +258,7 @@ async fn a_book_from_a_paper_end_to_end() {
     assert!(s.http.urls().iter().any(|u| u.contains("/api/papers/import")), "the import was tried from the server");
 
     // the author keeps both chapters, the second one deeper and renamed
-    js.submit(&job, "review", json!({ "chapters": [{ "id": "c1", "depth": "brief" }, { "id": "c2", "title": "The InfoNCE loss, step by step", "depth": "deep" }] })).unwrap();
+    js.submit(&job, "review", json!({ "chapters": [{ "id": "c1", "depth": "brief" }, { "id": "c2", "title": "The InfoNCE loss, step by step", "goal":"Which comparison matters?", "depth": "deep" }] })).unwrap();
     until(&job, "done").await;
 
     let w: write::WriteOut = serde_json::from_value(job.output("write").unwrap()).unwrap();
@@ -270,6 +272,7 @@ async fn a_book_from_a_paper_end_to_end() {
     let text: String = pc_core::paper::section_files(&book).iter().map(|f| std::fs::read_to_string(book.join("sections").join(f)).unwrap()).collect::<Vec<_>>().join("\n");
     // the typed reference was asked again once
     assert_eq!(s.model.asked(TASK_CHAPTER).len(), 3);
+    assert!(s.model.asked(TASK_CHAPTER).iter().any(|(_, prompt)| prompt.contains("Goal: Which comparison matters?")));
     assert!(s.model.asked(TASK_CHAPTER).iter().all(|(sys, _)| sys.contains("style rules: follow them") && sys.contains("Define each abbreviation at first use.")));
     assert!(!text.contains("Section 2") && !text.contains("made-up2020") && !text.contains("%%FIGURE"), "{text}");
     assert!(text.contains("\\term{cosine similarity}{餘弦相似度}") && text.contains("\\sidenote{"));

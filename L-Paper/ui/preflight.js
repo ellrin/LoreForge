@@ -165,6 +165,15 @@ const PCPreflight = (() => {
           });
         }
 
+        // 999 also occurs as a real count. Review standalone values without
+        // treating decimal or thousands groups as placeholders.
+        for (const m of clean.matchAll(/\b999\b/g)) {
+          const i = m.index;
+          if (/(?:\d,|\.)$/.test(clean.slice(0, i)) || /^[.,]\d/.test(clean.slice(i + 3))) continue;
+          todos.push({ si, pi, section: secName, message: "請確認 999 是實際數值或待補標記",
+            snippet: snippetAround(clean, i, 3) });
+        }
+
         // 6. Unbalanced $ or \begin / \end
         const synIssues = checkUnbalancedSyntax(clean);
         for (const msg of synIssues) {
@@ -197,7 +206,7 @@ const PCPreflight = (() => {
       { id: "undefined_ref", title: "未定義的 \\ref / \\eqref", severity: "err", items: undefinedRefs },
       { id: "unbalanced_syntax", title: "未成對的 $ 或環境標籤", severity: "err", items: unbalanced },
       { id: "orphan_float", title: "未被正引用的孤兒圖表", severity: "warn", items: orphanFloats },
-      { id: "todo_marker", title: "殘留待補標記（TODO / 待補）", severity: "warn", items: todos },
+      { id: "todo_marker", title: "待確認標記（TODO / 待補 / 999）", severity: "warn", items: todos },
       { id: "empty_section", title: "空白章節", severity: "warn", items: emptySections },
     ];
 

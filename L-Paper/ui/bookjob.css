@@ -110,3 +110,12 @@
 .bkj-cards { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; grid-column: span 5; }
 .bkj-left button.chip { cursor: pointer; }
 .bkj-left button.chip:hover { border-color: var(--accent-text); }
+
+.bkj-goal { grid-column: 4 / -1; display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 4px 8px; padding-left: 6px; color: var(--muted); font-size: 12px; }
+.bkj-goal .ti { font-weight: 400; }
+.bkj-gap { grid-column: 1 / -1; color: var(--warn); overflow-wrap: anywhere; }
+.bkj-body.wide .bkj-chapters .row { min-width: 0; }
+@media (max-width: 600px) {
+  .bkj-goal { grid-column: 1 / -1; }
+  .bkj-chapters .row { grid-template-columns: 18px 22px 22px minmax(0,1fr); }
+}

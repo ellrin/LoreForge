@@ -640,30 +640,14 @@ fn decl_field_for_heading<'a>(heading: &str, decl: &'a Declarations) -> Option<(
     }
 }
 
-fn mentions_institution(s: &str) -> bool {
-    let low = s.to_lowercase();
-    [
-        "hospital",
-        "university",
-        "medical center",
-        "medical centre",
-        "institute",
-        "chang gung",
-        "department of",
-        "clinic",
-        "college of",
-        "school of medicine",
-    ]
-    .iter()
-    .any(|k| low.contains(k))
-}
-
 fn format_decl_body(key: &str, text: &str, identifying: bool, anonymous: bool) -> String {
     let t = text.trim();
     if !anonymous || t.contains("\\blinded{") {
         return t.to_string();
     }
-    let should_blind = identifying || (key == "data_availability" && mentions_institution(t));
+    // A public keyword list cannot reliably recognise the author’s institution,
+    // dataset name or repository URL. Blind this statement in the anonymous copy.
+    let should_blind = identifying || key == "data_availability";
     if should_blind {
         format!("\\blinded{{{t}}}{{Removed for blind review.}}")
     } else {
@@ -1494,9 +1478,9 @@ mod tests {
             ethics_approval: "Approved by the Institutional Review Board (IRB No. 999).".into(),
             consent_to_participate: "Informed consent was waived due to the retrospective design.".into(),
             consent_to_publish: "Not applicable.".into(),
-            data_availability: "The dataset from Chang Gung Memorial Hospital is available upon reasonable request.".into(),
+            data_availability: "The dataset from Example City Hospital is available upon reasonable request.".into(),
             code_availability: "Source code will be made available upon publication.".into(),
-            author_contributions: "S.-L.C. designed the methodology; M.L. performed clinical validation.".into(),
+            author_contributions: "E.-A.E. designed the methodology; M.L. performed clinical validation.".into(),
         };
 
         let out = apply_declarations(sn, &decl, true, false);
@@ -1512,7 +1496,7 @@ mod tests {
         let ca_pos = out.find("\\bmhead{Code Availability}").unwrap();
         let ac_pos = out.find("\\bmhead{Author Contributions}").unwrap();
         assert!(da_pos < ca_pos && ca_pos < ac_pos, "{out}");
-        assert!(out.contains("\\bmhead{Data Availability}\n\\blinded{The dataset from Chang Gung Memorial Hospital"), "institution-mentioning Data Availability blinded: {out}");
+        assert!(out.contains("\\bmhead{Data Availability}\n\\blinded{The dataset from Example City Hospital"), "institution-mentioning Data Availability blinded: {out}");
         assert!(out.contains("\\bmhead{Code Availability}\nSource code will be made available upon publication."), "{out}");
         assert!(out.contains("%% Keep this comment before bib\n\\bibliography{sn-bibliography,pc-refs}"), "{out}");
 

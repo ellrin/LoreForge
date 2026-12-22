@@ -660,7 +660,7 @@ mod tests {
 
     fn people() -> (Vec<Person>, Vec<Affiliation>) {
         let authors = vec![
-            Author { id: "A001".into(), given: "Shang-Lin".into(), family: "Chung".into(), email: "me@u.edu".into(), orcid: "0000-0001-2345-6789".into(), affiliations: vec!["F001".into()], ..Default::default() },
+            Author { id: "A001".into(), given: "Example-A".into(), family: "Ellrin".into(), email: "me@u.edu".into(), orcid: "0000-0001-2345-6789".into(), affiliations: vec!["F001".into()], ..Default::default() },
             Author { id: "A002".into(), given: "Mei".into(), family: "Lin".into(), affiliations: vec!["F002".into(), "F001".into()], ..Default::default() },
         ];
         let affils = vec![
@@ -713,7 +713,7 @@ mod tests {
         let main = "\\documentclass{sn-jnl}\n\\begin{document}\n\\title[T]{T}\n\\author*[1,2]{\\fnm{First} \\sur{Author}}\\email{x@y}\n\\equalcont{eq}\n\\affil*[1]{\\orgdiv{D}, \\orgname{O}}\n\\affil[2]{\\orgname{O2}}\n\n\\abstract{A.}\n\\maketitle\n\\end{document}\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\author*[1]{\\fnm{Shang-Lin} \\sur{Chung}}\\email{me@u.edu}\n\\equalcont{"), "{out}");
+        assert!(out.contains("\\author*[1]{\\fnm{Example-A} \\sur{Ellrin}}\\email{me@u.edu}\n\\equalcont{"), "{out}");
         assert!(out.contains("\\author[2,1]{\\fnm{Mei} \\sur{Lin}}\n"));
         assert!(out.contains("\\affil*[1]{\\orgdiv{Dept. of CS \\& IE}, \\orgname{National U}, \\orgaddress{\\city{Taipei}, \\country{Taiwan}}}"));
         assert!(out.contains("\\affil[2]{\\orgname{City Hospital}, \\orgaddress{\\country{Taiwan}}}\n\n\\abstract{A.}"));
@@ -726,7 +726,7 @@ mod tests {
         let main = "\\documentclass{cas-dc}\n\\begin{document}\n\\title [mode = title]{}\n\\tnotemark[1]\n\\author[1]{}\n\\cormark[1]\n\\ead{}\n\\affiliation[1]{organization={},\n            city={}}\n\\cortext[1]{Corresponding author}\n\\fntext[1]{}\n\\begin{abstract}\nA\n\\end{abstract}\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\tnotemark[1]\n\\author[1]{Shang-Lin Chung}[orcid=0000-0001-2345-6789]\n\\cormark[1]\n\\fnmark[1]\n\\ead{me@u.edu}\n"), "{out}");
+        assert!(out.contains("\\tnotemark[1]\n\\author[1]{Example-A Ellrin}[orcid=0000-0001-2345-6789]\n\\cormark[1]\n\\fnmark[1]\n\\ead{me@u.edu}\n"), "{out}");
         assert!(out.contains("\\affiliation[2]{organization={City Hospital}, country={Taiwan}}\n\\cortext[1]{Corresponding author}\n\\fntext[1]{These"));
         assert!(out.contains("\\fntext[1]{These authors contributed equally to this work.}\n\\begin{abstract}"));
         assert_eq!(out.matches("\\cortext").count(), 1);
@@ -737,7 +737,7 @@ mod tests {
         let main = "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{}\n\\author{} \n\\affiliation{organization={},\n            country={}}\n\\begin{abstract}\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\author[1]{Shang-Lin Chung\\corref{cor1}\\fnref{eq1}}\n\\ead{me@u.edu}\n\\author[2,1]{Mei Lin\\fnref{eq1}}\n"), "{out}");
+        assert!(out.contains("\\author[1]{Example-A Ellrin\\corref{cor1}\\fnref{eq1}}\n\\ead{me@u.edu}\n\\author[2,1]{Mei Lin\\fnref{eq1}}\n"), "{out}");
         assert!(out.contains("\\cortext[cor1]{Corresponding author}\n\\fntext[eq1]{"));
         assert!(out.contains(" \n\\begin{abstract}") || out.contains("}\n\\begin{abstract}"));
     }
@@ -747,8 +747,8 @@ mod tests {
         let main = "\\documentclass[journal]{IEEEtran}\n\\begin{document}\n\\title{T}\n\\author{Michael~Shell,~\\IEEEmembership{Member}\n\\thanks{M. Shell was with GT.}}\n\\markboth{J}{S}\n\\maketitle\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\author{Shang-Lin Chung and Mei Lin\n\\thanks{Shang-Lin Chung is with Dept. of CS \\& IE, National U, Taipei, Taiwan (e-mail: me@u.edu).}\n\\thanks{Mei Lin is with City Hospital, Taiwan.}"), "{out}");
-        assert!(out.contains("\\thanks{Corresponding author: Shang-Lin Chung (e-mail: me@u.edu).}}\n\\markboth"));
+        assert!(out.contains("\\author{Example-A Ellrin and Mei Lin\n\\thanks{Example-A Ellrin is with Dept. of CS \\& IE, National U, Taipei, Taiwan (e-mail: me@u.edu).}\n\\thanks{Mei Lin is with City Hospital, Taiwan.}"), "{out}");
+        assert!(out.contains("\\thanks{Corresponding author: Example-A Ellrin (e-mail: me@u.edu).}}\n\\markboth"));
         assert!(!out.contains("Shell"));
     }
 
@@ -757,7 +757,7 @@ mod tests {
         let main = "\\documentclass[conference]{IEEEtran}\n\\begin{document}\n\\title{T}\n\\author{\\IEEEauthorblockN{M}\n\\IEEEauthorblockA{GT}\n\\and\n\\IEEEauthorblockN{H}\n\\IEEEauthorblockA{Fox}}\n\\maketitle\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\author{\\IEEEauthorblockN{Shang-Lin Chung}\n\\IEEEauthorblockA{\\textit{Dept. of CS \\& IE} \\\\\n\\textit{National U} \\\\\nTaipei, Taiwan \\\\\nme@u.edu}\n\\and\n\\IEEEauthorblockN{Mei Lin}\n\\IEEEauthorblockA{\\textit{City Hospital} \\\\\nTaiwan}}\n\\maketitle"), "{out}");
+        assert!(out.contains("\\author{\\IEEEauthorblockN{Example-A Ellrin}\n\\IEEEauthorblockA{\\textit{Dept. of CS \\& IE} \\\\\n\\textit{National U} \\\\\nTaipei, Taiwan \\\\\nme@u.edu}\n\\and\n\\IEEEauthorblockN{Mei Lin}\n\\IEEEauthorblockA{\\textit{City Hospital} \\\\\nTaiwan}}\n\\maketitle"), "{out}");
     }
 
     #[test]
@@ -765,8 +765,8 @@ mod tests {
         let main = "\\documentclass[runningheads]{llncs}\n\\begin{document}\n\\title{T}\n\\titlerunning{T}\n\\author{First Author\\inst{1} \\and Second Author\\inst{2}}\n\\authorrunning{F. Author et al.}\n\\institute{I1 \\and I2}\n\\maketitle\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\titlerunning{T}\n\\author{Shang-Lin Chung\\inst{1}\\orcidID{0000-0001-2345-6789}\\thanks{Corresponding author}\\thanks{These authors contributed equally to this work.} \\and\nMei Lin\\inst{2,1}\\thanks{"), "{out}");
-        assert!(out.contains("\\authorrunning{S. Chung and M. Lin}\n\\institute{Dept. of CS \\& IE, National U, Taipei, Taiwan\\\\\n\\email{me@u.edu} \\and\nCity Hospital, Taiwan}\n\\maketitle"));
+        assert!(out.contains("\\titlerunning{T}\n\\author{Example-A Ellrin\\inst{1}\\orcidID{0000-0001-2345-6789}\\thanks{Corresponding author}\\thanks{These authors contributed equally to this work.} \\and\nMei Lin\\inst{2,1}\\thanks{"), "{out}");
+        assert!(out.contains("\\authorrunning{E. Ellrin and M. Lin}\n\\institute{Dept. of CS \\& IE, National U, Taipei, Taiwan\\\\\n\\email{me@u.edu} \\and\nCity Hospital, Taiwan}\n\\maketitle"));
     }
 
     #[test]
@@ -774,7 +774,7 @@ mod tests {
         let main = "\\documentclass{article}\n\\title{T}\n\\author{First Author\\\\\nInstitution1\\\\\n{\\tt\\small a@b}\n\\and\nSecond Author\n}\n\\begin{document}\n\\maketitle\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.contains("\\author{Shang-Lin Chung\\thanks{Corresponding author.}\\thanks{Equal contribution.}\\\\\nDept. of CS \\& IE\\\\\nNational U\\\\\nTaipei, Taiwan\\\\\n{\\tt\\small me@u.edu}\n\\and\nMei Lin"), "{out}");
+        assert!(out.contains("\\author{Example-A Ellrin\\thanks{Corresponding author.}\\thanks{Equal contribution.}\\\\\nDept. of CS \\& IE\\\\\nNational U\\\\\nTaipei, Taiwan\\\\\n{\\tt\\small me@u.edu}\n\\and\nMei Lin"), "{out}");
         assert!(out.contains("}\n\\begin{document}\n\\maketitle"));
         let neurips = "\\documentclass{article}\n\\title{T}\n\\author{A \\\\ \\texttt{a} \\And B}\n\\begin{document}\n";
         assert!(apply(neurips, &p, &a).contains("\n\\And\nMei Lin"));
@@ -785,7 +785,7 @@ mod tests {
         let main = "\\documentclass{article}\n\\title{T}\n\\begin{document}\n\\maketitle\n";
         let (p, a) = people();
         let out = apply(main, &p, &a);
-        assert!(out.starts_with("\\documentclass{article}\n\\title{T}\n\\author{Shang-Lin Chung"), "{out}");
+        assert!(out.starts_with("\\documentclass{article}\n\\title{T}\n\\author{Example-A Ellrin"), "{out}");
     }
 
     #[test]

@@ -330,6 +330,9 @@ pub fn apply_review(plan: &Plan, review: &Value) -> Plan {
         if let Some(t) = r["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
             c.title = t.to_string();
         }
+        if let Some(goal) = r["goal"].as_str() {
+            c.goal = goal.trim().to_string();
+        }
         if let Some(d) = r["depth"].as_str().filter(|d| DEPTHS.contains(d)) {
             c.depth = d.to_string();
         }
@@ -375,6 +378,16 @@ mod tests {
         assert_eq!((p.chapters[0].id.as_str(), p.chapters[0].depth.as_str(), p.chapters[0].terms.len()), ("c1", "standard", 2));
         assert!(p.chapters[0].figures.is_empty(), "no paper figure without the licence, no empty plot");
         assert_eq!(clean(&v, &m, true).chapters[0].figures.len(), 1);
+    }
+
+    #[test]
+    fn review_distinguishes_edits_from_omitted_goals() {
+        let mut pl = Plan { chapters: vec![ch("c1", &[])], ..Default::default() };
+        pl.chapters[0].goal = "previous".into();
+        let reviewed = |row| apply_review(&pl, &json!({"chapters":[row]})).chapters[0].goal.clone();
+        assert_eq!(reviewed(json!({"id":"c1"})), "previous");
+        assert_eq!(reviewed(json!({"id":"c1","goal":" Why? "})), "Why?");
+        assert_eq!(reviewed(json!({"id":"c1","goal":""})), "");
     }
 
     #[test]

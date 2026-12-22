@@ -189,8 +189,8 @@
   const MM_PT = 72 / 25.4;
   const frame = (mm) => { const w = Math.round((mm ?? 175) * MM_PT * 10) / 10; return [w, Math.round((w * 300) / 496)]; };
 
-  async function create() {
-    const sourceP = sourceWithTimeout(800);
+  async function create(seed = null) {
+    const sourceP = seed?.dsl ? Promise.resolve("") : sourceWithTimeout(800);
     const macrosP = loadMacros(true);
     const widthP = Promise.resolve(window.PCPage?.width?.()).catch(() => null);
     try { await load(); } catch (e) { LoreShell.toast(e.message, { err: true }); return null; }
@@ -199,6 +199,8 @@
     await LoreFlow.edit({
       target: "paper",
       title: "新流程圖",
+      localOnly: !!seed?.localOnly,
+      ...(seed?.dsl ? { spec: { ...seed.look, lore_flow: 1, dsl: seed.dsl, frame: frame(pageWidth) } } : {}),
       api: "/flow/api",
       doc: state.paper.name,
       frame: frame(pageWidth),

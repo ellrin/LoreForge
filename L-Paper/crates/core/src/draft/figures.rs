@@ -150,7 +150,7 @@ pub fn schema() -> Value {
 pub fn prompt(context: &str, venue: &str, targets: Option<([usize; 2], [usize; 2])>) -> Prompt {
     let aim = match targets {
         Some((f, t)) => format!("Aim for {}–{} figures and {}–{} tables in total, counting those already in the paper.", f[0], f[1], t[0], t[1]),
-        None => "Propose what the argument needs, usually 4–7 figures and 2–4 tables.".into(),
+        None => "Propose only what the argument needs.".into(),
     };
     let system = format!(
         "You plan the figures and tables of a research paper from the study's experiment record, before the paper \
@@ -160,24 +160,12 @@ For each item give: `kind` figure or table; `label` (fig:short-name or tab:short
 (what is shown, no results); `supports` = which point of the argument it carries (繁體中文); `evidence` = ids of \
 the record items it is made from (experiments E…, results tables R…, timeline steps T…, the author's thoughts H…, \
 pending results P…), only ids listed below; `tool` = flow (a workflow or pipeline diagram), plot (a chart from \
-numbers), table, or image (the author's own pictures: example images, Grad-CAM heatmaps); `options` = 2 or 3 ways \
-to draw it, short and concrete (\"AUROC bars with 95% CI per finding\" vs \"ROC curves, one panel per site\"), in \
+numbers), table, or image (the author's pictures). Give 2 or 3 concrete `options` in \
 繁體中文; `pending` = pending ids it waits for; `existing` = the label of a table or figure already in the paper \
 when the item is that one (keep it), else \"\".\n\
 Figure 1 follows the journal's habit when it fits the study. Do not plan a figure the record cannot fill, except \
 a workflow diagram of the method.\n\
-- NO REDUNDANCY: Never plan both a `table` and a `plot` figure that present the exact same primary dataset and metric \
-(for example, if `R2` is already planned as a Table of model AUROCs, do NOT also plan a bar chart plotting those exact \
-same AUROCs). Instead, either present a genuinely complementary angle (such as per-class breakdown, subgroup analysis, \
-ablation delta, calibration curve, or confidence/rank interval comparison), OR plan a qualitative multi-panel comparison figure.\n\
-- QUALITATIVE COMPARISON GRIDS: When the study record or venue blueprint calls for qualitative visualization (e.g., \
-Grad-CAM heatmaps, attention overlays, failure cases, or representative imaging examples), plan a structured multi-panel \
-comparison grid (`tool: \"image\"`) explicitly specifying both the rows (representative cases, e.g., Pneumothorax, \
-Hemothorax, Failure case) and the columns (e.g., Original CXR, Ground Truth / CT, Baseline / Proxy, Fine-tuned Model \
-Grad-CAM) in the caption/options so the multi-panel scaffold is immediately drop-in ready.\n\
-- NO RAW SEED JARGON: Never frame a figure title, label, or caption around internal lab-notebook \"seed\" trials \
-(e.g., avoid `fig:three-seed-stability` or raw per-seed values). Frame multi-run experiments using formal academic \
-terminology (e.g., `fig:run-stability` or paired differences across independent runs with aggregated Mean and 95% CI).\n\
+Avoid repeating the same comparison in a table and a plot. For a workflow, name inputs, transformations and outputs in order, reuse the paper’s variable names and explain each branch. For a plot, identify axes, units and the comparison. Never invent values or uncertainty to meet a count target.\n\
 Reply with JSON only."
     );
     let mut user = context.to_string();
@@ -241,8 +229,18 @@ pub fn parse(reply: &str, known: &BTreeSet<String>, pending: &[String], paper_la
         let tool = it.tool.trim().to_lowercase();
         it.tool = if TOOLS.contains(&tool.as_str()) { tool } else if it.kind == "table" { "table".into() } else { "plot".into() };
         let before = it.evidence.len();
-        it.evidence.retain(|e| known.contains(e.trim()));
-        it.pending.retain(|p| pending.contains(p));
+        let mut seen = BTreeSet::new();
+        let mut missing = false;
+        it.evidence.retain_mut(|e| {
+            *e = e.trim().to_owned();
+            missing |= !known.contains(e);
+            known.contains(e) && seen.insert(e.clone())
+        });
+        seen.clear();
+        it.pending.retain_mut(|p| {
+            *p = p.trim().to_owned();
+            pending.contains(p) && seen.insert(p.clone())
+        });
         for p in it.evidence.iter().filter(|e| pending.contains(e)).cloned().collect::<Vec<_>>() {
             if !it.pending.contains(&p) {
                 it.pending.push(p);
@@ -253,6 +251,9 @@ pub fn parse(reply: &str, known: &BTreeSet<String>, pending: &[String], paper_la
         it.warnings.clear();
         if it.evidence.is_empty() && it.tool != "flow" && it.existing.is_empty() {
             it.warnings.push(if before > 0 { "引用的紀錄項目不存在：先確認資料從哪裡來".into() } else { "紀錄裡找不到這張的資料".into() });
+        }
+        if missing && !it.evidence.is_empty() {
+            it.warnings.push("部分引用的紀錄不存在，請核對這張圖表的資料來源".into());
         }
         it.status = Status::Proposed;
         it.chosen = None;
@@ -280,7 +281,8 @@ pub fn reconcile(sess: &mut Session) {
         .collect();
     let Some(plan) = sess.figures.as_mut() else { return };
     for it in plan.items.iter_mut() {
-        it.claims = claims.iter().filter(|(_, ids, ev)| it.evidence.iter().any(|e| ids.contains(e)) || ev.contains(&it.label)).map(|(id, _, _)| id.clone()).collect();
+        it.claims = claims.iter().filter(|(_, ids, ev)| it.evidence.iter().any(|e| ids.contains(e)) || ev.split(|ch: char| !ch.is_ascii_alphanumeric() && !"_-:.".contains(ch))
+            .any(|word| word.trim_end_matches('.') == it.label)).map(|(id, _, _)| id.clone()).collect();
         it.warnings.retain(|w| !w.starts_with("沒有主張"));
         if it.claims.is_empty() && it.kept() && it.tool != "flow" && !claims.is_empty() {
             it.warnings.push("沒有主張用到這張：刪掉，或在論述裡補上它要支持的點".into());
@@ -541,6 +543,20 @@ mod tests {
     }
 
     #[test]
+    fn evidence_ids_are_canonical_and_labels_match_whole_tokens() {
+        let reply = REPLY.replace(r#""E2","R1","E9""#, r#"" E2 ","E2","E9""#);
+        let items = parse(&reply, &known(), &[], &[]).unwrap();
+        assert_eq!(items[1].evidence, ["E2"]);
+        assert!(!items[1].warnings.is_empty());
+        let mut s = Session { figures: Some(FigurePlan { items, ..Default::default() }),
+            claims: vec![Claim { id: "c".into(), evidence: "see fig:auc-2.".into(), ..Default::default() }], ..Default::default() };
+        reconcile(&mut s);
+        let p = s.figures.unwrap();
+        assert!(p.items[1].claims.is_empty());
+        assert_eq!(p.items[3].claims, ["c"]);
+    }
+
+    #[test]
     fn counts_claims_and_the_drafts() {
         let mut s = Session::default();
         let items = parse(REPLY, &known(), &["P1".into()], &["tab:main".into()]).unwrap();
@@ -678,7 +694,7 @@ mod tests {
     fn the_prompt_carries_the_journal_and_the_targets() {
         let p = prompt("CONTEXT", "Figure 1 is usually: study workflow", Some(([4, 7], [2, 4])));
         assert!(p.system.contains("Aim for 4–7 figures and 2–4 tables") && p.user.contains("Figure 1 is usually") && p.user.starts_with("CONTEXT"));
-        assert!(p.system.contains("NO REDUNDANCY") && p.system.contains("QUALITATIVE COMPARISON GRIDS"));
+        assert!(p.system.contains("Avoid repeating") && p.system.contains("variable names"));
         assert_eq!(schema()["type"], "object");
     }
 }

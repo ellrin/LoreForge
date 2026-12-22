@@ -648,7 +648,9 @@ const PCDocxView = (() => {
     };
     d.addEventListener("keydown", pass, true);
     for (const t of ["mousedown", "mouseup", "keydown", "keyup", "selectionchange"]) {
-      d.addEventListener(t, () => document.dispatchEvent(new Event(t)));
+      // Selection observers need a notification only. Do not send the shortcut
+      // twice or pass a generic Event without key/code to the keyboard handlers.
+      d.addEventListener(t, () => document.dispatchEvent(t.startsWith("key") ? new KeyboardEvent(t) : new Event(t)));
     }
     cur.offs.push(() => { try { d.removeEventListener("keydown", pass, true); } catch {} });
   }

@@ -6,7 +6,7 @@
 //! missing administrative/IRB/grant numbers, and `\blinded{...}{Removed for
 //! blind review.}` when the venue has `anonymous = true`).
 
-use pc_core::authors::{self, Affiliation, Author, PaperAuthor};
+use pc_core::authors::{self, Author, PaperAuthor};
 use pc_core::compose::{self, Prompt};
 use pc_core::draft::pending as pd;
 use pc_core::draft::prompts as dp;
@@ -93,15 +93,15 @@ pub(crate) fn prompt(
     let kmin = kmin.max(1);
     let kmax = kmax.max(kmin);
     let system = format!(
-        "You generate publication-grade front matter and Springer Nature / JIIM backmatter declarations for a \
+        "You generate publication-grade front matter and backmatter declarations for a \
 research manuscript targeting {journal_name}.\n\
 Return strict JSON with these fields:\n\
 1. `title`: a crisp, accurate English scientific title (at most 18 words), grounded strictly in the actual \
 methods and findings below. No hype words, no trailing period, never \"Article Title\".\n\
 2. `short_title`: a clean running-header short title (at most 50 characters, no square brackets `[` or `]`).\n\
-3. `keywords`: between {kmin} and {kmax} MeSH or medical-imaging-informatics keywords (concise noun phrases, \
+3. `keywords`: between {kmin} and {kmax} field-appropriate keywords (concise noun phrases, \
 no duplicates, never template placeholders like \"keyword1\").\n\
-4. Springer Nature Declarations & Acknowledgements (1–3 formal English sentences each):\n\
+4. Declarations & Acknowledgements (1–3 formal English sentences each):\n\
    - `acknowledgements`: brief acknowledgement of clinical/technical support (or \"Not applicable.\" if none).\n\
    - `funding`: funding statement; use `999` directly for any missing grant number (e.g., \"Grant No. 999\").\n\
    - `competing_interests`: formal conflict-of-interest statement (e.g., \"The authors declare no competing interests.\").\n\
@@ -111,11 +111,11 @@ missing IRB or protocol approval number (e.g., \"IRB No. 999\").\n\
    - `consent_to_publish`: consent to publish statement (e.g., \"Not applicable.\" for de-identified retrospective imaging).\n\
    - `data_availability`: concise statement on public/institutional dataset availability.\n\
    - `code_availability`: concise statement on code availability upon publication or reasonable request.\n\
-   - `author_contributions`: CRediT-style author contribution statement using the real author initials listed \
+   - `author_contributions`: CRediT-style author contribution statement using only the exact AUTHOR[n] tokens listed \
 in `Authors` below (never invent fictional authors; if no authors are provided, write a concise placeholder \
 statement referencing `999`).\n\
 Rules:\n\
-- Use `999` directly for any missing administrative number (IRB number, grant number, registry ID, or pending count).\n\
+- Never infer ethics approval, consent, funding, author roles or absence of conflicts. If the author has not confirmed a declaration, mark it for author review. Use `999` directly for any missing administrative number (IRB number, grant number, registry ID, or pending count).\n\
 - NEVER emit \\pending{{...}}, \\pendingdep{{...}}, `?`, `TBD`, or bracketed placeholders like `[Funding.]`.\n\
 - Do NOT wrap text in \\blinded{{...}}; blind-review wrapping is applied automatically in code.\n\
 Reply with JSON only."
@@ -166,7 +166,7 @@ Reply with JSON only."
     Prompt { system, user }
 }
 
-/// Format initials for CRediT statements (e.g., `"Shang-Lin"`, `"Chung"` → `"S.-L.C."`).
+/// Format initials for CRediT statements (e.g., `"Example-A"`, `"Ellrin"` → `"E.-A.E."`).
 fn author_initials(given: &str, family: &str) -> String {
     let mut out = String::new();
     for part in given.split_whitespace() {
@@ -185,91 +185,43 @@ fn author_initials(given: &str, family: &str) -> String {
     out
 }
 
-/// Build a concise human-readable description of the paper's real authors from
-/// `paper.toml`, `profile/authors.csv`, `profile/affiliations.csv`, and (as fallback) `main.tex`.
-pub(crate) fn describe_authors_from(
-    chosen: &[PaperAuthor],
-    authors: &[Author],
-    affils: &[Affiliation],
-    main: &str,
-) -> String {
-    let effective: Vec<PaperAuthor> = if !chosen.is_empty() {
-        chosen.to_vec()
-    } else if !authors.is_empty() {
-        authors::match_block(main, authors)
-    } else {
-        Vec::new()
-    };
-
+/// Only positional flags cross the model boundary. Names, free-form roles,
+/// notes, affiliations and even initials stay on this side of the request.
+fn author_tokens(chosen: &[PaperAuthor], authors: &[Author], main: &str) -> (String, Vec<String>) {
+    let effective = if chosen.is_empty() { authors::match_block(main, authors) } else { chosen.to_vec() };
+    let mut initials = Vec::new();
     let mut lines = Vec::new();
     for (idx, pa) in effective.iter().enumerate() {
-        let Some(a) = authors.iter().find(|x| x.id == pa.id) else {
-            continue;
-        };
-        let full = a.name();
-        let init = author_initials(&a.given, &a.family);
-        let mut tags = Vec::new();
-        if idx == 0 {
-            tags.push("first author".to_string());
-        }
-        if pa.corresponding {
-            tags.push("corresponding author".to_string());
-        }
-        if pa.equal {
-            tags.push("equal contribution".to_string());
-        }
-        if !a.role.trim().is_empty() {
-            tags.push(format!("role: {}", a.role.trim()));
-        }
-        if !a.note.trim().is_empty() {
-            tags.push(a.note.trim().to_string());
-        }
-        let aff_list: Vec<String> = a
-            .affiliations
-            .iter()
-            .filter_map(|fid| affils.iter().find(|f| &f.id == fid))
-            .map(|f| {
-                [&f.department, &f.organization, &f.city, &f.country]
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
-        let mut line = format!("- {full} ({init})");
-        if !tags.is_empty() {
-            line += &format!(" [{}]", tags.join("; "));
-        }
-        if !aff_list.is_empty() {
-            line += &format!(" — {}", aff_list.join(" / "));
-        }
-        lines.push(line);
+        let Some(a) = authors.iter().find(|x| x.id == pa.id) else { continue };
+        initials.push(author_initials(&a.given, &a.family));
+        let mut tags = vec![];
+        if idx == 0 { tags.push("first author"); }
+        if pa.corresponding { tags.push("corresponding author"); }
+        if pa.equal { tags.push("equal contribution"); }
+        lines.push(format!("AUTHOR[{}] {}", initials.len(), tags.join(", ")));
     }
-
     if lines.is_empty() {
         for name in authors::names_in_block(main) {
-            let parts: Vec<&str> = name.split_whitespace().collect();
-            let (given, family) = if parts.len() >= 2 {
-                (parts[..parts.len() - 1].join(" "), parts[parts.len() - 1].to_string())
-            } else {
-                (String::new(), name.clone())
-            };
-            let init = author_initials(&given, &family);
-            lines.push(format!("- {name} ({init})"));
+            let (given, family) = name.rsplit_once(' ').unwrap_or(("", name.as_str()));
+            initials.push(author_initials(given, family));
+            lines.push(format!("AUTHOR[{}]", initials.len()));
         }
     }
-
-    if lines.is_empty() {
-        "(No authors configured yet in paper.toml or main.tex)".to_string()
-    } else {
-        lines.join("\n")
-    }
+    if lines.is_empty() { lines.push("No authors configured".into()); }
+    (lines.join("\n"), initials)
 }
 
-/// Escape bare LaTeX special characters (`&`, `%`, `$`, `#`, `_`) without double-escaping
-/// ones that are already escaped with `\`.
+fn restore_initials(text: &str, initials: &[String]) -> Result<String, String> {
+    let mut result = text.to_owned();
+    for (i, init) in initials.iter().enumerate().filter(|(_, init)| !init.is_empty()) {
+        result = result.replace(&format!("AUTHOR[{}]", i + 1), init);
+    }
+    if result.contains("AUTHOR[") {
+        return Err("作者代號無法對應，請核對作者名單".into());
+    }
+    Ok(result)
+}
+
 fn escape_plain_tex(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_backslash = false;
@@ -393,18 +345,18 @@ pub(super) async fn generate_and_apply(
     let main_before = std::fs::read_to_string(&main_path).map_err(|e| e.to_string())?;
     let paper_meta = meta::read_meta(&c.dir);
 
-    // Snapshot profile authors & affiliations without holding the lock across the LLM call.
-    let (prof_authors, prof_affils) = {
+    // Snapshot profile authors without holding the lock across the LLM call.
+    let prof_authors = {
         let loaded = s.loaded.read().await;
         if let Some(p) = &loaded.profile {
-            (p.authors.clone(), p.affiliations.clone())
+            p.authors.clone()
         } else if let Ok((p, _)) = Profile::load(&c.ws.join("profile")) {
-            (p.authors, p.affiliations)
+            p.authors
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         }
     };
-    let authors_desc = describe_authors_from(&paper_meta.authors, &prof_authors, &prof_affils, &main_before);
+    let (authors_desc, initials) = author_tokens(&paper_meta.authors, &prof_authors, &main_before);
 
     let journal_opt = paper_meta
         .journal
@@ -422,7 +374,7 @@ pub(super) async fn generate_and_apply(
                 .map(|p| p.venue.trim().to_string())
                 .filter(|n| !n.is_empty())
         })
-        .unwrap_or_else(|| "Journal of Imaging Informatics in Medicine (JIIM)".to_string());
+        .unwrap_or_else(|| "the selected manuscript template".to_string());
 
     let kmin = venue.keywords.0.unwrap_or(4).max(1);
     let kmax = venue.keywords.1.unwrap_or(6).max(kmin);
@@ -430,6 +382,7 @@ pub(super) async fn generate_and_apply(
     let p = prompt(sess, &c.key_value, &authors_desc, &journal_name, kmin, kmax);
     let (reply, _used) = super::engine::raw(&super::engines(s), "pc-outline", model, &p, None, schema()).await?;
     let mut plan = parse_plan(&reply)?;
+    plan.author_contributions = restore_initials(&plan.author_contributions, &initials)?;
     plan.keywords.truncate(kmax);
 
     // Re-read main.tex fresh before writing so concurrent edits are preserved.
@@ -469,12 +422,12 @@ mod tests {
     }
 
     #[test]
-    fn describes_real_authors_with_initials_and_roles() {
+    fn author_identifiers_are_local() {
         let authors = vec![
             Author {
                 id: "A001".into(),
-                given: "Shang-Lin".into(),
-                family: "Chung".into(),
+                given: "Example-A".into(),
+                family: "Ellrin".into(),
                 affiliations: vec!["F001".into()],
                 role: "me".into(),
                 ..Default::default()
@@ -488,31 +441,14 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let affils = vec![
-            Affiliation {
-                id: "F001".into(),
-                department: "Dept. of CS".into(),
-                organization: "National U".into(),
-                city: "Taipei".into(),
-                country: "Taiwan".into(),
-            },
-            Affiliation {
-                id: "F002".into(),
-                department: String::new(),
-                organization: "City Hospital".into(),
-                city: String::new(),
-                country: "Taiwan".into(),
-            },
-        ];
         let chosen = vec![
             PaperAuthor { id: "A001".into(), corresponding: true, equal: false },
             PaperAuthor { id: "A002".into(), corresponding: false, equal: false },
         ];
-        let desc = describe_authors_from(&chosen, &authors, &affils, "");
-        assert!(desc.contains("Shang-Lin Chung (S.-L.C.)"), "{desc}");
-        assert!(desc.contains("corresponding author"), "{desc}");
-        assert!(desc.contains("Mei Lin (M.L.)"), "{desc}");
-        assert!(desc.contains("City Hospital, Taiwan"), "{desc}");
+        let (desc, initials) = author_tokens(&chosen, &authors, "");
+        assert_eq!(desc, "AUTHOR[1] first author, corresponding author\nAUTHOR[2] ");
+        assert_eq!(restore_initials("AUTHOR[1] and AUTHOR[2]", &initials).unwrap(), "E.-A.E. and M.L.");
+        assert!(restore_initials("AUTHOR[3]", &initials).is_err());
     }
 
     #[test]
@@ -531,9 +467,9 @@ mod tests {
   "ethics_approval": "Approved by the Institutional Review Board (IRB No. 999).",
   "consent_to_participate": "Informed consent was waived for this retrospective study.",
   "consent_to_publish": "Not applicable.",
-  "data_availability": "The dataset from Chang Gung Memorial Hospital is available upon request.",
+  "data_availability": "The dataset from Example City Hospital is available upon request.",
   "code_availability": "Code will be released upon publication.",
-  "author_contributions": "S.-L.C. developed the model; M.L. performed clinical evaluation."
+  "author_contributions": "E.-A.E. developed the model; M.L. performed clinical evaluation."
 }
 ```"#;
         let plan = parse_plan(reply).unwrap();
@@ -547,7 +483,7 @@ mod tests {
         assert!(out.contains("\\title[Uncertainty-Aware Fracture Detection]{Uncertainty-Aware Hip Fracture Detection on Pelvic Radiographs}"), "{out}");
         assert!(out.contains("\\keywords{Pelvic radiography, Hip fracture, Deep learning, Uncertainty estimation}"), "{out}");
         assert!(out.contains("\\bmhead{Funding}\n\\blinded{Supported by Grant No. 999.}{Removed for blind review.}"), "{out}");
-        assert!(out.contains("\\bmhead{Data Availability}\n\\blinded{The dataset from Chang Gung Memorial Hospital"), "{out}");
+        assert!(out.contains("\\bmhead{Data Availability}\n\\blinded{The dataset from Example City Hospital"), "{out}");
         assert!(out.contains("\\bmhead{Code Availability}\nCode will be released upon publication."), "{out}");
         assert!(out.contains("\\bibliography{pc-refs}"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);

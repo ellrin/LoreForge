@@ -290,7 +290,7 @@ pub fn is_short_pure_numeric(s: &str) -> bool {
     })
 }
 
-/// Detect internal script/experiment slugs (e.g. `ptx_adj`, `a2_in22k`, `fb_in22k`) that should
+/// Detect internal script/experiment slugs (e.g. `run_adj`, `run_base`, `run_alt`) that should
 /// be translated into reader-facing terminology.
 pub fn detect_unexplained_slugs(s: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -870,9 +870,9 @@ mod tests {
         let geom = DocGeometry::for_class("sn-jnl");
         let headers = ["Analysis", "Dataset", "Metric", "Recorded Result"];
         let rows: &[&[&str]] = &[
-            &["Alert burden (Stage C)", "CGMH val", "Any-of-4 alert rate; alerts per 100 CXRs", "89.5\\%; 273 per 100 CXRs"],
-            &["Pneumothorax validity", "ptx\\_adj (n = 182)", "No CXR evidence", "41.7\\% / 31.7\\% / 56.6\\%"],
-            &["Cohort age shift", "Locked test vs cal", "Proportion aged 65 years", "27.9\\% vs 19.7\\%"],
+            &["Alert burden (Stage C)", "Site A val", "Any-of-4 alert rate; alerts per 100 scans", "80.0\\%; 200 per 100 scans"],
+            &["Label agreement", "run\\_adj (n = 100)", "No visible evidence", "40.0\\% / 30.0\\% / 50.0\\%"],
+            &["Cohort age shift", "Locked test vs cal", "Proportion aged 65 years", "25.0\\% vs 20.0\\%"],
         ];
         let mut t = make_table(&headers, rows);
         let rep = apply_layout(&mut t, &geom, None);
@@ -882,7 +882,7 @@ mod tests {
         assert!(t.cols[3].contains("\\raggedright"));
         assert!(rep.row_gap_pt >= 3.0, "wrapped rows must get vertical breathing gap");
         assert_eq!(t.gaps[1].as_deref(), Some("4pt"));
-        assert!(rep.unexplained_slugs.contains(&"ptx_adj".to_string()));
+        assert!(rep.unexplained_slugs.contains(&"run_adj".to_string()));
         // Must round-trip through textable::render + textable::parse cleanly.
         let rendered = textable::render(&t);
         assert!(textable::parse(&rendered).is_ok(), "rendered table must parse back cleanly: {rendered}");
@@ -894,7 +894,7 @@ mod tests {
         let headers = ["Model", "AUROC", "Notes"];
         let rows: &[&[&str]] = &[
             &["Ark+", "0.912", "Pretraining corpus includes VinDr; excluded from external validation"],
-            &["Frozen arm (i)", "0.620", "Significant drop after CGMH hemothorax endpoint fine-tuning"],
+            &["Frozen arm (i)", "0.620", "Significant drop after fine-tuning on the second endpoint"],
         ];
         let t = make_table(&headers, rows);
         let rep = analyze(&t, &geom, None);

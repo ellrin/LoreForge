@@ -45,6 +45,7 @@ const PCDraft = (() => {
   const stepOf = (phase) => Math.max(0, STEPS.findIndex(([k]) => k === phase));
   const hasSkeleton = () => (sess().skeleton?.sections?.length ?? 0) > 0;
   const written = () => (sess().skeleton?.sections ?? []).some((s) => s.blocks.some((b) => b.paras.some((p) => (p.text ?? "").trim())));
+  const structured = () => sess().records.some((r) => /\.lore\.json$/i.test(r.file));
   const recordRead = () => sess().experiments.length > 0 || !!sess().record_summary;
   /** Where a session opens: audit and revision where they were, everything between at the skeleton
    *  once the record is read (a session from the replaced flow lands there too). */
@@ -100,9 +101,15 @@ const PCDraft = (() => {
     revise:   { label: "修訂方案",     task: "pc-draft-revise",      def: "Gemini 4 Hydrogen (High) → Sonnet" },
   };
   let enginesCatalog = null;
+  function abstractDefault() {
+    const active = typeof activeWriteInfo === "function" ? activeWriteInfo().activeRef : "";
+    if (active?.startsWith("local:") || active?.startsWith("agy:gemini-")) return active;
+    return "agy:gemini-4-hydrogen-medium";
+  }
   function stepModel(step) {
     if (!step) return "";
-    const v = store.get(`pc.draftModel.${step}`, "");
+    if (D?.data?.local_models_only) return "local:managed";
+    const v = store.get(`pc.draftModel.${step}`, step === "abstract" ? abstractDefault() : "");
     return typeof v === "string" && v && v !== "auto" ? v : "";
   }
   const modelBody = (step) => { const m = stepModel(step); return m ? { model: m } : {}; };
@@ -136,12 +143,25 @@ const PCDraft = (() => {
       if (key === "skeleton" && D?.modelSub && sub.value !== D.modelSub) sub.value = D.modelSub;
     }
     const step = activeModelStep();
+    sel.hidden = key === "record" && !!D.data && structured();
     if (!step) {
       sel.disabled = true;
       sel.value = "";
       if (lbl) lbl.textContent = "模型";
       box.dataset.tip = "主題步驟不使用模型";
       box.title = "主題步驟不使用模型";
+      return;
+    }
+    if (sel.hidden) {
+      sel.disabled = true;
+      if (lbl) lbl.textContent = "本機驗證 · 不呼叫模型";
+      box.dataset.tip = box.title = sel.title = "這份記錄不使用模型";
+      return;
+    }
+    if (D?.data?.local_models_only) {
+      sel.hidden = sel.disabled = true;
+      if (lbl) lbl.textContent = "僅限本機模型";
+      box.dataset.tip = box.title = "這個伺服器的寫作任務只使用受管理本機模型";
       return;
     }
     sel.disabled = false;
@@ -259,6 +279,7 @@ const PCDraft = (() => {
       if (!(await LoreShell.ask(e.currentTarget, ["重新開始？", "目前的討論會移到 draft/archive/。"], [{ label: "取消", value: null }, { label: "重新開始", value: true, danger: true, primary: true }]))) return;
       run("重新開始", async () => { const v = await call("/restart"); D.step = 0; D.group = null; D.comments = null; D.draftAnswer = null; return v; });
     };
+    if (opts?.step === "record" && !D.busy) D.step = stepIdx("record");
     await reload();
   }
 
@@ -526,7 +547,7 @@ const PCDraft = (() => {
     const gated = !!refsLeft() && CITING.includes(key);
     // the skeleton needs the record read (or to exist already); until then its page says what to do
     // a record read before the figure plan was tied to it: plan the figures once, here
-    if (key === "skeleton" && recordRead() && !hasSkeleton() && !sess().figures && !D.figAsked && !D.busy && !D.err && !D.cancelled) {
+    if (key === "skeleton" && recordRead() && !structured() && !sess().defer_record_jobs && !hasSkeleton() && !sess().figures && !D.figAsked && !D.busy && !D.err && !D.cancelled) {
       D.figAsked = true;
       queueMicrotask(() => run("規劃圖表", () => call("/figures", modelBody("figures")), true));
     }
@@ -569,8 +590,8 @@ const PCDraft = (() => {
   /** Which engine produced a result, in a few characters (why, on hover). */
   function engineTag(label, why) {
     if (!label) return document.createTextNode("");
-    const t = el("span", `df-engine${label === "本機" ? " local" : ""}`, label);
-    t.title = why ? `改用${label}：${why}` : `由 ${label} 產生`;
+    const t = el("span", `df-engine${label.startsWith("本機") ? " local" : ""}`, label);
+    t.title = label === "本機匯入" ? why : why ? `改用${label}：${why}` : `由 ${label} 產生`;
     return t;
   }
   const stepTag = (k) => engineTag(sess().engines?.[k]?.label, sess().engines?.[k]?.note);
@@ -658,8 +679,147 @@ const PCDraft = (() => {
   }
 
   // ── 2 實驗記錄 ───────────────────────────────────────
+  // A single review turn, entirely assembled from the current record. Only the
+  // author's explicit confirmation writes anything. The editor never rewrites a claim here.
+  function reviewRound(main, rows) {
+    const experiments = sess().experiments;
+    const shell = el("section", "df-round");
+    const head = el("div", "df-round-head"), tabs = el("div", "df-round-tabs");
+    const body = el("div", "df-round-body");
+    const pick = experiments.find(x => x.id === D.reviewId) ?? experiments[0];
+    const memo = D.reviewText ??= new Map();
+    head.append(el("b", "", "證據走讀"), tabs);
+    shell.append(head, body);
+    main.append(shell);
+    function select(e) {
+      D.reviewId = e.id;
+      const info = PCAuthorReview.evidence(sess(), e);
+      const result = info.unknown ? "尚無結果" : e.result;
+      experiments.forEach((item, i) => {
+        rows[i].classList.toggle("df-selected", item === e);
+        tabs.children[i].setAttribute("aria-pressed", String(item === e));
+      });
+      const path = el("div", "df-round-path");
+      for (const [role, value] of [["實驗", e.title], ["變因", e.change || "未記錄"], [e.metrics || "結果", result]]) {
+        const part = el("div", "");
+        part.append(el("small", "", role), el("strong", "", value));
+        path.append(part);
+      }
+      const linked = [...info.tables.map(t => t.caption), ...info.figures.map(f => f.title)];
+      const prompt = info.unknown ? "結果還沒出來，現在可以先寫到哪裡？"
+        : !e.purpose_sure ? "這組實驗原本想回答什麼問題？"
+        : "換一組條件，這個結論還成立嗎？";
+      const question = el("p", "df-round-q", prompt);
+      const controls = el("div", "df-round-act"), edit = el("div", "df-round-edit");
+      body.replaceChildren(path);
+      if (linked.length) body.append(note("對應圖表　" + linked.join(" · ")));
+      if (D.data.key_value?.trim()) body.append(note("研究主張　" + D.data.key_value.trim()));
+      body.append(question, controls, edit);
+      const change = (act, suggestion) => {
+        const key = JSON.stringify([e, act]);
+        const t = input(memo.get(key) ?? suggestion, act === "measure" ? "要補測的項目與條件" : "給這份草稿的寫法", "textarea");
+        t.rows = 2;
+        t.maxLength = 800;
+        t.setAttribute("aria-label", "編輯決定 " + e.id);
+        const save = btn(act === "measure" ? "加入待補" : "存為寫法筆記", () => {
+          const decision = PCAuthorReview.decision(act, e, t.value);
+          if (!decision) return;
+          run("儲存決定", async () => {
+            const data = await call("/decision", decision);
+            memo.delete(key);
+            return data;
+          });
+        });
+        t.oninput = () => { memo.set(key, t.value); save.disabled = !t.value.trim(); };
+        save.disabled ||= !t.value.trim();
+        edit.replaceChildren(t, row(btn("取消", () => { memo.delete(key); edit.replaceChildren(); }, "ghost small"), save));
+        t.focus();
+      };
+      controls.append(btn("限縮結論", () => change("note", info.unknown ? "暫時只寫測試條件，取得結果前保留結論。" : "只描述本次測試觀察到的結果，暫不推論到其他條件。"), "ghost small"),
+        btn("補一組實驗", () => change("measure", ""), "ghost small"),
+        btn("自己寫", () => change("note", ""), "ghost small"));
+      for (const n of info.notes) body.append(note("已記下　" + n.text));
+      for (const p of info.pending) body.append(note(`待補 ${p.id}　${p.what}`, "warn"));
+      const owner = D;
+      const compare = el("select", "np-input");
+      compare.setAttribute("aria-label", "一起試寫的實驗");
+      compare.append(new Option("只寫 " + e.id, ""));
+      for (const other of experiments) {
+        if (other !== e) compare.append(new Option("搭配 " + other.id + " · " + other.title, other.id));
+      }
+      const resultBox = el("div", "df-round-preview");
+      resultBox.setAttribute("aria-live", "polite");
+      const preview = btn("本機試寫 Results", async () => {
+        const other = experiments.find(x => x.id === compare.value);
+        const inputs = other ? [e, other] : [e];
+        if (inputs.every(x => PCAuthorReview.evidence(sess(), x).unknown)) {
+          resultBox.replaceChildren(note("請選一組已有量測值的實驗。", "warn")); return;
+        }
+        preview.disabled = compare.disabled = true;
+        resultBox.replaceChildren(note("本機撰寫中…"));
+        try {
+          const data = await call("/local-preview", { experiments: inputs });
+          if (D !== owner || !resultBox.isConnected) return;
+          resultBox.replaceChildren(el("p", "df-text", data.text));
+          for (const warning of data.warnings ?? []) resultBox.append(note(warning, "warn"));
+          const copy = btn("複製段落", async () => {
+            try { await navigator.clipboard.writeText(data.text); copy.textContent = "已複製"; }
+            catch { LoreShell.toast("請選取文字後複製"); }
+          }, "ghost small");
+          resultBox.append(row(copy, note("尚未寫入，請核對數值歸屬、單位與結論。")));
+        } catch (err) { resultBox.replaceChildren(note(err.message, "warn")); }
+        finally { preview.disabled = compare.disabled = false; }
+      }, "ghost small");
+      compare.onchange = () => resultBox.replaceChildren();
+      const draft = el("div", "df-round-flow");
+      draft.append(compare, preview);
+      body.append(draft, resultBox);
+      const flow = el("div", "df-round-flow");
+      const vars = el("select", "np-input");
+      vars.setAttribute("aria-label", "對應文章變數");
+      vars.append(new Option("使用量測名稱", ""));
+      (D.reviewVars ??= api("/flow/api/notation", { doc: D.name }).then(x => x.entries ?? []).catch(() => null))
+        .then(entries => {
+          if (D !== owner) return;
+          if (entries === null) { vars.disabled = true; flow.append(note("無法讀取符號表", "warn")); return; }
+          for (const v of entries) {
+            if (/^[a-zA-Z][a-zA-Z0-9_]*$/.test(v.id))
+              vars.append(new Option(`${v.latex || v.id} · ${v.meaning || v.id}`, v.id));
+          }
+          vars.hidden = !entries.length;
+        });
+      const style = el("select", "np-input");
+      style.setAttribute("aria-label", "流程圖外觀來源");
+      style.append(new Option("預設外觀", ""));
+      for (const f of D.data.material?.floats ?? []) {
+        if (f.kind === "figure" && f.file) style.append(new Option("沿用外觀 · " + f.id, f.file));
+      }
+      style.hidden = style.options.length === 1;
+      const open = btn("用這組資料畫流程圖", async () => {
+        if (D !== owner || state.paper?.name !== owner.name) return;
+        open.disabled = true;
+        try {
+          const dsl = PCAuthorReview.graph(e, vars.value, info.unknown);
+          let look = {};
+          if (style.value) {
+            const saved = await api("/api/papers/" + encodeURIComponent(owner.name) + "/flow?file=" + encodeURIComponent(style.value));
+            look = PCAuthorReview.appearance(saved.spec);
+          }
+          if (D !== owner || state.paper?.name !== owner.name) return;
+          const out = await PCFlow.create({ dsl, look, localOnly: owner.data.local_models_only });
+          if (out?.file) LoreShell.toast("已儲存 " + out.file);
+        } catch (err) { LoreShell.toast(err.message, { err: true }); }
+        finally { open.disabled = false; D && (D.reviewVars = null); }
+      }, "ghost small");
+      flow.append(vars, style, open);
+      body.append(flow);
+    }
+    for (const e of experiments) tabs.append(btn(e.id, () => select(e), "ghost small"));
+    select(pick);
+  }
+
   function record(main) {
-    main.append(hq("上傳實驗記錄", "接受 .md .txt .csv .tsv .json .log 與 PDF；Excel、Word 請另存成 CSV 或純文字。記錄裡的順序（日期、版本、run 編號）越完整，越能問出你當時的想法；你在記錄裡寫下的想法，會在問答時當作選項給你。論文裡已有的表格、圖與文獻會自動帶入，不用重貼。沒有 Claude 時由本機模型分段整理，表格裡在記錄找不到的數字會標出來。"));
+    main.append(hq("實驗記錄", "接受文字、CSV、JSON 或 PDF。單獨上傳 .lore.json 可直接在本機驗證，不呼叫模型。"));
     const file = el("input");
     file.type = "file"; file.multiple = true;
     file.onchange = () => run("上傳", async () => {
@@ -673,7 +833,7 @@ const PCDraft = (() => {
     });
     // typed or pasted record text: stored as a record file like an upload
     const txt = el("textarea", "np-input df-rectext");
-    txt.rows = 6;
+    txt.rows = sess().records.length ? 2 : 5;
     txt.placeholder = "直接輸入或貼上實驗紀錄";
     txt.setAttribute("aria-label", "實驗紀錄文字");
     const addText = () => {
@@ -688,7 +848,17 @@ const PCDraft = (() => {
     txt.onkeydown = (e) => { if ((e.key === "Enter" && !composing(e)) && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addText(); } };
     // 搜尋檔案: L-Echo finds it (through L-Shelf), each file chosen there arrives as a record
     const find = LoreFindFile.button({ purpose: "實驗紀錄", exts: ["md", "txt", "csv", "tsv", "json", "log", "pdf"], context: { paper: D.name }, onAdded: () => { if (!D.busy && $("#dlgDraft").open) reload(); } });
-    main.append(row(file, find), txt, row(btn("加入", addText, "ghost")));
+    const inputBox = el("section", "df-record-input");
+    const schema = el("a", "df-schema", "下載筆記格式");
+    schema.href = "/api/draft/record-schema";
+    schema.download = "record-schema.json";
+    schema.title = "給 Codex 等工具使用的 JSON Schema，輸出檔名請用 *.lore.json";
+    inputBox.append(row(file, find, el("span", "df-grow"), schema), txt, row(btn("加入", addText, "ghost")));
+    if (sess().records.length) {
+      const more = el("details", "df-fold");
+      more.append(el("summary", "", "再加入記錄"), inputBox);
+      main.append(more);
+    } else main.append(inputBox);
     const list = el("ul", "df-list");
     sess().records.forEach((r) => {
       const li = el("li", "", `${r.file}（${Math.ceil(r.bytes / 1024)} KB）`);
@@ -700,15 +870,31 @@ const PCDraft = (() => {
       list.append(li);
     });
     if (sess().records.length) main.append(list);
+    if (structured() && (!recordRead() || sess().records.length > 1)) main.append(note(sess().records.length === 1
+      ? "本機驗證格式，不呼叫模型。匯入後請核對數據。"
+      : "請只保留一份 .lore.json，其他記錄先移除。", sess().records.length === 1 ? "" : "warn"));
+    if (recordRead()) {
+      const stats = el("div", "df-record-stats");
+      for (const [title, n] of [["實驗", sess().experiments.length], ["表格", sess().tables.length],
+        ["待補", (sess().pending ?? []).filter(p => p.status === "waiting").length], ["衝突", sess().conflicts.length]]) {
+        const value = el("span", n && (title === "衝突" || title === "待補") ? "warn" : "");
+        value.append(el("b", "", String(n)), document.createTextNode(title));
+        stats.append(value);
+      }
+      main.append(stats);
+    }
     // what the record step found: folded; the conflicts stay in view
     const fold = (title, n) => { const d = el("details", "df-fold"); d.append(el("summary", "", n ? `${title}（${n}）` : title)); main.append(d); return d; };
     if (sess().record_summary) fold("摘要").append(el("p", "df-text", sess().record_summary));
     if (sess().experiments.length) {
       const expBox = fold("實驗", sess().experiments.length);
+      expBox.open = sess().experiments.length <= 6;
       const t = el("table", "df-table");
       t.innerHTML = "<tr><th>#</th><th>實驗</th><th>改了什麼</th><th>結果</th><th>目的</th><th>模式</th></tr>";
+      const expRows = [];
       sess().experiments.forEach((e) => {
         const tr = el("tr");
+        expRows.push(tr);
         [e.id, e.title, e.change, `${e.metrics} ${e.result}`.trim(), e.purpose, e.mode ? modeName(e.mode) : "?"].forEach((x, i) => {
           const td = el("td", "", x);
           if (i === 4 && !e.purpose_sure) td.append(el("span", "df-badge warn", "待確認"));
@@ -719,6 +905,7 @@ const PCDraft = (() => {
       const wrap = el("div", "df-table-wrap");
       wrap.append(t);
       expBox.append(wrap);
+      reviewRound(main, expRows);
     }
     // 待補 and 加入圖表 fold away; 待補 opens when it holds something
     const pendBox = el("details", "df-fold");
@@ -788,8 +975,33 @@ const PCDraft = (() => {
     }
     // the step's one main action, at the end: 整理 until it has run, then 下一步
     const done = sess().experiments.length > 0;
-    const tidy = btn(done ? "重新整理" : "整理實驗記錄", () => run("整理實驗記錄", () => call("/record", modelBody("record"))), done ? "ghost small" : "primary small");
-    main.append(row(tidy, stepTag("record"), el("span", "df-grow"), ...(done ? [btn("下一步", () => go(stepIdx("skeleton")), "primary small")] : [])));
+    const tidy = btn(structured() ? (done ? "重新匯入" : "本機匯入") : done ? "重新整理" : "整理實驗記錄", () => run(structured() ? "驗證格式" : "整理實驗記錄", () => call("/record", structured() ? {} : modelBody("record"))), done ? "ghost small" : "primary small");
+    tidy.disabled ||= !sess().records.length || (structured() && sess().records.length !== 1);
+    main.append(row(tidy, stepTag("record"), el("span", "df-grow"), ...(done ? [btn("檢視骨架素材", () => go(stepIdx("skeleton")), "primary small")] : [])));
+    if (done && sess().defer_record_jobs) {
+      const f = sess().figures;
+      const plan = btn(f?.running ? "規劃中…" : "用本機模型規劃圖表", () => run("規劃圖表", () => call("/figures", { model: "local:managed" })), "ghost small");
+      plan.disabled ||= !!f?.running;
+      main.append(row(plan, note("後續排骨架與撰寫會依各步驟的模型設定執行。")));
+      if (f?.failed) main.append(note(f.failed, "warn"));
+    }
+    if (sess().figures?.items?.length) {
+      const items = sess().figures.items.filter(i => i.status !== "removed");
+      const panel = fold("圖表與證據", items.length);
+      for (const [what, kind, range] of [["圖", "figure", sess().figures.figures], ["表", "table", sess().figures.tables]]) {
+        if (!range) continue;
+        const count = items.filter(x => x.kind === kind).length;
+        panel.append(note(`計畫 ${count} ${what}　期刊範例常見 ${range[0]}–${range[1]} ${what}`, count < range[0] || count > range[1] ? "warn" : ""));
+      }
+      for (const item of items) {
+        const card = el("article", "df-evidence");
+        card.append(el("b", "", item.title), el("p", "", item.supports));
+        const links = [...new Set([...item.evidence, ...(item.pending ?? [])])];
+        if (links.length) card.append(el("code", "", links.join(" · ")));
+        for (const w of item.warnings ?? []) card.append(note(w, "warn"));
+        panel.append(card);
+      }
+    }
   }
 
 
@@ -930,7 +1142,7 @@ const PCDraft = (() => {
   // ── 4 摘要 ───────────────────────────────────────────
   /** Written last, from what the skeleton's paragraphs say: one action, the text, into the paper. */
   function abstractStep(main) {
-    main.append(hq("摘要", "從骨架已寫出的文字整理，字數照投稿期刊。放進論文：寫進標題區，原來的先存在 draft/archive/。"));
+    main.append(hq("摘要", "沿用已儲存摘要的寫法，依正文更新結果與結論。按「放進論文」才會替換原文並備份。"));
     if (!written()) { main.append(row(note("先在骨架寫出文字"), btn("回到骨架", () => go(stepIdx("skeleton")), "ghost"))); return; }
     const d = sess().drafts.find((x) => x.section === "Abstract");
     const r = row(btn(d ? "重新生成" : "生成摘要", () => run("生成摘要", () => call("/compose", { section: "Abstract", engine: chosenEngine(), ...modelBody("abstract") })), d ? "ghost" : "primary small"));

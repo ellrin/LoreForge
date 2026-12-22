@@ -97,6 +97,9 @@ impl BookModel for LlmModel {
     }
 
     async fn json_web(&self, ask: Ask<'_>) -> Result<(Value, Vec<lore_llm::WebSource>), StageError> {
+        if self.0.local_only {
+            return Err(StageError::new(503, "本機模型限制已開啟，無法查網路。請關閉製作知識卡後重試。"));
+        }
         // the isolated example: a scripted reply stands for a search of one synthetic page
         if let Some(m) = &self.0.mock {
             let text = m.answer(ask.task, &Prompt { system: ask.system, user: ask.user }).await.map_err(|e| StageError::new(503, e))?;

@@ -469,6 +469,9 @@ pub struct Session {
     pub records: Vec<RecordFile>,
     #[serde(default)]
     pub record_summary: String,
+    /// A local record waits for an explicit next action, also after reopening.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_record_jobs: bool,
     #[serde(default)]
     pub experiments: Vec<Experiment>,
     #[serde(default)]
@@ -945,6 +948,7 @@ impl Session {
         let before: Vec<String> = self.groups.iter().map(|g| g.id.clone()).collect();
         if to < Phase::Record {
             self.record_summary.clear();
+            self.defer_record_jobs = false;
             self.experiments.clear();
             self.timeline.clear();
             self.thoughts.clear();

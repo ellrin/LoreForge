@@ -271,3 +271,12 @@ test("#7 runPreflight returns 0 findings for a clean paper", () => {
   const report = PCPreflight.runPreflight(cleanSecs);
   assert.strictEqual(report.total, 0);
 });
+
+test("999 placeholders are review prompts, not decimals or thousands", () => {
+  const report = PCPreflight.runPreflight([{title:"Results", paragraphs:[
+    "Latency was 999 ms. % 999", "Values 0.999, 1,999, 999.5, 1999, .999 and 999,000.", "n = 999."
+  ]}]);
+  const group = report.groups.find(g => g.id === "todo_marker");
+  assert.equal(group.severity, "warn");
+  assert.deepEqual(group.items.map(x => x.pi), [0, 2]);
+});

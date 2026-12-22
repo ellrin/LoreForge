@@ -40,7 +40,7 @@ fn every_template_takes_an_outline_and_authors() {
     let out = std::env::temp_dir().join(format!("pc-templates-{}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
     let people = vec![
-        Author { id: "A001".into(), given: "Shang-Lin".into(), family: "Chung".into(), email: "me@u.edu".into(), orcid: "0000-0001-2345-6789".into(), affiliations: vec!["F001".into()], ..Default::default() },
+        Author { id: "A001".into(), given: "Example-A".into(), family: "Ellrin".into(), email: "me@u.edu".into(), orcid: "0000-0001-2345-6789".into(), affiliations: vec!["F001".into()], ..Default::default() },
         Author { id: "A002".into(), given: "Mei".into(), family: "Lin".into(), email: "mei@h.org".into(), affiliations: vec!["F002".into(), "F001".into()], ..Default::default() },
     ];
     let affils = vec![
@@ -75,12 +75,12 @@ fn every_template_takes_an_outline_and_authors() {
         if !balanced(&after) {
             problems.push("unbalanced braces".to_string());
         }
-        for needle in ["Chung", "Lin", "National University", "City Hospital"] {
+        for needle in ["Ellrin", "Lin", "National University", "City Hospital"] {
             if !after.contains(needle) {
                 problems.push(format!("missing {needle}"));
             }
         }
-        if after.matches("Chung").count() > 3 {
+        if after.matches("Ellrin").count() > 3 {
             problems.push("author block written twice?".into());
         }
         if files.len() != 3 || !files[1].contains("methods") {
@@ -99,7 +99,7 @@ fn every_template_takes_an_outline_and_authors() {
                 problems.push(format!("sample author left: {ghost}"));
             }
         }
-        let start = after.find("Chung").map(|i| after[..i].rfind('\n').unwrap_or(0)).unwrap_or(0);
+        let start = after.find("Ellrin").map(|i| after[..i].rfind('\n').unwrap_or(0)).unwrap_or(0);
         let block: String = after[start..].lines().take(14).collect::<Vec<_>>().join("\n");
         println!("===== {name}  {style:?}\n{block}\n");
         if !problems.is_empty() {

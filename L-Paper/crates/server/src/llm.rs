@@ -106,7 +106,11 @@ pub struct ClaudeStatus {
     pub models: Vec<String>,
 }
 
+const LOCAL_LOCK: &str = "目前只允許受管理的本機模型，請選擇本機模型或自動";
+
 pub struct Llm {
+    /// Fixed for the server lifetime. Jobs, retries and UI calls share this policy.
+    pub(crate) local_only: bool,
     pub catalog: Catalog,
     tasks: TaskTable,
     pub keys: SharedKeys,
@@ -191,6 +195,7 @@ impl Llm {
     pub fn new(catalog: Catalog, tasks: TaskTable, local_rt: Option<Arc<SharedRuntime>>, layout: Layout, external: EngineConfig, model: Option<String>) -> Llm {
         let model = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| catalog.cloud.default.clone());
         Llm {
+            local_only: std::env::var_os("PAPERCOMPOSER_LOCAL_MODELS_ONLY").is_some(),
             catalog,
             tasks,
             keys: SharedKeys::for_app(SERVICE, None),
@@ -229,6 +234,7 @@ impl Llm {
     }
 
     fn external(&self) -> Option<ExternalServer> {
+        if self.local_only { return None; }
         let e = self.external.read().unwrap_or_else(|e| e.into_inner());
         e.url.clone().map(|url| ExternalServer { url, model: e.model.clone() })
     }
@@ -269,6 +275,7 @@ impl Llm {
     }
 
     pub async fn ready(&self, e: EngineChoice) -> bool {
+        if self.local_only && e != EngineChoice::Local { return false; }
         if self.mock.is_some() {
             return true;
         }
@@ -330,6 +337,24 @@ impl Llm {
         f
     }
 
+    /// Bypass saved task choices, API keys, subscription and external compatibility servers.
+    async fn managed_route(&self, task: &str, picked: &str) -> Result<Route, String> {
+        let model = match picked {
+            "" | "auto" | "local" | "local:managed" => "local:current",
+            m if m.starts_with("local:") => m,
+            _ => return Err(LOCAL_LOCK.into()),
+        };
+        let mut f = StandardFactory::new(self.catalog.clone());
+        let mut local = self.local_access();
+        local.external = None;
+        f.local = Some(local);
+        let opts = RouteOptions::only(model).with_priority(Priority::Interactive);
+        let route = Router::new(self.tasks.clone(), f).provider_for_with(task, &opts).await
+            .map_err(|_| "這個任務沒有可用的受管理本機模型，請檢查本機設定".to_owned())?;
+        if !route.provider.managed_local() { return Err(LOCAL_LOCK.into()); }
+        Ok(route)
+    }
+
     /// The engine for a task. A choice from the engine switch is that
     /// engine or nothing (the reason); without one the task's order decides.
     /// Every call here answers an open request (a generate button, a draft step), so a local
@@ -338,6 +363,10 @@ impl Llm {
         // scripted replies only: a feature without a script never reaches a real engine
         if self.mock.is_some() {
             return Err(format!("假模型模式：{task} 沒有腳本"));
+        }
+        if self.local_only {
+            if choice.is_some_and(|c| c != EngineChoice::Local) { return Err(LOCAL_LOCK.into()); }
+            return self.managed_route(task, "local:managed").await;
         }
         let opts = choice.map(|c| RouteOptions::only(c.model_ref())).unwrap_or_default().with_priority(Priority::Interactive);
         let router = Router::new(self.tasks.clone(), self.factory());
@@ -352,6 +381,7 @@ impl Llm {
         if self.mock.is_some() {
             return Err(format!("假模型模式：{task} 沒有腳本"));
         }
+        if self.local_only { return self.managed_route(task, engine.unwrap_or_default()).await; }
         self.route_engine_with(self.factory(), task, engine).await
     }
 
@@ -367,15 +397,31 @@ impl Llm {
         Router::new(self.tasks.clone(), factory).provider_for_with(task, &opts).await.map_err(|e| route_error(&e, named.is_some() || choice.is_some()))
     }
 
+    fn task_request(&self, route: &Route, prompt: &Prompt, extra: Option<&str>, schema: Option<serde_json::Value>) -> Result<LlmRequest, String> {
+        let mut req = request(route, prompt, extra, schema);
+        if route.provider.managed_local() {
+            let home = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(dir) = home.as_ref().and_then(|h| h.app_dir("PaperComposer")) {
+                local_rules(&dir, &route.task, &mut req)?;
+            }
+        }
+        Ok(req)
+    }
+
     /// Run `task` on one exact model ref ("claude:haiku", "local:current"),
     /// no fallback: the draft window's model picker.
     pub async fn complete_on(&self, task: &str, model_ref: &str, prompt: &Prompt, extra: Option<&str>, schema: Option<serde_json::Value>) -> Result<String, String> {
         if let Some(m) = &self.mock {
             return m.answer(task, prompt).await;
         }
-        let router = Router::new(self.tasks.clone(), self.factory());
-        let route = router.provider_for_with(task, &RouteOptions::only(model_ref).with_priority(Priority::Interactive)).await.map_err(|e| route_error(&e, true))?;
-        route.provider.complete(&request(&route, prompt, extra, schema)).await.map_err(|e| e.to_string())
+        let route = if self.local_only || model_ref == "local:managed" {
+            self.managed_route(task, model_ref).await?
+        } else {
+            let router = Router::new(self.tasks.clone(), self.factory());
+            router.provider_for_with(task, &RouteOptions::only(model_ref).with_priority(Priority::Interactive)).await.map_err(|e| route_error(&e, true))?
+        };
+        let req = self.task_request(&route, prompt, extra, schema)?;
+        route.provider.complete(&req).await.map_err(|e| e.to_string())
     }
 
     /// Run one prompt as `task`. `extra` is appended to the user prompt (the
@@ -385,8 +431,32 @@ impl Llm {
             return m.answer(task, prompt).await;
         }
         let route = self.route(task, choice).await?;
-        route.provider.complete(&request(&route, prompt, extra, schema)).await.map_err(|e| e.to_string())
+        let req = self.task_request(&route, prompt, extra, schema)?;
+        route.provider.complete(&req).await.map_err(|e| e.to_string())
     }
+}
+
+/// Never attach a local rule to a reusable prompt. Each attempt gets its own request.
+fn local_rules(dir: &std::path::Path, task: &str, req: &mut LlmRequest) -> Result<(), String> {
+    if !task.starts_with("pc-") || !task.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Ok(());
+    }
+    let file = dir.join("prompts/local").join(format!("{task}.md"));
+    let err = || format!("請檢查本機規則 prompts/local/{task}.md");
+    let path = match file.canonicalize() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(err()),
+        Ok(p) => p,
+    };
+    if !path.starts_with(dir.canonicalize().map_err(|_| err())?.join("prompts/local")) {
+        return Err(err());
+    }
+    let rules = std::fs::read_to_string(path).map_err(|_| err())?;
+    if !rules.trim().is_empty() {
+        req.system.push_str("\nAuthor preferences (only where consistent with evidence and the target venue):\n");
+        req.system.push_str(rules.trim());
+    }
+    Ok(())
 }
 
 /// A routing failure as the error text the UI gets: the message, or — when the other
@@ -415,7 +485,52 @@ pub fn request(route: &Route, prompt: &Prompt, extra: Option<&str>, schema: Opti
 mod tests {
     use super::*;
 
-    /// The candidates a task gets with the shared settings installed (any class routes).
+    #[test]
+    fn local_rule_is_per_request_and_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prompts/local");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("pc-draft-record.md"), "synthetic preference").unwrap();
+        let base = LlmRequest::prompt("generic", "test");
+        let mut local = base.clone();
+        local_rules(dir.path(), "pc-draft-record", &mut local).unwrap();
+        assert!(local.system.contains("synthetic preference"));
+        let mut other = base.clone();
+        local_rules(dir.path(), "pc-draft-outline", &mut other).unwrap();
+        assert_eq!(other.system, base.system);
+        assert_eq!(base.system, "generic");
+    }
+
+    #[tokio::test]
+    async fn managed_pick_cannot_use_the_configured_external_server() {
+        let l = llm(Some("http://127.0.0.1:1/v1".into()));
+        let prompt = Prompt { user: "demo".into(), system: "generic".into() };
+        let err = l.complete_on("pc-draft-figures", "local:managed", &prompt, None, None).await.unwrap_err();
+        assert!(!err.is_empty());
+        assert!(!err.contains("127.0.0.1:1"));
+    }
+
+    #[tokio::test]
+    async fn locked_server_refuses_cloud_and_external_even_on_retry() {
+        let mut l = llm(Some("http://127.0.0.1:1/v1".into()));
+        Arc::get_mut(&mut l).unwrap().local_only = true;
+        assert!(l.external().is_none());
+        assert!(!l.ready(EngineChoice::Subscription).await);
+        assert!(!l.ready(EngineChoice::Local).await);
+        let prompt = Prompt { user: "synthetic".into(), system: "demo".into() };
+        for choice in [EngineChoice::Subscription, EngineChoice::Api] {
+            assert_eq!(l.route("pc-draft-skeleton", Some(choice)).await.err().unwrap(), LOCAL_LOCK);
+        }
+        for picked in ["agy:example", "claude:sonnet", "claude-api:selected", "unknown"] {
+            assert_eq!(l.route_engine(lore_polish::TASK, Some(picked)).await.err().unwrap(), LOCAL_LOCK);
+            assert_eq!(l.complete_on("pc-draft-fill", picked, &prompt, Some("retry"), None).await.unwrap_err(), LOCAL_LOCK);
+        }
+        let live = crate::draft::engine::Live { llm: &l, table: Llm::task_table(None).unwrap() };
+        use crate::draft::engine::Engines;
+        assert_eq!(live.candidates("pc-draft-skeleton", None), ["local:managed"]);
+        assert!(l.route("pc-draft-skeleton", None).await.is_err());
+    }
+
     fn first_candidates(task: &str) -> Vec<String> {
         let t = Llm::task_table(None).unwrap();
         let spec = t.task.get(task).unwrap();
@@ -491,8 +606,8 @@ mod tests {
         }
         // Cloud tasks default to AGY via lore-llm model_tiers (tier:balanced), falling back to Claude.
         for id in ["pc-outline", "pc-ref-queries", "pc-ref-rank", "pc-cite-extract", "pc-book-plan", "pc-book-suggest", "pc-book-chapter", "pc-compose-paragraph"] {
-            assert_eq!(t.task[id].default, "agy:gemini-4-hydrogen-medium", "{id}");
-            assert_eq!(t.task[id].fallback.as_deref(), Some("claude:sonnet"), "{id}");
+            assert_eq!(t.task[id].default, "tier:balanced", "{id}");
+            assert_eq!(t.task[id].fallback.as_deref(), Some("tier:fallback-balanced"), "{id}");
         }
     }
 
@@ -540,7 +655,7 @@ mod tests {
         let id = |r: Result<Route, String>| r.unwrap().provider.id();
         // as before: the task's order, and the engine switch's words
         let auto = id(l.route_engine_with(&f, polish, None).await);
-        assert_eq!(auto, "mock:selected");
+        assert_eq!(auto, "mock:agy-med", "the polish task uses tier:balanced");
         assert_eq!(id(l.route_engine_with(&f, polish, Some("auto")).await), auto);
         assert_eq!(id(l.route_engine_with(&f, polish, Some("local")).await), "mock:current");
         assert_eq!(id(l.route_engine_with(&f, polish, Some("subscription")).await), "mock:subscription");

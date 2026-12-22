@@ -237,7 +237,7 @@ fn review_view(job: &Job, research: Option<&Research>) -> Value {
         .map(|c| {
             let sources = research.map(|r| r.for_chapter(&c.id).len()).unwrap_or(0);
             let found = research.and_then(|r| r.found.get(&c.id)).cloned().unwrap_or_default();
-            json!({ "id": c.id, "title": c.title, "depth": c.depth, "terms": c.terms.iter().map(|t| json!({ "term": t, "state": state(t) })).collect::<Vec<_>>(), "figures": c.figures.len(), "sources": sources, "found": found })
+            json!({ "id": c.id, "title": c.title, "goal": c.goal, "depth": c.depth, "terms": c.terms.iter().map(|t| json!({ "term": t, "state": state(t) })).collect::<Vec<_>>(), "figures": c.figures.len(), "sources": sources, "found": found })
         })
         .collect();
     // 知識卡: how many the written chapters would make (terms with no card)
@@ -250,6 +250,7 @@ fn review_view(job: &Job, research: Option<&Research>) -> Value {
     }
     json!({
         "chapters": chapters,
+        "prerequisites": tr.prereq,
         "cards": no_card.len(),
         "suggestions": po.suggestions,
         "leftOut": po.left_out,

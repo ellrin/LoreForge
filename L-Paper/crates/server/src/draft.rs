@@ -13,6 +13,7 @@ pub(crate) mod autofloats;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
 mod topaper;
+mod abstract_context;
 
 use super::*;
 use pc_core::draft::candidates::{self as ca, Prep};
@@ -33,6 +34,7 @@ static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn routes() -> Router<Shared> {
     Router::new()
+        .route("/api/draft/record-schema", get(|| async { Json(dp::record_schema()) }))
         .route("/api/papers/{name}/draft", get(get_draft))
         .route("/api/papers/{name}/draft/topic", put(put_topic))
         // the framework's 2 MB default turned away a record with figures in it: the same ceiling as a record read from a path
@@ -40,6 +42,8 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/records/text", post(record_from_text))
         .route("/api/papers/{name}/draft/records/{file}", axum::routing::delete(delete_record))
         .route("/api/papers/{name}/draft/record", post(run_record))
+        .route("/api/papers/{name}/draft/decision", post(decision::decide))
+        .route("/api/papers/{name}/draft/local-preview", post(decision::preview))
         .route("/api/papers/{name}/draft/experiments", put(put_experiments))
         .route("/api/papers/{name}/draft/plan", post(run_plan).put(put_plan))
         .route("/api/papers/{name}/draft/turn", post(run_turn))
@@ -368,6 +372,7 @@ fn view(c: &Ctx, sess: &Session) -> Result<Resp, Resp> {
     let states: Vec<_> = sess.groups.iter().map(|g| sess.group_state(&lens, &g.id)).collect();
     Ok(Json(serde_json::json!({
         "key_value": c.key_value,
+        "local_models_only": std::env::var_os("PAPERCOMPOSER_LOCAL_MODELS_ONLY").is_some(),
         "chapter": c.scope.chapter_id(),
         "chapter_info": chapter_info(c),
         // the journal template (step 1 picks it; 期刊寫法 and the requirements follow it)
@@ -874,18 +879,32 @@ async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         return bad("先上傳實驗記錄");
     }
     let lens = tri!(lens_for(&c.ws, &sess));
-    let text = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
-    let (_, mtext) = material_of(&c);
-    let mut cancel = cancel_rx(&s, &c.draft_dir);
-    let eng = engines(&s);
-    let (r, used) = tokio::select! {
-        _ = wait_cancel(&mut cancel) => return bad("已取消"),
-        res = engine::record(&eng, &c.key_value, &lens, &text, &mtext, mref.as_deref()) => {
-            tri!(res.map_err(|e| bad(&e)))
+    let imported = tri!(crate::record_import::read(&c.draft_dir, &sess.records, &lens).map_err(|e| bad(&e)));
+    let direct = imported.is_some();
+    let (r, used) = if let Some(record) = imported {
+        (record, ds::EngineUsed { label: "本機匯入".into(), note: "已驗證格式，請核對數據與原始記錄".into() })
+    } else {
+        let text = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+        let (_, mtext) = material_of(&c);
+        let mut cancel = cancel_rx(&s, &c.draft_dir);
+        let eng = engines(&s);
+        tokio::select! {
+            _ = wait_cancel(&mut cancel) => return bad("已取消"),
+            res = engine::record(&eng, &c.key_value, &lens, &text, &mtext, mref.as_deref()) => {
+                tri!(res.map_err(|e| bad(&e)))
+            }
         }
     };
     let _g = LOCK.lock().await;
+    let input = sess.records;
     let mut sess = tri!(load(&c.draft_dir));
+    if sess.records != input {
+        return bad("記錄已變更，請重新整理");
+    }
+    sess.defer_record_jobs = direct || used.label == pc_core::draft::fallback::engine_label("local:current");
+    if direct && r.tables.iter().any(|t| sess.tables.iter().any(|k| k.inserted && k.caption == t.caption)) {
+        return bad("已有同名表格插入文章，請先核對並更換匯入表格的標題");
+    }
     sess.engines.insert("record".into(), used);
     sess.record_summary = r.summary;
     sess.experiments = r.experiments;
@@ -931,13 +950,19 @@ async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     if sess.phase < Phase::Plan {
         sess.phase = Phase::Plan;
     }
+    if sess.defer_record_jobs {
+        for id in &prep {
+            if let Some(group) = sess.group_mut(id) {
+                group.prep = None;
+            }
+        }
+    }
     tri!(save(&c.draft_dir, &sess));
-    spawn_candidates(&s, &c, prep);
-    // the skeleton's 素材 lists the figure plan, so it is made as soon as the record is read. The
-    // interview's question groups (and an Opus call per group for their options) are no longer
-    // planned here: the skeleton replaced that step.
-    if sess_figures_idle(&c) {
-        spawn_figures(&s, &c);
+    if !sess.defer_record_jobs {
+        spawn_candidates(&s, &c, prep);
+        if sess_figures_idle(&c) {
+            spawn_figures(&s, &c);
+        }
     }
     tri!(view(&c, &sess))
 }
@@ -1985,10 +2010,10 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
 }
 
 /// 重新規劃圖表 (or the first time, when the plan already exists).
-async fn run_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<ModelBody>>) -> Resp {
+async fn run_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<ModelBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let mref = tri!(model_ref(b.model.as_deref()));
-    let c = tri!(ctx(&s, &name).await);
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if !sess_figures_idle(&c) {
         // Already running in the background (e.g. auto-started by /draft/record):
         // return 200 idempotently with current view so callers can poll cleanly without 400.
@@ -2008,9 +2033,9 @@ struct FiguresEdit {
 }
 
 /// The author's choices: keep / remove, the rendering, their own words, a new item.
-async fn put_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<FiguresEdit>) -> Resp {
+async fn put_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<FiguresEdit>) -> Resp {
     use pc_core::draft::figures::{PlannedFloat, Status};
-    let c = tri!(ctx(&s, &name).await);
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     let plan = sess.figures.get_or_insert_with(Default::default);
@@ -2061,8 +2086,8 @@ struct NotesEdit {
 }
 
 /// The author edits the notes: text, scope, 以後也用; a note left out is deleted.
-async fn put_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<NotesEdit>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn put_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<NotesEdit>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     let mut out = vec![];
@@ -2096,8 +2121,8 @@ async fn put_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
 }
 
 /// 存進我的寫法: the notes marked 以後也用 into the workspace's style/ (only on this click).
-async fn keep_notes(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn keep_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     let (file, n) = tri!(pc_core::draft::notes::keep(&c.ws, &name, &pc_core::venueprofile::today(), &mut sess).map_err(|e| bad(&e)));
@@ -2563,7 +2588,10 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     let guard = crate::guard::load(&c.ws, Some(&c.dir), &rules);
     let range = if is_abstract { None } else { crate::guard::paragraph_ranges(&c.ws).get(section).copied() };
     // the journal's habits for this section (期刊寫法), and the abstract's own rules
-    let venue_extra = venue.section(section) + &if is_abstract { topaper::abstract_rules(&venue) } else { String::new() };
+    let mut venue_extra = venue.section(section) + &if is_abstract { topaper::abstract_rules(&venue) } else { String::new() };
+    if is_abstract && c.scope.chapter_id().is_none() {
+        venue_extra.push_str(&abstract_context::load(&c.dir, &c.ws));
+    }
     let notation = crate::notation::load(&c.ws, &c.dir);
     let check_opt = crate::notation::options(&c.ws, &c.dir);
     let style = style_text(&c.ws) + &crate::notation::describe(&notation, check_opt.ref_words.as_ref());
@@ -4051,8 +4079,8 @@ async fn run_frontmatter(State(s): State<Shared>, AxPath(name): AxPath<String>, 
 
 // ── 待補 ────────────────────────────────────────────────
 
-async fn pending_list(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn pending_list(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let sess = tri!(load(&c.draft_dir));
     Json(serde_json::json!({ "items": sess.pending, "report": pending_report(&c, &sess) })).into_response()
 }
@@ -4068,8 +4096,8 @@ struct PendingBody {
 
 /// The author's 等資料 list (record step): new items get ids, the interview's
 /// notes and results stay; the 待補項目 group follows.
-async fn put_pending(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<PendingBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn put_pending(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<PendingBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     for i in &b.items {
@@ -4102,9 +4130,9 @@ async fn put_pending(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
         }
     }
     pd::sync_group(&mut sess);
-    let prep = lens_for(&c.ws, &sess).map(|l| mark_prep(&mut sess, &l, &[pd::GROUP_ID.to_string()])).unwrap_or_default();
+    let prep = if sess.defer_record_jobs { vec![] } else { lens_for(&c.ws, &sess).map(|l| mark_prep(&mut sess, &l, &[pd::GROUP_ID.to_string()])).unwrap_or_default() };
     tri!(save(&c.draft_dir, &sess));
-    spawn_candidates(&s, &c, prep);
+    if !sess.defer_record_jobs { spawn_candidates(&s, &c, prep); }
     tri!(view(&c, &sess))
 }
 
@@ -4122,8 +4150,8 @@ struct FillBody {
 /// 回填: the result came in. The item is filled and a 修訂 is made from it,
 /// carrying the interview's explanation and every place and dependent; the
 /// conversation and the plan go through 修訂 as for any request.
-async fn fill_pending(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, Json(b): Json<FillBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn fill_pending(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<FillBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if b.result.trim().is_empty() && b.values.values().all(|v| v.trim().is_empty()) {
         return bad("請填結果");
     }
@@ -4147,7 +4175,7 @@ async fn fill_pending(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     }
     let prep = open_fill(&c, &mut sess, k);
     tri!(save(&c.draft_dir, &sess));
-    spawn_candidates(&s, &c, prep);
+    if !sess.defer_record_jobs { spawn_candidates(&s, &c, prep); }
     tri!(view(&c, &sess))
 }
 
@@ -4191,11 +4219,13 @@ fn open_fill(c: &Ctx, sess: &mut Session, k: usize) -> Vec<String> {
         return vec![];
     }
     sess.start_group(&gid);
+    if sess.defer_record_jobs { return vec![]; }
     lens_for(&c.ws, sess).map(|l| mark_prep(sess, &l, std::slice::from_ref(&gid))).unwrap_or_default()
 }
 
 // 骨架 (after `tri!`: the module uses it)
 mod skeleton;
+mod decision;
 
 #[cfg(test)]
 mod tests {

@@ -198,29 +198,64 @@ pub fn merge_records(parts: Vec<RecordReply>) -> RecordReply {
 
 /// Numbers in a table cell (`0.83`, `12`, `-1.5`; a `±` spread counts as
 /// two numbers).
-fn numbers(cell: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut cur = String::new();
-    for ch in cell.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_digit() || (ch == '.' && !cur.is_empty()) {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            out.push(cur.trim_end_matches('.').to_string());
-            cur.clear();
+pub fn measurement_tokens(cell: &str) -> Vec<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[+−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+−-]?[0-9]+)?%?").unwrap()
+    });
+    NUMBER.find_iter(cell).map(|m| m.as_str().replace('−', "-")).collect()
+}
+
+/// For explicitly labelled short notes, check measurements against their own source,
+/// not another experiment or the whole note. Free-form records still require review.
+pub fn check_labelled(record: &str, experiments: &[Experiment]) -> Result<(), String> {
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(E[1-9][0-9]*)\s*[:：]").unwrap()
+    });
+    static WAIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:TBD|waiting|still running)\b|等資料|待測|待補|仍在跑").unwrap()
+    });
+    let slots: Vec<_> = ID.captures_iter(record).collect();
+    if slots.is_empty() || !slots.iter().enumerate().all(|(i,c)| c[1] == format!("E{}", i+1)) {
+        return Ok(());
+    }
+    if slots.len() != experiments.len() {
+        return Err("實驗筆記和輸出組數不同，請逐組保留實驗編號或匯入 .lore.json".into());
+    }
+    for (i, (slot, e)) in slots.iter().zip(experiments).enumerate() {
+        let end = slots.get(i+1).map_or(record.len(), |x| x.get(0).unwrap().start());
+        let segment = &record[slot.get(0).unwrap().end()..end];
+        let body = segment.split("\n=== ").next().unwrap_or("").trim();
+        let src = measurement_tokens(body);
+        let dst = measurement_tokens(&e.result);
+        let waiting = src.is_empty() && (WAIT.is_match(body) || body == "?" || body == "？");
+        if slot[1] != e.id || (waiting && e.result.trim() != "?")
+            || (src.len() == 1 && dst != src) || dst.iter().any(|v| !src.contains(v)) {
+            return Err(format!("{} 的結果、正負號或待補標記與筆記不符，請核對原始數值", &slot[1]));
+        }
+        if src.len() == 1 {
+            // Only enforce units directly beside the value. Never infer a unit from a title.
+            let normal = body.replace('−', "-");
+            let tail = normal.split_once(&src[0]).map_or("", |(_, t)| t);
+            let unit = tail.trim_start().split(|c: char| !c.is_ascii_alphabetic() && !matches!(c, '/' | 'µ' | 'μ')).next().unwrap_or("");
+            if matches!(unit, "ms" | "s" | "µs" | "μs" | "ns" | "items/s" | "Hz" | "kHz" | "mm" | "cm" | "m" | "kg" | "g" | "mg" | "mL" | "W" | "kW" | "MB" | "GB")
+                && ![&e.metrics, &e.result].iter().any(|v| v.split(|c: char| !c.is_ascii_alphabetic() && !matches!(c, '/' | 'µ' | 'μ')).any(|t| t == unit)) {
+                return Err(format!("{} 的量測單位與筆記不符，請核對", &slot[1]));
+            }
         }
     }
-    out
+    Ok(())
 }
 
 /// Tables whose numbers are not all in the record get a note naming the
 /// ones not found (the author checks them; nothing is removed). Returns how
 /// many tables were flagged.
 pub fn flag_unfound_numbers(tables: &mut [ResultTable], record: &str) -> usize {
+    let source: std::collections::HashSet<_> = measurement_tokens(record).into_iter().collect();
     let mut flagged = 0;
     for t in tables.iter_mut() {
         let mut missing: Vec<String> = vec![];
-        for n in t.rows.iter().flatten().flat_map(|c| numbers(c)) {
-            if !record.contains(&n) && !missing.contains(&n) {
+        for n in t.rows.iter().flatten().flat_map(|c| measurement_tokens(c)) {
+            if !source.contains(&n) && !missing.contains(&n) {
                 missing.push(n);
             }
         }
@@ -430,6 +465,20 @@ mod tests {
         assert_eq!(m.tables.iter().map(|t| (t.id.as_str(), t.caption.as_str())).collect::<Vec<_>>(), [("R1", "Main"), ("R2", "Ablation")]);
         assert_eq!(m.tables[1].from, ["E2"]);
         assert_eq!(m.conflicts, ["x", "y"]);
+    }
+
+    #[test]
+    fn verify_each_explicit_measurement() {
+        let pair = |a: &str,b: &str| [Experiment { id:"E1".into(), result:a.into(), ..Default::default() }, Experiment { id:"E2".into(), result:b.into(), ..Default::default() }];
+        let record = "E1: latency −0.040 ms. E2: reference +0.003 ms.";
+        assert!(check_labelled(record, &pair("-0.040 ms","+0.003 ms")).is_ok());
+        for wrong in ["0.040 ms","-0.040 s","-0.04 ms","+0.003 ms","無顯著證據"] {
+            assert!(check_labelled(record, &pair(wrong,"+0.003 ms")).is_err());
+        }
+        assert!(check_labelled(record, &[]).is_err());
+        assert!(check_labelled("E1: 11.30 items/s。E2: 等資料", &pair("11.30 items/s","?")).is_ok());
+        assert!(check_labelled("E1: 11.30 items/s。E2: 等資料", &pair("11.30 items/s","等資料")).is_err());
+        assert_eq!(measurement_tokens("−2.50e-3 ± 0.1%"), ["-2.50e-3","0.1%"]);
     }
 
     #[test]

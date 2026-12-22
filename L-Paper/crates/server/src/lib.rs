@@ -17,6 +17,7 @@ mod docs; // Word 模式: a .docx edited where it is (docs/word-mode.md)
 pub mod texts; // TXT 模式: plain-text files (.txt / .md)
 pub mod vault; // Lore 專屬本機文件庫與智慧自動歸檔 (lore-vault)
 mod draft;
+pub mod record_import;
 mod echofocus;
 pub mod floats; // figures and tables, one path for the editor and 寫書
 pub mod book; // 寫書: the job that writes a book from a paper (docs/book.md)

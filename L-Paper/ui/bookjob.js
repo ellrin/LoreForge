@@ -81,7 +81,7 @@ const PCBookJob = (() => {
       st[3].counts = { cards: Math.round(6 * st[3].f), sources: Math.round(11 * st[3].f), imported: 0, pending: 2 };
       const out = { ...base, state: cur == null ? "review" : "running" };
       out.stages = STAGES.map(([id], i) => st[i] ?? { id, state: "pending", ms: 0 });
-      if (cur == null) { out.stages[4] = { id: "review", state: "running", ms: 0 }; out.review = { chapters, suggestions, leftOut: ["batch size", "projection head"], notes: [], license: "cc-by", cards: 9 }; }
+      if (cur == null) { out.stages[4] = { id: "review", state: "running", ms: 0 }; out.review = { chapters, prerequisites: [["InfoNCE","cosine similarity"]], suggestions, leftOut: ["batch size", "projection head"], notes: [], license: "cc-by", cards: 9 }; }
       if (reviewed || at === "done") {
         out.state = "done";
         out.stages = STAGES.map(([id]) => ({ id, state: "done", ms: 6000, counts: id === "write" ? { chapter: 5, chapters: 5, figures: 6 } : id === "check" ? { problems: 1, pages: 38 } : undefined }));
@@ -256,6 +256,7 @@ const PCBookJob = (() => {
     function paintRows() {
       list.textContent = "";
       bOut.setCount(String(rows.filter((r) => r.include).length));
+      const issues = PCAuthorReview.continuity(rows, rv.prerequisites);
       rows.forEach((r, i) => {
         // the chapter's terms, then the new ones its literature brought (one layer; off until ticked)
         const terms = E("span", { class: "tm" }, ...r.terms.map((t) => E("span", { class: `chip ${t.state ?? "unknown"}`, title: t.state === "learning" ? "學習中" : "不懂" }, t.term)),
@@ -268,7 +269,12 @@ const PCBookJob = (() => {
           E("span", { class: "no" }, String(rows.slice(0, i + 1).filter((x) => x.include).length).padStart(2, "0")),
           E("input", { class: "ti", value: r.title, "aria-label": "章名", onchange: (e) => (r.title = e.target.value) }),
           depthSeg(r),
-          terms));
+          terms,
+          E("div", { class: "bkj-goal" },
+            E("span", {}, "讀者問題"),
+            E("input", { class: "ti", value: r.goal ?? "", placeholder: "讀完這章，能回答什麼？", "aria-label": "章節目標 " + r.title,
+              oninput: ev => { r.goal = ev.target.value; } }),
+            ...[...(issues.get(r.id) ?? [])].map(text => E("span", { class: "bkj-gap" }, text)))));
       });
       paint(list);
       paintSugg();
@@ -298,7 +304,10 @@ const PCBookJob = (() => {
         case "depth": rows[i].depth = x.depth; break;
         case "move": { const [r] = rows.splice(i, 1); rows.splice(x.to ? at(x.to) + 1 : 0, 0, r); break; }
         case "remove": rows[i].include = false; break;
-        case "merge": { const w = rows[at(x.with)]; rows[i].terms.push(...w.terms.filter((t) => !rows[i].terms.some((u) => u.term === t.term))); rows.splice(at(x.with), 1); break; }
+        case "merge": { const w = rows[at(x.with)];
+          rows[i].goal = [...new Set([rows[i].goal, w.goal].filter(Boolean))].join(" ");
+          rows[i].found = [...(rows[i].found ?? []), ...(w.found ?? [])];
+          rows[i].terms.push(...w.terms.filter((t) => !rows[i].terms.some((u) => u.term === t.term))); rows.splice(at(x.with), 1); break; }
         case "add": rows.splice(x.to ? at(x.to) + 1 : 0, 0, { id: `n${++newId}`, title: x.title, depth: "standard", include: true, terms: (x.terms ?? []).map((term) => ({ term, state: "unknown" })) }); break;
       }
       x.state = "applied";
@@ -327,8 +336,10 @@ const PCBookJob = (() => {
     paintRows();
 
     // 篇幅／語言 write the outline again (the job comes back here); the page size is kept for the book
-    const setOpt = async (key, v) => {
+    const setOpt = async (key, v, at) => {
       if (J.busy || opts[key] === v) return;
+      if (key !== "page" && rows.some(r => r.goal !== rv.chapters.find(c => c.id === r.id)?.goal)
+          && !(await LoreShell.ask(at, "重新規劃會取代剛編輯的章節目標", [{ label: "取消", value: null }, { label: "重新規劃", value: true, danger: true, primary: true }]))) return;
       J.busy = true;
       try {
         J.keep = { id: J.id, off: rows.filter((r) => !r.include).map((r) => r.id) };
@@ -339,7 +350,7 @@ const PCBookJob = (() => {
     };
     const optSeg = (key, items) => {
       const g = E("div", { class: "seg", role: "radiogroup", "data-k": key });
-      for (const [v, t] of items) g.append(E("button", { type: "button", "aria-pressed": String(opts[key] === v), "data-v": v, onclick: () => setOpt(key, v) }, t));
+      for (const [v, t] of items) g.append(E("button", { type: "button", "aria-pressed": String(opts[key] === v), "data-v": v, onclick: (e) => setOpt(key, v, e.currentTarget) }, t));
       return g;
     };
     const strip = E("div", { class: "bkj-opts" },
@@ -411,7 +422,7 @@ const PCBookJob = (() => {
       if (!skip && !rows.some((r) => r.include)) { toast("至少要留一章"); return; }
       J.busy = true;
       try {
-        await api().review(J.id, skip ? { skip: true } : { make_cards: makeCards, chapters: rows.map((r) => ({ id: r.id, title: r.title, depth: r.depth, include: r.include, terms: [...r.terms.map((t) => t.term), ...(r.found ?? []).filter((f) => f.on).map((f) => f.term)] })) });
+        await api().review(J.id, skip ? { skip: true } : { make_cards: makeCards, chapters: rows.map((r) => ({ id: r.id, title: r.title, goal: r.goal, depth: r.depth, include: r.include, terms: [...new Set(PCAuthorReview.terms(r))] })) });
         J.keep = null; J.mode = ""; J.live = true;
         poll();
       } catch (e) { toast(e.message, true); } finally { J.busy = false; }

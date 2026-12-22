@@ -3301,6 +3301,7 @@ dependencies = [
  "lore-notation",
  "lore-notes",
  "lore-ooxml",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

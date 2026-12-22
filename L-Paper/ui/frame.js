@@ -184,6 +184,7 @@ const PCFrame = (() => {
       // Word mode (docx/view.js): PDF beside the file, the LaTeX version, the file in Finder
       export: [
         { icon: "pdf", label: "PDF", kbd: "⌘P", run: () => (word() ? PCDocxView.exportPdf() : PCExport.run("pdf")), get disabled() { return txt(); } },
+        { icon: "pdf", label: "PDF（含行號）", run: () => PCExport.run("pdf", false, true), get disabled() { return word() || txt(); } },
         { icon: "pdf", label: "PDF（投稿版）", run: () => PCExport.run("pdf", true), get disabled() { return word() || txt(); } },
         { icon: "file", get label() { return word() ? "LaTeX 版本" : "Word"; }, run: () => (word() ? PCDocxSwitch.go("paper") : PCExport.run("docx")), get disabled() { return txt(); } },
         { icon: "code", label: "LaTeX（zip）", run: () => PCExport.run("latex"), get disabled() { return word() || txt(); } },

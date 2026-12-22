@@ -27,6 +27,7 @@ const PCZoom = (() => {
     store.set(KEY, z);
     const pct = document.querySelector(".zoom .pct");
     if (pct) pct.textContent = `${Math.round(z * 100)}%`;
+    window.PCLineNumbers?.schedule?.();
   }
 
   function step(dir) { set(dir ? Math.round((z + dir * 0.1) * 10) / 10 : 1); }
@@ -62,6 +63,7 @@ const PCZoom = (() => {
     if (p) p.style.zoom = z === 1 ? "" : String(z);
     const pct = document.querySelector(".zoom .pct");
     if (pct) pct.textContent = `${Math.round(z * 100)}%`;
+    window.PCLineNumbers?.schedule?.();
   }
 
   /** The −/%/+ control for the status bar. */

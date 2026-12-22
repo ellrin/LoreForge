@@ -383,15 +383,15 @@ pub(crate) async fn run_table_fix(
     };
 
     let system = format!(
-        "You are a senior academic journal production editor (Springer Nature / JIIM, AMA / Radiology, IEEE).\n\
+        "You are an academic journal production editor.\n\
 Your job is to refactor a LaTeX table so it meets publication typography limits AND stays 100% consistent with the paper's citing paragraphs, notation/variable registry, and equations.\n\
 \n\
 ## Mandatory Table Compression & Formatting Rules\n\
 1. **Hard Readability Floor**: Target 8 pt (\\footnotesize) default, 7 pt (\\scriptsize) absolute floor; NEVER use \\tiny or \\resizebox. Keep headers <= 18 chars (<= 2 lines) using AMA sentence-style capitalization; keep data cells concise (ideally <= 30 chars, hard cap <= 45 chars, <= 3 lines).\n\
-2. **Unit & Metric Factoring**: Pull repeated units or statistical descriptors (e.g., %, 95% CI, AUROC, ms) out of cells into the column header.\n\
-3. **Standard Abbreviations + Mandatory Footnote**: Use standard academic/clinical abbreviations (e.g., AUROC, CI, CXR, PTX, HTX, Sens., Spec., Val., Ext., FT, ZS, FM, Ref.). Output an alphabetical `abbreviations` string defining EVERY non-standard abbreviation used in the table (e.g., `AUROC, area under the receiver operating characteristic curve; PTX, pneumothorax.`). Standard universal units/stats (SD, CI, IQR, OR, HR, n, %) need not be spelled out.\n\
+2. Move shared units into column headers.\n\
+3. Define nonstandard abbreviations alphabetically in `abbreviations`.\n\
 4. **Superscript Footnote Offloading**: If the table has a verbose `Notes` / `Comments` / `Status` prose column (cells > 35 chars) or any cell with a long caveat (> 45 chars), DROP the verbose `Notes` column (or keep only a 1–2 word status tag like `Inconclusive`, `Pending`) and attach superscript markers to the relevant model/row name or value. {footnote_rule}\n\
-5. **Telegraphic Style, Zero Internal Slugs & Zero Raw Seed Leakage**: Drop filler articles (`the`, `a`) and verbose verbs. Replace unexplained internal script/experiment slugs (e.g., `ptx_adj`, `a2_in22k`, `fb_in22k`, `E2`, `A3`) and misplaced clinical-trial jargon (`arm (i)/(ii)/(iii)`) with concise reader-facing descriptions. NEVER retain raw per-seed trial columns (`Seed Deltas`, `Seed 1/2/3`, `+0.005 / -0.023 / +0.043`) or lab-notebook `3-seed` / `random seed` wording in journal tables — DROP raw per-seed columns, keep only aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`), rename `3-seed` to `3-run` / `Mean (3 runs)`, and state the run count once in a footnote if needed.\n\
+5. Use concise, reader-facing terminology. Preserve measurements and their context.\n\
 6. **Preserve Every Number & Pending Marker**: NEVER alter, round away, or invent any numeric result. Keep `999` pending markers intact and include a general note `Values marked 999 denote pending unblinded results.` if `999` appears.\n\
 7. **LaTeX Safety**: Escape `%` as `\\%` and `_` as `\\_` in text cells. Keep valid inline math (`$...$`, `$\\Delta$`, `$\\ge$`, `$\\approx$`, `Ark$^+$`). Do NOT wrap headers in `\\textbf{{...}}` (the deterministic layout solver handles bold headers).\n\
 8. **Cross-Paper Consistency**:\n\
@@ -407,11 +407,11 @@ Return ONLY a single valid JSON object matching this schema:\n\
   \"rows\": [[\"cell 1\", \"cell 2\"]],\n\
   \"footnotes\": [{{\"mark\": \"a\", \"text\": \"Footnote explanation.\"}}],\n\
   \"general_notes\": [\"Values marked 999 denote pending unblinded results.\"],\n\
-  \"abbreviations\": \"AUROC, ...; PTX, pneumothorax.\",\n\
+  \"abbreviations\": \"...\",\n\
   \"summary\": \"簡潔繁體中文摘要，說明做了哪些壓縮與一致性修正\",\n\
   \"term_changes\": [{{\"from\": \"old term\", \"to\": \"new term\", \"reason\": \"繁體中文原因\"}}],\n\
   \"paragraph_fixes\": [{{\"section_index\": 0, \"paragraph_index\": 1, \"old_snippet\": \"exact substring\", \"new_snippet\": \"replacement\", \"reason\": \"繁體中文原因\"}}],\n\
-  \"notation_sync\": [{{\"kind\": \"abbrev|symbol|operator\", \"short\": \"PTX\", \"long\": \"pneumothorax\", \"latex\": null, \"meaning\": null, \"status\": \"new|mismatch|consistent\", \"note\": \"繁體中文說明\"}}],\n\
+  \"notation_sync\": [{{\"kind\": \"abbrev|symbol|operator\", \"short\": \"...\", \"long\": \"...\", \"latex\": null, \"meaning\": null, \"status\": \"new|mismatch|consistent\", \"note\": \"繁體中文說明\"}}],\n\
   \"equation_checks\": [{{\"equation_label\": \"eq:1\", \"equation_snippet\": \"...\", \"symbol\": \"...\", \"table_form\": \"...\", \"equation_form\": \"...\", \"status\": \"consistent|mismatch|missing_in_notation\", \"suggestion\": \"繁體中文建議\"}}]\n\
 }}"
     );

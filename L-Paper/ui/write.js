@@ -421,10 +421,37 @@ const PCWrite = (() => {
   let sentAnchor = null;
   let menuCapture = null;   // the right-click menu's capture while 交給 L-Echo gathers
   let echoAnchor = null;    // a pre-resolved selection anchor (e.g. from 潤飾's 交給 L-Echo)
+  // Echo can answer about more than it can safely replace. Only quote a selection
+  // inside this manuscript. Do not borrow a previous paragraph's write target.
+  function paperQuote(d) {
+    const page = document.getElementById("paper");
+    if (!page || page.closest("[hidden]")) return null;
+    const input = d?.ta ?? document.activeElement;
+    let text, origin;
+    if (input?.matches("textarea, input")) {
+      if (!input.matches("textarea.field-edit") || !page.contains(input)) return null;
+      text = input.value.slice(d?.ta ? d.a : input.selectionStart, d?.ta ? d.b : input.selectionEnd);
+      origin = input;
+    } else {
+      const sel = getSelection();
+      const range = d?.range ?? (sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null);
+      if (!range || !page.contains(range.startContainer) || !page.contains(range.endContainer)) return null;
+      const node = range.commonAncestorContainer;
+      origin = node.nodeType === 1 ? node : node.parentElement;
+      text = d?.range ? range.toString() : sel.toString();
+    }
+    if (!text?.trim()) return null;
+    const field = origin?.closest("[data-field]")?.dataset.field;
+    const scope = { title: "標題", abstract: "摘要", keywords: "關鍵字", author: "作者", affil: "作者單位" }[field] || "論文選文";
+    sentAnchor = null;
+    return { doc: state.paper.name, source: state.paper.title || state.paper.name, text, scope, readonly: true };
+  }
+
   function selectionPayload() {
     if (!state.paper) return null;
     const anc = echoAnchor ?? selectionAnchor(menuCapture);
-    if (!anc || anc.cross || !anc.text.trim() || anc.paper !== state.paper.name) return null;
+    if (!anc || anc.cross) return paperQuote(menuCapture);
+    if (!anc.text.trim() || anc.paper !== state.paper.name) return null;
     sentAnchor = anc;   // the newest selection with text is the one that is (or was just) sent
     const { text, prefix, suffix, context, scope } = anc;
     return { doc: state.paper.name, source: state.paper.title || state.paper.name, text, prefix, suffix, context: context.slice(0, 2500), scope, keep: [] };
@@ -454,7 +481,7 @@ const PCWrite = (() => {
   /** ⌘Z outside a text field: the last L-Echo rewrite back, while the paragraph is still as it left it. */
   function undoEcho(e) {
     const u = echoUndo;
-    if (!u || e.defaultPrevented || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || (e.code !== "KeyZ" && e.key.toLowerCase() !== "z")) return;
+    if (!u || e.defaultPrevented || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || (e.code !== "KeyZ" && e.key?.toLowerCase() !== "z")) return;
     if (e.target.matches?.("textarea, input, select, [contenteditable], [contenteditable] *") || document.querySelector("dialog[open]")) return;
     echoUndo = null;
     if (state.paper?.name !== u.paper || sections()[u.si]?.paragraphs[u.pi] !== u.after) return;   // changed since
@@ -986,6 +1013,8 @@ const PCWrite = (() => {
   }
 
   function paletteCommands() {
+    const [mode] = PCPaperCommands.current();
+    const documentActions = PCPaperCommands.items(mode);
     const hasPaper = !!state.paper;
     const anchor = () => $("#writebar") || document.body;
     const focusOn = document.body.classList.contains("pc-focus-mode");
@@ -1014,20 +1043,18 @@ const PCWrite = (() => {
       { group: "審閱與檢查", icon: "spark", label: "表格一鍵修正排版", kw: "table fix format 表格 一鍵修正 排版", disabled: !hasPaper || !window.PCTable?.runFixActive, run: () => PCTable.runFixActive() },
       { group: "審閱與檢查", icon: "cards", label: "開啟實驗待補清單", kw: "todos experiment 待補 實驗 清單", disabled: !hasPaper || !window.PCTodos, run: () => PCTodos.open() },
       { group: "審閱與檢查", icon: "book", label: "開啟符號對照表", kw: "notation symbols 對照表 符號", disabled: !hasPaper || typeof PCNotation === "undefined", run: () => PCNotation.open() },
-      { group: "審閱與檢查", icon: "search", label: "尋找與取代", kbd: "⌘⌥F", kw: "find replace search 尋找 取代 搜尋", disabled: !hasPaper || !window.PCFind, run: () => PCFind.open(true) },
       // View & Export
       { group: "視窗與匯出", icon: "fit", label: focusOn ? "離開專注模式" : "開啟專注模式", kbd: "⌘⇧F", kw: "focus mode zen distraction free 專注模式 專注 全螢幕", run: () => toggleFocusMode() },
-      { group: "視窗與匯出", icon: "pdf", label: "匯出 PDF", kbd: "⌘P", kw: "export pdf compile 匯出 編譯", disabled: !hasPaper || typeof PCExport === "undefined", run: () => PCExport.run("pdf") },
       { group: "視窗與匯出", icon: "pdf", label: "匯出 PDF（含行號）", kw: "export pdf line numbers 行號 匯出", disabled: !hasPaper || typeof PCExport === "undefined", run: () => PCExport.run("pdf", false, true) },
       { group: "視窗與匯出", icon: "pdf", label: "匯出 PDF（投稿版）", kw: "export submission final 投稿版 匯出", disabled: !hasPaper || typeof PCExport === "undefined", run: () => PCExport.run("pdf", true) },
       { group: "視窗與匯出", icon: "copy", label: "匯出 Word (.docx)", kw: "export word docx 匯出", disabled: !hasPaper || typeof PCExport === "undefined", run: () => PCExport.run("docx") },
-      { group: "視窗與匯出", icon: "save", label: "儲存並同步", kbd: "⌘S", kw: "save sync git 儲存 同步", disabled: !hasPaper || typeof PCFrame === "undefined", run: () => PCFrame.save() },
       { group: "視窗與匯出", icon: "quote", label: "開啟本篇文獻", kw: "references bib 本篇文獻 文獻", disabled: !hasPaper || typeof openWindow !== "function", run: () => openWindow("dlgPaperRefs") },
       { group: "視窗與匯出", icon: "folder", label: "開啟資料庫", kw: "database phrases 資料庫 句型庫", disabled: typeof openDbTab !== "function", run: () => openDbTab(state.db?.name || "phrases.csv") },
       { group: "視窗與匯出", icon: "slides", label: "開啟期刊模板", kw: "templates venue publisher 模板 期刊", disabled: typeof openWindow !== "function", run: () => openWindow("dlgTpl") },
       { group: "視窗與匯出", icon: "spark", label: "開啟討論草稿", kw: "draft skeleton 討論草稿 草稿 骨架", disabled: !hasPaper || typeof openWindow !== "function", run: () => openWindow("dlgDraft") },
     ];
-    return list.filter((c) => !c.disabled);
+    return [...documentActions, ...list.filter(c => !c.disabled &&
+      (mode === "paper" || !mode || c.group === "視窗與匯出"))];
   }
 
   function openCommandPalette() {
@@ -1046,7 +1073,8 @@ const PCWrite = (() => {
     const head = el("div", "cmd-head");
     const input = el("input", "cmd-input");
     input.type = "text";
-    input.placeholder = "輸入指令、插入元件，或直接搜尋論文文字…";
+    const [mode, id] = PCPaperCommands.current();
+    input.placeholder = mode === "paper" ? "輸入指令、插入元件，或直接搜尋論文文字…" : "搜尋文件指令…";
     input.setAttribute("aria-label", "指令搜尋");
     head.append(icon("search"), input);
 
@@ -1070,9 +1098,11 @@ const PCWrite = (() => {
       });
     };
 
-    const runItem = (item) => {
+    const runItem = async (item) => {
       closeCommandPalette(false);
-      item.run();
+      const [now, doc] = PCPaperCommands.current();
+      if (mode !== now || id !== doc) return LoreShell.toast("文件已切換，請重新選擇指令");
+      try { await item.run(); } catch (e) { LoreShell.toast(e.message, {err:true}); }
     };
 
     const draw = () => {
@@ -1131,9 +1161,10 @@ const PCWrite = (() => {
   function initCommandPalette() {
     document.addEventListener("keydown", (e) => {
       const mod = e.metaKey || e.ctrlKey;
-      const key = e.code === "KeyK" || e.key.toLowerCase() === "k";
-      if (mod && !e.shiftKey && !e.altKey && key) {
-        if (document.querySelector("dialog[open]") && !cmdBackdrop) return;
+      const key = e.code === "KeyK" || e.key?.toLowerCase() === "k";
+      const docs = e.shiftKey && (e.code === "KeyP" || e.key?.toLowerCase() === "p");
+      if (mod && !e.altKey && !e.isComposing && !e.repeat && (docs || (!e.shiftKey && key))) {
+        if (window.PCBookJob?.id || (document.querySelector("dialog[open]") && !cmdBackdrop)) return;
         e.preventDefault();
         e.stopPropagation();
         openCommandPalette();
@@ -1169,7 +1200,7 @@ const PCWrite = (() => {
   function initFocusMode() {
     document.addEventListener("keydown", (e) => {
       const mod = e.metaKey || e.ctrlKey;
-      const isF = e.code === "KeyF" || e.key.toLowerCase() === "f";
+      const isF = e.code === "KeyF" || e.key?.toLowerCase() === "f";
       if (mod && e.shiftKey && !e.altKey && isF) {
         if (document.querySelector("dialog[open]")) return;
         e.preventDefault();

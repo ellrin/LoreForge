@@ -186,9 +186,7 @@ summaries. Empty if the record shows no order.\n\
 suspected, what surprised them, what they planned next. Keep it close to their words (translate to Traditional \
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
-5. `tables`: the results tables a paper would need, built from the record: include a Cohort/Dataset Characteristics table when cohort splits or sample counts are recorded, plus multi-metric benchmark/ablation tables (use real published metrics such as AUROC, AUPRC, Sens., Spec., F1, Acc., or per-pathology breakdown; NEVER invent verbose headers like `Sensitivity @ Spec 0.90` — thresholds belong once in Methods). \
-NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`, `Seed Δ`, `+0.005 / -0.023 / +0.043`) or `3-seed` / `random seed` jargon in paper tables: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods or the table footnote. \
-`columns` = concise academic English header (<= 16 chars preferred), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon in imaging ML papers (use concise pure-methodology names like `Proxy DINOv3`, `ImageNet DINOv3`, `Proxy IN22k`, `ImageNet IN22k`, `Ark+`, `RAD-DINO`, `CheXzero (ZS)`), and NEVER unexplained internal script slugs like `ptx_adj`, `a2_in22k`, `fb_in22k`, `E2`, `E4`, or `A3`. \
+5. `tables`: use concise English headers and labels. Copy reported values, units and uncertainty exactly. Never calculate missing results.\n\
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
 6. `conflicts`: every number that differs between the record and the paper's existing tables (Traditional Chinese, \
@@ -196,6 +194,7 @@ one item per conflict, naming both values). Empty when none.\n\
 7. A result the record says is still to come (it writes `?`, \"TBD\", \"waiting\", \"still running\", 「等資料」): write `?` \
 as its `result` or cell — never a guess; the author marks it as pending. A cell the record simply does not report \
 (a combination nobody ran, a number it never gives) is `—`, never `?`.\n\
+Keep each explicitly labelled experiment separate. For a single measurement start result with the exact signed value and unit. Keep trailing zeros. Use only ? for unfinished measurements. A remark about significance never replaces a measured value.\n\
 Do not invent experiments, numbers or reasons. {TW} Reply with JSON only.",
         modes.join("; ")
     );
@@ -783,8 +782,7 @@ expected direction; `pending` = the ids whose value a paragraph states or draws 
 paragraph that only uses known values (other cells of the same table, other experiments) has none.\n\
 12. Planned figures and tables (listed below when there are any): `floats` = the labels a paragraph presents or \
 points to; every one is presented once, where its result is read (a workflow figure in Methods), else [].\n\
-13. Introduction opening: open Paragraph 1 with a concrete clinical setting and quantified clinical burden / miss rates from the cited literature (preserving exact percentages and cohort denominators from the reference notes), followed by systematic-review evidence and the logical transition to automated modeling — NEVER open with a bland generic textbook sentence.\n\
-14. Terminology hygiene: NEVER use clinical-trial `arm (i)/(ii)/(iii)` labels or internal script slugs (`ptx_adj`, `a2_in22k`, `E2`, `A3`) in English outlines, prose, or float captions; always use concise pure-methodology names (e.g., `Proxy DINOv3`, `ImageNet DINOv3`, `Medical foundation models`, `Zero-shot VLM`).";
+13. Open with the specific problem supported by the sources. Use reader-facing names consistent with the manuscript.";
 
 pub fn outline_prompt(key_value: &str, s: &Session, lens: &Lens, style: &str, only: Option<(&str, &str)>, material: &str) -> Prompt {
     let ask = match only {
@@ -944,10 +942,7 @@ a fact found neither in the points nor in the record below; never ask for a coun
 number the record gives — use it.\n\
 The key value is the paper's direction, not a phrase to repeat: serve it through the content of the points, and \
 state it (or its wording) only where the points themselves state it.\n\
-Journal reporting discipline: NEVER expose raw per-seed trial arrays (`+0.005, -0.023, +0.043`) or lab-notebook \
-\"random seed\" / \"3-seed\" jargon in Results prose or tables — state the number of repeated independent runs once \
-in Methods (e.g., \"three independent training runs\") and report only aggregated summary statistics (`Mean ± SD` or \
-`Mean [95% CI]`) in Results.\n",
+Preserve reported uncertainty, units and sample sizes. Never infer missing results.\n",
         para.kind, para.plan, para.zh
     );
     // pending items in 999 mode: write 999 directly instead of \pending* boxes
@@ -961,10 +956,9 @@ in Methods (e.g., \"three independent training runs\") and report only aggregate
         x += &super::pending::not_here(s);
     }
     if section.eq_ignore_ascii_case("Abstract") {
-        x += "Abstract discipline: Write a single unstructured paragraph strictly within the journal's word limit (150–250 words for JIIM), with no headings, no citations, no equations, and no figure/table references. \
-Spell out every abbreviation on first use (for example, \"pelvic radiograph (PXR)\" or \"area under the receiver operating characteristic curve (AUROC)\"). \
+        x += "Abstract discipline: Follow the target journal’s structure and word limit when supplied. Spell out every abbreviation on first use. \
 Write 999 directly for any pending or awaiting-review numeric metric (never emit \\pending marks or bracketed notes). \
-Do NOT copy-paste or literally translate the paper's key_value thesis statement verbatim at the end of the abstract; instead, end with a concise clinical or methodological conclusion grounded in the actual results.\n";
+Do NOT copy-paste or literally translate the paper's key_value thesis statement. Conclude only what the results support.\n";
     }
     let full: Vec<&Claim> = s.claims.iter().filter(|c| c.home == section && para.sources.iter().any(|src| src == &c.id)).collect();
     let back: Vec<&Claim> = s.claims.iter().filter(|c| c.home != section && para.sources.iter().any(|src| src == &c.id)).collect();
@@ -1330,7 +1324,7 @@ mod tests {
         let s = Session::default();
         let p = OutlinePara { id: "abs".into(), kind: "Abstract".into(), plan: "bg → aim → methods → results → conclusion".into(), zh: "摘要".into(), ..Default::default() };
         let x = compose_extra(&p, &s, "Abstract", "", &[], &[], "");
-        assert!(x.contains("150–250 words"), "{x}");
+        assert!(x.contains("target journal’s structure and word limit"), "{x}");
         assert!(x.contains("Spell out every abbreviation on first use"), "{x}");
         assert!(x.contains("Do NOT copy-paste or literally translate the paper's key_value"), "{x}");
         assert!(x.contains("Write 999 directly"), "{x}");

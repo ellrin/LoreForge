@@ -146,6 +146,18 @@ fn parse_category(s: &str) -> TodoCategory {
     }
 }
 
+/// A suggestion must point back to the actual manuscript, before it can
+/// displace any existing tasks or become a target for tracked changes.
+fn grounded(item: &LlmTodoItem, sections: &[pc_core::paper::Section]) -> bool {
+    !item.title.trim().is_empty() && !item.claim_impact.trim().is_empty()
+        && !item.needed_spec.trim().is_empty() && !item.targets.is_empty()
+        && item.targets.iter().all(|a| {
+            !a.exact.trim().is_empty() && sections.iter().find(|s| s.file == a.file)
+                .and_then(|s| s.paragraphs.get(a.paragraph_index))
+                .is_some_and(|p| p.contains(a.exact.trim()))
+        })
+}
+
 async fn todos_generate(
     State(s): State<Shared>,
     AxPath(name): AxPath<String>,
@@ -156,15 +168,19 @@ async fn todos_generate(
         Err(r) => return r,
     };
     let ws = workspace_root(&s, &dir).await;
+    let meta = meta::read_meta(&dir);
     let venue_id = req
         .venue
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| meta::read_meta(&dir).journal)
-        .unwrap_or_else(|| "jiim".into());
+        .or(meta.journal)
+        .unwrap_or_else(|| "generic".into());
+    if !pc_core::paper::safe_name(&venue_id) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error":"請選擇有效的期刊"}))).into_response();
+    }
     let sections = open::sections(&dir);
 
     // Build compact manuscript digest (section files, paragraph indices, 999 markers, tables, figure placeholders).
-    let mut query_text = String::new();
+    let mut query_text = meta.key_value.clone();
     let mut digest = String::new();
     for sec in &sections {
         query_text.push(' ');
@@ -194,10 +210,10 @@ async fn todos_generate(
     let system = "You are a senior journal editor designing a concise, grounded Experiment & Evidence Todo List for an in-progress LaTeX manuscript.\n\
 STRICT RULES:\n\
 1. NEVER invent off-topic branches or busywork. Every item MUST directly strengthen an existing claim or fill an existing `999` / placeholder gap.\n\
-2. Follow REAL published metrics from the Target Venue Blueprints (e.g., AUROC, AUPRC, Sens., Spec., F1, Acc., 95% CI, DeLong/Wilcoxon p-values, Table 1 cohort demographics). NEVER propose fabricated column headers like `Sensitivity @ Spec 0.90` (thresholds are defined once in Methods, never stuffed into table headers).\n\
+2. For each gap, explain the unsupported inference and the smallest way to check it. A venue example is a style reference, never evidence that a new experiment is necessary. For optional experiments, include the narrower claim the author can make without them.\n\
 3. Categorize EVERY item into exactly one of 4 categories:\n\
-   - `compute`: Can be computed from existing checkpoints/predictions WITHOUT retraining (e.g., Table 1 cohort characteristics, secondary metrics like AUPRC/Sens/Spec/F1, per-pathology breakdown, statistical p-values).\n\
-   - `visual`: Qualitative visual figure not yet produced (e.g., Grad-CAM saliency / error-case comparison grid).\n\
+   - `compute`: Can be computed from existing measurements.\n\
+   - `visual`: A missing visualization of existing evidence.\n\
    - `unblind`: Pre-registered locked-test unblinding or expert reading awaiting completion (`999` items).\n\
    - `optional_exp`: Optional extra training/control run that reinforces a weak claim; author can choose to skip & soften the claim.\n\
 4. Each item MUST specify `targets`: 1-to-many exact anchors (`file`, `paragraph_index`, optional `table_label` / `figure_label`, short `exact` snippet such as `999` or claim phrase).\n\
@@ -206,7 +222,7 @@ STRICT RULES:\n\
 Return ONLY a single JSON object:\n\
 {\"items\": [{\"title\": \"...\", \"category\": \"compute|visual|unblind|optional_exp\", \"needed_spec\": \"...\", \"claim_impact\": \"...\", \"targets\": [{\"file\": \"sections/04-result.tex\", \"paragraph_index\": 3, \"table_label\": \"tab:...\", \"figure_label\": null, \"exact\": \"999\"}]}]}".to_string();
 
-    let user = format!("{bp_block}\n## Current Manuscript Digest\n{digest}");
+    let user = format!("Key value: {}\n{bp_block}\n## Current Manuscript Digest\n{digest}", meta.key_value);
     let schema = json!({
         "type": "object",
         "properties": {
@@ -254,6 +270,15 @@ Return ONLY a single JSON object:\n\
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("解析待辦清單失敗：{e}") }))).into_response(),
     };
 
+    let current = open::sections(&dir);
+    if parsed.items.iter().any(|item| !grounded(item, &current)) {
+        return (StatusCode::BAD_REQUEST, Json(json!({
+            "error": "建議缺少依據或對不上目前的段落，請核對原稿再試。原待辦已保留。"
+        }))).into_response();
+    }
+    if parsed.items.is_empty() && !todos::load(&dir).items.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "沒有新的建議，原待辦已保留。"}))).into_response();
+    }
     let ts = now_iso();
     let items: Vec<TodoItem> = parsed
         .items
@@ -408,6 +433,9 @@ Rules:\n\
     let mut touched_secs: BTreeSet<usize> = BTreeSet::new();
 
     for ed in parsed.edits {
+        if !target_locs.contains(&(ed.file.clone(), ed.paragraph_index)) {
+            continue;
+        }
         let Some(si) = sections.iter().position(|x| x.file == ed.file) else {
             continue;
         };
@@ -513,6 +541,9 @@ async fn todos_skip(
                     rev.tracking = true;
                     let mut touched = BTreeSet::new();
                     for ed in parsed.edits {
+                        if !item.targets.iter().any(|a| a.file == ed.file && a.paragraph_index == ed.paragraph_index) {
+                            continue;
+                        }
                         if let Some(si) = sections.iter().position(|x| x.file == ed.file) {
                             if let Some(old_text) = sections[si].paragraphs.get(ed.paragraph_index).cloned() {
                                 let new_t = ed.new_text.trim().to_string();
@@ -639,12 +670,7 @@ async fn terms_normalize(
     });
 
     let prompt = Prompt {
-        system: "You are an academic journal copyeditor normalizing internal lab-notebook jargon into concise, standard journal terminology for medical imaging AI (JIIM / Radiology).\n\
-Identify non-standard terms such as:\n\
-- Clinical-trial jargon misplaced in ML papers (`arm (i)`, `arm (ii)`, `arm (iii)`, `frozen arm (i)`, `baseline 5`) -> concise pure-methodology names (e.g., `Proxy DINOv3`, `ImageNet DINOv3`, `Proxy IN22k`, `ImageNet IN22k`, `Medical foundation models`, `Zero-shot VLM`, `Pre-FT proxy`, `CheXpert classifier`).\n\
-- Lab-notebook random-seed jargon in Results/tables (`three random seeds`, `across three seeds`, `3-seed`, `three-seed`, `seed stability`) -> formal academic phrasing (`three independent runs`, `across three independent runs`, `3-run`, `multi-run`, `run-to-run stability`).\n\
-- Internal script/experiment slugs (`ptx_adj`, `a2_in22k`, `fb_in22k`, `a2_dinov3`, `E2`, `E4`, `A3`) -> concise reader-facing descriptions.\n\
-- Informal shorthand (`winner's curse`, `TR stratum`) -> standard formal academic phrasing when appropriate.\n\
+        system: "Replace internal shorthand with concise terminology supported by the manuscript. Omit ambiguous replacements.\n\
 STRICT EXCLUSIONS:\n\
 - NEVER map or replace numeric placeholders like `999` (keep `999` untouched — it is the system's official unblinded-result placeholder) or any purely numeric string.\n\
 Keep replacements CONCISE (prefer <= 20 chars for model names so tables stay clean). Return ONLY JSON:\n\
@@ -876,7 +902,25 @@ fn safe_term_replace(text: &str, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_term_replace;
+    use super::{safe_term_replace, grounded, LlmTodoItem};
+
+    #[test]
+    fn suggestions_need_a_real_anchor_and_claim() {
+        let sections = [pc_core::paper::Section { file: "r.tex".into(), title: "Results".into(),
+            paragraphs: vec!["Latency decreased.".into()], tail: String::new() }];
+        let mut item: LlmTodoItem = serde_json::from_value(serde_json::json!({
+            "title":"Measure", "category":"compute", "claim_impact":"Limit scope", "needed_spec":"ms",
+            "targets":[{"file":"r.tex","paragraph_index":0,"exact":"Latency"}]
+        })).unwrap();
+        assert!(grounded(&item, &sections));
+        item.targets[0].paragraph_index = 1;
+        assert!(!grounded(&item, &sections));
+        item.targets[0].paragraph_index = 0;
+        item.targets[0].exact = "unrelated".into();
+        assert!(!grounded(&item, &sections));
+        item.targets.clear();
+        assert!(!grounded(&item, &sections));
+    }
 
     #[test]
     fn safe_term_replace_preserves_999_and_comma_numbers_and_respects_boundaries() {

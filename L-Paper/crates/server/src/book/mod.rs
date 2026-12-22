@@ -123,7 +123,7 @@ impl Deps {
             model: Arc::new(model::LlmModel(s.llm.clone())),
             http: Arc::new(lore_research::http::ReqwestHttp::new(&cfg.user_agent, cfg.timeout)),
             research: cfg,
-            web: !isolated,
+            web: !isolated && !s.llm.local_only,
             extract: Arc::new(source::DocsrcExtract),
             tools: Arc::new(tools::RealTools),
             plot_styles: lore_plot::style::list(&home)["styles"].clone(),

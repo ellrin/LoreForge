@@ -67,7 +67,7 @@ pub struct TodoItem {
     pub title: String,
     pub category: TodoCategory,
     pub status: TodoStatus,
-    /// Concrete models, splits, and metrics needed (e.g. "9 models on CGMH Val: AUPRC, Sens., Spec.").
+    /// Concrete models, splits, and metrics needed (e.g. "4 models on Site A Val: AUPRC, Sens., Spec.").
     pub needed_spec: String,
     /// Which manuscript claim must be softened if this item is skipped (prevents off-topic busywork).
     pub claim_impact: String,
@@ -208,7 +208,7 @@ mod tests {
                     title: "補算開發驗證集多指標 (AUPRC, Sens., Spec., F1)".into(),
                     category: TodoCategory::Compute,
                     status: TodoStatus::Open,
-                    needed_spec: "9 models on CGMH Val TR (n=3,423) using locked operating threshold".into(),
+                    needed_spec: "4 models on Site A Val TR (n=1,000) using locked operating threshold".into(),
                     claim_impact: "若略過，Table 2 僅呈現 AUROC 排名，缺乏臨床敏感度／特異度平衡證據".into(),
                     targets: vec![TodoAnchor {
                         file: "sections/04-result.tex".into(),
@@ -224,7 +224,7 @@ mod tests {
                     title: "產出 Grad-CAM 錯誤案例對照圖".into(),
                     category: TodoCategory::Visual,
                     status: TodoStatus::Open,
-                    needed_spec: "2x4 grid comparing Zero-shot vs CGMH fine-tuned hemothorax attention".into(),
+                    needed_spec: "2x4 grid comparing zero-shot vs fine-tuned attention maps".into(),
                     claim_impact: "若略過，shortcut overfitting 僅有分數相關性證據、缺乏空間視覺佐證".into(),
                     ..Default::default()
                 },

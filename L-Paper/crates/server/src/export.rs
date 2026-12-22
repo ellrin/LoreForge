@@ -346,7 +346,7 @@ pub async fn build_blind_pdf_opts(paper: &Path, name: &str, prebuilt_bbl: bool, 
 }
 
 /// Blinded PDF that also masks the authors' institution names (and detected acronyms such as
-/// `CGMH` defined after `Chang Gung Memorial Hospital (CGMH)`) inside the temporary build copy of
+/// `ECH` defined after `Example City Hospital (ECH)`) inside the temporary build copy of
 /// `main.tex` and `sections/*.tex` without touching the paper's real source files.
 pub async fn build_blind_pdf_with_orgs(paper: &Path, name: &str, prebuilt_bbl: bool, line_numbers: bool, orgs: &[String]) -> Result<Report, String> {
     build_pdf_as(paper, name, prebuilt_bbl, true, line_numbers, orgs).await
@@ -364,11 +364,11 @@ pub fn blind_org_patterns(all_tex: &str, orgs: &[String]) -> Vec<(String, String
         }
         fulls.push(org.to_string());
         let words: Vec<&str> = org.split_whitespace().collect();
-        // Strip trailing campus/city word (e.g. "Chang Gung Memorial Hospital Linkou" -> "Chang Gung Memorial Hospital")
+        // Strip trailing campus/city word (e.g. "Example City Hospital Campus" -> "Example City Hospital")
         if words.len() >= 4 {
             fulls.push(words[..words.len() - 1].join(" "));
         }
-        // Short distinctive prefix (e.g. "Chang Gung") when org has Hospital/University/Institute
+        // Short distinctive prefix (e.g. "Example City") when org has Hospital/University/Institute
         if words.len() >= 3
             && org.to_ascii_lowercase().contains("hospital")
             && !matches!(words[0].to_ascii_lowercase().as_str(), "national" | "general" | "university" | "the")
@@ -378,7 +378,7 @@ pub fn blind_org_patterns(all_tex: &str, orgs: &[String]) -> Vec<(String, String
     }
     fulls.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     fulls.dedup();
-    // Detect parenthetical acronyms right after any org name, e.g. "Chang Gung Memorial Hospital (CGMH)"
+    // Detect parenthetical acronyms right after any org name, e.g. "Example City Hospital (ECH)"
     for org in &fulls {
         let needle = format!("{org} (");
         let mut rest = all_tex;

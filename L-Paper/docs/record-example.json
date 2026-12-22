@@ -1,0 +1,11 @@
+{
+  "summary": "比較快取開關對延遲的影響，第二組待測。",
+  "experiments": [
+    {"id":"E1","title":"關閉快取","change":"基準","metrics":"延遲 (ms)","result":"14.20","purpose":"建立基準","purpose_sure":true,"mode":null},
+    {"id":"E2","title":"開啟快取","change":"只開啟快取","metrics":"延遲 (ms)","result":"?","purpose":"檢查延遲是否下降","purpose_sure":true,"mode":null}
+  ],
+  "timeline": [{"step":1,"what":"量測基準","observed":"14.20 ms","changed":"開啟快取"}],
+  "thoughts": [{"text":"先確認兩組輸入相同。","about":["E1","E2","T1"]}],
+  "tables": [{"caption":"Latency","columns":["Cache","Latency (ms)"],"rows":[["Off","14.20"],["On","?"]],"note":"","from":["E1","E2"]}],
+  "conflicts": []
+}
