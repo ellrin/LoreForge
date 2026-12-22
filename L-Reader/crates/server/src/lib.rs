@@ -545,18 +545,23 @@ async fn import(State(s): State<Shared>, Query(q): Query<ImportQ>, headers: Head
     } else {
         (body.to_vec(), q.name.unwrap_or_default(), None)
     };
-    let name = std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "paper.pdf".into());
+    import_bytes(&s, &bytes, &name, from)
+}
+
+/// The body of `POST /api/papers/import`, once the bytes are in hand (also research.rs's fetch).
+fn import_bytes(s: &AppState, bytes: &[u8], name: &str, from: Option<PathBuf>) -> R {
+    let name = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "paper.pdf".into());
     // A PDF that L-Reader saved with notes: back to its paper, notes restored.
-    let emb = annotate::read(&bytes).unwrap_or_default();
+    let emb = annotate::read(bytes).unwrap_or_default();
     if !emb.is_empty() {
-        return import_export(&s, &bytes, &name, from.as_deref(), emb);
+        return import_export(s, bytes, &name, from.as_deref(), emb);
     }
-    let (mut meta, new) = add_paper(&s, &bytes, &name, None, None)?;
+    let (mut meta, new) = add_paper(s, bytes, &name, None, None)?;
     if let Some(p) = from {
         let _g = s.write.lock().unwrap();
         meta = s.papers.update_meta(&meta.sha256, |m| m.original_path = Some(p.to_string_lossy().to_string()))?;
     }
-    Ok(Json(json!({ "paper": paper_view(&s, &meta), "new": new })))
+    Ok(Json(json!({ "paper": paper_view(s, &meta), "new": new })))
 }
 
 /// Import a PDF that carries L-Reader's notes (`/LoreReaderSource` and/or `lr:` annotations).

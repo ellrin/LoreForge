@@ -70,7 +70,6 @@ fn paper<'a>(v: &'a Value, id: &str) -> &'a Value {
 }
 
 #[tokio::test]
-#[ignore = "package L-Reader"]
 async fn every_keyword_is_searched_and_the_same_paper_is_one() {
     let (a, b, c) = (work(1, "Street trees and shade", 50, None), work(2, "Cool pavements", 9, None), work(3, "Heat islands", 80, None));
     let t = T::new(MockHttp::new().on("street+tree", found(&[a.clone(), b.clone()])).on("urban+heat", found(&[a, c]))).await;
@@ -88,7 +87,6 @@ async fn every_keyword_is_searched_and_the_same_paper_is_one() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Reader"]
 async fn no_answer_and_nothing_to_search_are_said_plainly() {
     let t = T::new(MockHttp::new().on("street+tree", found(&[work(1, "Street trees and shade", 5, None)]))).await;
     let (st, v) = t.post("/find", json!({})).await;
@@ -102,7 +100,6 @@ async fn no_answer_and_nothing_to_search_are_said_plainly() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Reader"]
 async fn the_picked_ones_come_into_the_library_and_the_rest_say_why() {
     let pdf = lr_core::synth::numbered_pdf(2, "OPEN");
     let works = [work(1, "Open one", 9, Some("https://files.example.org/one.pdf")), work(2, "Closed one", 8, None), work(3, "A web page", 7, Some("https://files.example.org/page.pdf")), work(4, "Mine: Already!", 6, None), work(5, "Not picked", 5, Some("https://files.example.org/five.pdf"))];
