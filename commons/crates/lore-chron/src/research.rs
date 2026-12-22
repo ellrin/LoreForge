@@ -519,7 +519,8 @@ impl Research {
                     app: s.app().into(),
                     doing: s.doing().into(),
                     milestone: m.map(|m| m.id.clone()).unwrap_or_default(),
-                    pct: m.map_or(0.0, |m| pct_of(&m.progress)),
+                    // finished in L-Chron itself counts too
+                    pct: m.map_or(0.0, |m| if m.done_at.is_some() { 100.0 } else { pct_of(&m.progress) }),
                     due: m.and_then(|m| fixed(&m.deadline, &p.anchors)),
                     links: f.links.iter().filter(|l| l.stage == s).cloned().collect(),
                 }
@@ -815,15 +816,15 @@ impl Research {
         let mut milestone = None;
         if let Some(m) = ms.iter_mut().find(|m| stage_of(m) == Some(stage)) {
             milestone = Some(m.id.clone());
+            // he ticked it off in L-Chron before its parts were done: his word, like `close`
+            let closed = closed || (m.done_at.is_some() && pct_of(&m.progress) < 100.0);
             let next = match (&r.items, r.pct) {
                 (Some(_), _) => Some(Progress::Checklist { items: all }),
                 (None, Some(p)) => Some(Progress::Manual { pct: p.clamp(0.0, 100.0) }),
                 _ => None,
             };
             if let Some(p) = next.filter(|p| !closed && *p != m.progress) {
-                if pct_of(&p) >= 100.0 && m.done_at.is_none() {
-                    m.done_at = Some(today);
-                }
+                m.done_at = if pct_of(&p) >= 100.0 { m.done_at.or(Some(today)) } else { None };
                 m.progress = p;
                 (moved, wrote) = (true, true);
             }
@@ -920,6 +921,22 @@ mod tests {
         assert!(!say("lr", &[("Paper 1", true), ("Paper 2", true)]), "nothing new");
         assert!(say("pc", &[("Introduction", true), ("Methods", true)]));
         assert_eq!(r.view(&id).unwrap().stages[2].pct, 100.0);
+    }
+
+    #[test]
+    fn a_stage_ticked_off_in_chron_is_finished_and_new_parts_open_one_again() {
+        let (_d, r, id) = made(None);
+        let today = day("2026-12-01");
+        let mut ms = r.store().milestones(&id).unwrap();
+        ms.iter_mut().find(|m| stage_of(m) == Some(Stage::Paper)).unwrap().done_at = Some(today);
+        r.store().put_milestones(&id, &ms).unwrap();
+        let parts = |done: &[bool]| Report { app: "pc".into(), items: Some(done.iter().enumerate().map(|(i, d)| CheckItem { text: format!("{i}"), done: *d }).collect()), ..Default::default() };
+        r.report(&id, Stage::Paper, &parts(&[true, false]), today).unwrap();
+        r.report(&id, Stage::Experiment, &parts(&[true]), today).unwrap();
+        let pct = |s: Stage| r.view(&id).unwrap().stages[s as usize].pct;
+        assert_eq!((pct(Stage::Paper), pct(Stage::Experiment)), (100.0, 100.0));
+        r.report(&id, Stage::Experiment, &parts(&[true, false]), today).unwrap();
+        assert_eq!((pct(Stage::Paper), pct(Stage::Experiment)), (100.0, 50.0));
     }
 
     #[test]
