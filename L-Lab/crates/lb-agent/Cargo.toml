@@ -1,0 +1,16 @@
+[package]
+name = "lb-agent"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lb-core.workspace = true
+lb-ssh.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

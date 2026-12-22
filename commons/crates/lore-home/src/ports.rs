@@ -111,6 +111,8 @@ pub fn app_name(id: &str) -> &str {
         "ls" => "L-Shelf",
         "ch" => "L-Chron",
         "lc" => "L-Council",
+        "crs" => "L-Course",
+        "lb" => "L-Lab",
         other => other,
     }
 }

@@ -58,3 +58,8 @@ things = ["時程", "里程碑", "行程", "schedule"]
 names = ["l-council", "lcouncil"]
 verbs = ["打開", "開啟", "開", "open"]
 things = ["圓桌", "會議室"]
+
+[app.lb]
+names = ["l-lab", "llab"]
+verbs = ["打開", "開啟", "開", "open"]
+things = ["實驗平台", "遠端伺服器", "實驗紀錄"]

@@ -1,0 +1,17 @@
+[task.lb-plan-draft]
+label = "起草實驗計畫書"
+class = "create"
+default = "claude:selected"
+fallback = "local:current"
+
+[task.lb-diagnose]
+label = "分析實驗結果與異常"
+class = "ask"
+default = "claude:selected"
+fallback = "local:current"
+
+[task.lb-commit-msg]
+label = "整理實驗提交說明"
+class = "tidy"
+default = "local:current"
+fallback = "claude:selected"

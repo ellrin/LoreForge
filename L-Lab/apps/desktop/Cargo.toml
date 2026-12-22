@@ -1,0 +1,17 @@
+[package]
+name = "lorelab"
+version.workspace = true
+edition.workspace = true
+description = "L-Lab desktop app"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lb-server = { path = "../../crates/lb-server" }
+lore-home.workspace = true
+dirs.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"

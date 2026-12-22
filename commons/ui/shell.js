@@ -338,6 +338,8 @@
     ls: "L-Shelf",
     lc: "L-Council",
     ch: "L-Chron",
+    crs: "L-Course",
+    lb: "L-Lab",
   };
   /** Display name for an internal app shortcode (never alters underlying protocol keys). */
   function appName(code) {
@@ -1205,12 +1207,13 @@
 // ensure(app) starts it in the background and waits.
 (() => {
   const enc = encodeURIComponent;
-  const ports = { pc: 7878, sc: 7880, lr: 7890, kb: 7700, ls: 7900 };
+  const ports = { pc: 7878, sc: 7880, lr: 7890, kb: 7700, ls: 7900, crs: 7910, lb: 7920 };
   const FORMS = {
     pc: (p) => (p.booksetup ? [`booksetup/${enc(p.booksetup)}`, `/?book-setup=${enc(p.booksetup)}`] : p.bookjob ? [`bookjob/${enc(p.bookjob)}`, `/?book-job=${enc(p.bookjob)}`] : p.note ? [`note/${enc(p.note)}`, `/?note=${enc(p.note)}`] : p.path ? [`open?path=${enc(p.path)}`, `/?open=${enc(p.path)}`] : ["", "/"]),
     sc: (p) => (p.deck ? [`deck/${enc(p.deck)}`, `/?deck=${enc(p.deck)}`] : p.job ? [`job/${enc(p.job)}`, `/?job=${enc(p.job)}`] : ["", "/"]),
     lr: (p) => (p.paper ? [`paper/${enc(p.paper)}${p.page ? `?page=${enc(p.page)}` : ""}`, `/?paper=${enc(p.paper)}${p.page ? `&page=${enc(p.page)}` : ""}`] : ["", "/"]),
     kb: (p) => (p.pending ? [`pending/${enc(p.pending)}`, `/#/pending/${enc(p.pending)}`] : p.node ? [`node/${enc(p.node)}`, `/#/node/${enc(p.node)}`] : ["", "/"]),
+    lb: (p) => (p.study ? [`study/${enc(p.study)}${p.exp ? `/exp/${enc(p.exp)}` : ""}`, `/?study=${enc(p.study)}${p.exp ? `&exp=${enc(p.exp)}` : ""}`] : ["", "/"]),
   };
   function url(app, params = {}) {
     const f = FORMS[app];

@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use crate::Shared;
 
 /// The apps L-Echo opens (short names of ports.json). L-Echo itself and L-Deck are not among them.
-pub const APPS: [&str; 7] = ["pc", "sc", "lr", "kb", "ls", "ch", "lc"];
+pub const APPS: [&str; 8] = ["pc", "sc", "lr", "kb", "ls", "ch", "lc", "lb"];
 /// The author's own words, in `private/LoreEcho/`.
 pub const FILE: &str = "open.toml";
 /// Most documents offered to choose from.
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn the_builtin_table_has_the_seven_apps() {
         let t = Table::builtin();
-        assert_eq!(t.app.keys().map(String::as_str).collect::<Vec<_>>(), ["ch", "kb", "lc", "lr", "ls", "pc", "sc"]);
+        assert_eq!(t.app.keys().map(String::as_str).collect::<Vec<_>>(), ["ch", "kb", "lb", "lc", "lr", "ls", "pc", "sc"]);
         assert!(t.app.values().all(|w| !w.names.is_empty() && !w.verbs.is_empty() && !w.things.is_empty()));
     }
 

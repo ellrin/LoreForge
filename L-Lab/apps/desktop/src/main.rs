@@ -1,0 +1,151 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+
+#[derive(Default)]
+struct Links {
+    addr: Mutex<Option<SocketAddr>>,
+    pending: Mutex<Vec<url::Url>>,
+}
+
+/// `lore-lb://study/<sid>` or `lore-lb://study/<sid>/exp/<eid>` -> `/?study=<sid>&exp=<eid>`.
+fn link_query(u: &url::Url) -> Option<String> {
+    let host = u.host_str()?;
+    let segs: Vec<&str> = u
+        .path()
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if host != "study" || segs.is_empty() {
+        return None;
+    }
+    let sid = segs[0];
+    if !sid
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    if segs.len() >= 3 && segs[1] == "exp" {
+        let eid = segs[2];
+        return Some(format!("?study={sid}&exp={eid}"));
+    }
+    Some(format!("?study={sid}"))
+}
+
+fn open_link(app: &AppHandle, u: url::Url) {
+    let st = app.state::<Links>();
+    let Some(addr) = *st.addr.lock().unwrap() else {
+        st.pending.lock().unwrap().push(u);
+        return;
+    };
+    let q = link_query(&u).unwrap_or_default();
+    let Ok(target) = url::Url::parse(&format!("http://{addr}/{q}")) else {
+        return;
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.navigate(target);
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn repo_app_dir() -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    p.canonicalize().unwrap_or(p)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let repo_app = repo_app_dir();
+            let web = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|d| d.join("web"))
+                .filter(|w| w.join("index.html").exists())
+                .unwrap_or_else(|| repo_app.join("web"));
+
+            let home = lore_home::Home::discover(&repo_app);
+            let mock_mode = std::env::var("LORELAB_MOCK")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                || std::env::args().any(|a| a == "--mock" || a == "--demo");
+            let shared = if mock_mode {
+                let tmp = std::env::temp_dir().join(format!("lorelab-mock-{}", std::process::id()));
+                lb_server::mock_state(
+                    Some(home),
+                    tmp.join("private"),
+                    tmp.join("local"),
+                    web,
+                    None,
+                )?
+            } else {
+                let data = match std::env::var_os("LORELAB_DATA").filter(|v| !v.is_empty()) {
+                    Some(d) => PathBuf::from(d),
+                    None => match home.seed_app("LoreLab") {
+                        Ok(Some(d)) => d,
+                        _ => repo_app.join("../private/LoreLab"),
+                    },
+                };
+                let local = dirs::data_dir()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("LoreLab");
+                lb_server::live_state(Some(home), data, local, web)?
+            };
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+                rt.block_on(async move {
+                    match lb_server::bind(shared, 0).await {
+                        Ok((addr, serve)) => {
+                            let _ = tx.send(Ok(addr));
+                            if let Err(e) = serve.await {
+                                eprintln!("L-Lab server stopped: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                        }
+                    }
+                });
+            });
+            let addr = rx.recv()??;
+
+            let url = url::Url::parse(&format!("http://{addr}/"))?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title("L-Lab")
+                .inner_size(1440.0, 900.0)
+                .min_inner_size(920.0, 620.0)
+                .build()?;
+
+            *app.state::<Links>().addr.lock().unwrap() = Some(addr);
+            let pending: Vec<url::Url> =
+                std::mem::take(&mut *app.state::<Links>().pending.lock().unwrap());
+            for u in pending {
+                open_link(app.handle(), u);
+            }
+            Ok(())
+        })
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Links::default())
+        .build(tauri::generate_context!())
+        .expect("error while building L-Lab")
+        .run(|app, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let RunEvent::Opened { urls } = event {
+                for u in urls.into_iter().filter(|u| u.scheme() == "lore-lb") {
+                    open_link(app, u);
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let _ = (app, event);
+        });
+}

@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lb-core",
+    "crates/lb-ssh",
+    "crates/lb-agent",
+    "crates/lb-server",
+    "apps/desktop",
+]
+# `cargo build` / `cargo test` in L-Lab/ never need WebView libraries.
+default-members = [
+    "crates/lb-core",
+    "crates/lb-ssh",
+    "crates/lb-agent",
+    "crates/lb-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+lb-core = { path = "crates/lb-core" }
+lb-ssh = { path = "crates/lb-ssh" }
+lb-agent = { path = "crates/lb-agent" }
+lore-chron = { path = "../commons/crates/lore-chron" }
+lore-home = { path = "../commons/crates/lore-home" }
+lore-llm = { path = "../commons/crates/lore-llm" }
+lore-engines = { path = "../commons/crates/lore-engines" }
+lore-shell = { path = "../commons/crates/lore-shell" }
+lore-gitsync = { path = "../commons/crates/lore-gitsync" }
+lore-secrets = { path = "../commons/crates/lore-secrets" }
+lore-jobs = { path = "../commons/crates/lore-jobs" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+async-trait = "0.1"
+futures-util = "0.3"
+sha2 = "0.10"
+hex = "0.4"
+dirs = "6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "process"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tempfile = "3"

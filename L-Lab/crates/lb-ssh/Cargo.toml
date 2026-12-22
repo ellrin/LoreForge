@@ -1,0 +1,17 @@
+[package]
+name = "lb-ssh"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lb-core.workspace = true
+lore-gitsync.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

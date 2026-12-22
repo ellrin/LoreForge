@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D0E16"/>
+      <stop offset="1" stop-color="#340814"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="32" y="32" width="960" height="960" rx="216"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- HUD corner brackets -->
+    <g fill="none" stroke="#FF2E4C" stroke-width="14" stroke-linecap="square" stroke-opacity="0.8">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
+    </g>
+    <!-- bottom color bar -->
+    <rect x="312" y="916" width="400" height="20" rx="10" fill="#FF2E4C"/>
+  </g>
+
+  <!-- outer rim -->
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#FF2E4C" stroke-opacity="0.7" stroke-width="14"/>
+
+  <!-- monochrome experiment flask + telemetry waveform totem -->
+  <g fill="none" stroke="#FF2E4C" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <!-- experiment signal curve inside flask -->
+    <path d="M 314 636 L 384 636 L 454 538 L 534 662 L 602 594 L 696 594"/>
+    <!-- flask lip -->
+    <line x1="388" y1="216" x2="636" y2="216"/>
+    <!-- flask body -->
+    <path d="M 436 216 L 436 372 L 264 716 Q 228 788 308 788 L 716 788 Q 796 788 760 716 L 588 372 L 588 216"/>
+  </g>
+
+  <!-- dark-core telemetry nodes matching LoreForge icon family -->
+  <g fill="#0B0C14" stroke="#FF2E4C" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="454" cy="538" r="30"/>
+    <circle cx="602" cy="594" r="24"/>
+  </g>
+  <circle cx="454" cy="538" r="10" fill="#FF2E4C"/>
+  <circle cx="512" cy="340" r="18" fill="#FF2E4C"/>
+</svg>
