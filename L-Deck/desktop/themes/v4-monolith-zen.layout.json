@@ -24,6 +24,13 @@
       "widgets": ["calendar"]
     },
     {
+      "id": "res",
+      "tag": "RES",
+      "title": "RESEARCH",
+      "hue": "#5B6CFF",
+      "widgets": ["research"]
+    },
+    {
       "id": "kb",
       "tag": "KB",
       "title": "KB.CARDS",
@@ -98,6 +105,14 @@
         "hideHeader": true
       }
     },
+    "research": {
+      "type": "research",
+      "config": {
+        "title": "RESEARCH",
+        "tag": "RES",
+        "hideHeader": true
+      }
+    },
     "cards": {
       "type": "cards",
       "config": {
@@ -135,6 +150,7 @@
     "net":       { "x": 80,  "y": 208, "w": 390, "h": 156 },
     "procs-mem": { "x": 80,  "y": 376, "w": 390, "h": 240 },
     "calendar":  { "x": 80,  "y": 80,  "w": 390, "h": 540 },
+    "research":  { "x": 80,  "y": 80,  "w": 390, "h": 300 },
     "cards":     { "x": 80,  "y": 80,  "w": 390, "h": 420 },
     "news":      { "x": 80,  "y": 80,  "w": 390, "h": 540 },
     "launcher":  { "x": 80,  "y": 80,  "w": 390, "h": 240 },

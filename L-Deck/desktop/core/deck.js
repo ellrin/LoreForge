@@ -307,6 +307,7 @@ function buildMonolithShell(spec) {
   if (subLabels.get('kb')) subLabels.get('kb').textContent = 'KB';
   if (subLabels.get('news')) subLabels.get('news').textContent = 'RSS';
   if (subLabels.get('app')) subLabels.get('app').textContent = 'GO';
+  if (subLabels.get('res')) subLabels.get('res').textContent = '研究';
 
   unsubs.push(on('stats', s => {
     const cpu = s.cpu != null ? Math.round(s.cpu * 100) : null;

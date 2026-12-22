@@ -1,5 +1,5 @@
 // 瀏覽器預覽模式用的假 Swift 橋接（在 L-Deck.app 裡不會載入）。
-// 用法：cd desktop && python3 -m http.server 8765 → 打開 http://localhost:8765
+// 用法：cd desktop && python3 -m http.server 18765 → 打開 http://localhost:18765
 // 可以用 Chrome DevTools 調主題；版面變更只存在記憶體，不會寫回 layout.json。
 
 async function listDir(dir, ext) {
@@ -30,11 +30,17 @@ export function createMock(emit) {
     };
   };
 
+  // layout.json 不進 git：剛 clone 下來時用預設主題的空版面
+  const readLayout = async () => {
+    const r = await fetch('layout.json');
+    return r.ok ? r.json() : { theme: 'v4-monolith-zen', widgets: {}, positions: {} };
+  };
+
   return async (method, params) => {
     switch (method) {
       case 'ready':
         return {
-          layout: { ...(await (await fetch('layout.json')).json()), ...(new URLSearchParams(location.search).get('theme') ? { theme: new URLSearchParams(location.search).get('theme') } : {}) },
+          layout: { ...(await readLayout()), ...(new URLSearchParams(location.search).get('theme') ? { theme: new URLSearchParams(location.search).get('theme') } : {}) },
           themes: await listDir('themes', 'css'),
           widgets: await listDir('widgets', 'js'),
           info: { host: 'Preview-Mac', os: 'macOS 27.0', chip: 'Apple M6', cores: '6P+6E', boot: now - 8000e3, memTotal: 32 * GiB },
@@ -79,6 +85,10 @@ export function createMock(emit) {
         { id: 'b', title: '繳電話費', due: at(2, 0), list: '個人', color: '#FCEE0A' },
         { id: 'c', title: '買咖啡豆', list: '個人', color: '#FCEE0A' },
       ];
+      case 'research': return { research: [
+        { id: 'p01MOCK0000000000000000001', name: '街樹降溫', question: '街樹讓路面降溫多少？', pct: 38, next: 'literature', due: '2027-03-01' },
+        { id: 'p01MOCK0000000000000000002', name: '樹蔭覆蓋率與行人熱舒適度：不同街道走向的比較', question: '哪一種街道走向的樹蔭最有用？', pct: 12, next: 'know', due: null },
+      ] };
       case 'kbCards': return { version: 1, cards: [
         { id: 'n1', title: 'Dice coefficient', aliases: ['DSC'], summary: '衡量兩個集合重疊程度的指標，2|A∩B| / (|A|+|B|)。', body: '', created: Date.now() - 86400e3, state: 'learning', streak: 0 },
         { id: 'n2', title: 'Hausdorff distance', aliases: ['HD95'], summary: '兩個點集之間「最遠的最近距離」，對邊界誤差很敏感。', body: '', created: Date.now() - 9 * 86400e3, state: 'learning', streak: 1 },

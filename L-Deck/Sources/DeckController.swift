@@ -724,6 +724,13 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 await MainActor.run { replyHandler(reply, nil) }
             }
 
+        case "research":
+            let deckRoot = root
+            Task { @MainActor in
+                let data = await Task.detached { ResearchCLI.run(cwd: KnowledgeCards.loreForgeRoot(from: deckRoot)) }.value
+                replyHandler(data.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull(), nil)
+            }
+
         case "log":
             DeckLog.write(String(describing: p ?? ""))
             replyHandler(true, nil)

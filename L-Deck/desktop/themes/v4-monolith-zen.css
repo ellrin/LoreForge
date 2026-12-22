@@ -37,6 +37,7 @@ body {
 .w-calendar { --h: var(--p); }
 .w-reminders, .w-cards { --h: var(--p2); }
 .w-news { --h: var(--pk); }
+.w-research { --h: var(--i); }
 .w-clock, .w-alarm, .w-launcher { --h: var(--y); }
 
 /* Monolith 內的小工具不用重複套外框（由抽屜統一提供賽博外框，徹底收束視覺噪音） */

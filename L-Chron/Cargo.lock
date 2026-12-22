@@ -509,6 +509,8 @@ dependencies = [
  "dirs 6.0.0",
  "lore-chron",
  "lore-home",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
