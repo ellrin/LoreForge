@@ -17,7 +17,7 @@
 //! | `PUT /api/research/{pid}/topics` | `{ term, state }`, his own word → [`View`] |
 //! | `DELETE /api/research/{pid}/topics?term=` | → [`View`] |
 //! | `PUT /api/research/{pid}/papers` | `{ id, pick }` → [`View`] |
-//! | `PUT /api/research/{pid}/stages` | `{ stage, done }`, his own word → [`View`] |
+//! | `PUT /api/research/{pid}/stages` | `{ stage, done?, due? }`, his own word → [`View`] |
 //!
 //! An error is `{ error }` in one line he can read.
 
@@ -29,7 +29,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -141,7 +141,8 @@ struct Term {
 #[derive(Deserialize)]
 struct Close {
     stage: Stage,
-    done: bool,
+    done: Option<bool>,
+    due: Option<NaiveDate>,
 }
 #[derive(Deserialize)]
 struct Choice {
@@ -209,7 +210,12 @@ async fn set_paper(Extension(at): Extension<At>, Path(pid): Path<String>, Json(c
 
 async fn close(Extension(at): Extension<At>, Path(pid): Path<String>, Json(c): Json<Close>) -> Answer<View> {
     let r = at.open()?;
-    r.close(&pid, c.stage, c.done, Local::now().date_naive())?;
+    if let Some(done) = c.done {
+        r.close(&pid, c.stage, done, Local::now().date_naive())?;
+    }
+    if let Some(due) = c.due {
+        r.set_dates(&pid, &[(c.stage, due)])?;
+    }
     Ok(Json(r.view(&pid)?))
 }
 
@@ -254,7 +260,8 @@ mod tests {
         assert_eq!(v["topics"], json!([]));
         let (_, v) = call(&app, "PUT", &at, json!({ "keywords": ["shade", "Shade"] })).await;
         assert_eq!((&v["keywords"], &v["question"]), (&json!(["shade"]), &json!("降溫多少？")));
-        let (_, v) = call(&app, "PUT", &format!("{at}/stages"), json!({ "stage": "deck", "done": true })).await;
+        let (_, v) = call(&app, "PUT", &format!("{at}/stages"), json!({ "stage": "deck", "done": true, "due": "2099-05-01" })).await;
+        assert_eq!(v["stages"][6]["due"], "2099-05-01");
         assert_eq!((&v["stages"][6]["pct"], &v["stages"][6]["doing"]), (&json!(100.0), &json!("做簡報")));
         let (st, e) = call(&app, "PUT", &format!("{at}/papers"), json!({ "id": "doi:x", "pick": "picked" })).await;
         assert_eq!((st, e["error"].is_string()), (StatusCode::NOT_FOUND, true));

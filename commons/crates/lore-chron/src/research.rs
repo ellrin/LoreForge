@@ -239,6 +239,16 @@ struct File {
     papers: Vec<Lit>,
     /// Stages the author called finished himself: no report takes that back.
     closed: Vec<Stage>,
+    /// The checklist each app reported for a stage: two apps may work on one (文獻: the papers in
+    /// L-Reader, the chapters of the review in L-Paper), the milestone shows them after each other.
+    parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Part {
+    stage: Stage,
+    app: String,
+    items: Vec<CheckItem>,
 }
 
 // ── what apps see ──────────────────────────────────────────────────────────
@@ -310,7 +320,7 @@ pub struct Report {
     pub text: String,
     /// The app's own links the line is about.
     pub refs: Vec<String>,
-    /// The stage's parts (chapters, experiments): its progress becomes this checklist.
+    /// The stage's parts (chapters, experiments): the checklist of this app in the stage.
     pub items: Option<Vec<CheckItem>>,
     /// The stage's progress when it has no parts, 0–100. Ignored when `items` is given.
     pub pct: Option<f64>,
@@ -444,11 +454,7 @@ impl Research {
             .collect();
         self.store.put_project(&project)?;
         self.store.put_milestones(&project.id, &milestones)?;
-        let reminders: Vec<Reminder> = milestones
-            .iter()
-            .filter(|m| m.deadline.is_some() && m.done_at.is_none())
-            .map(|m| Reminder { id: ids::new(ids::REMINDER), when: ReminderWhen::BeforeDeadline { milestone: m.id.clone(), days: REMIND_DAYS }, text: format!("{name}：{}", m.title) })
-            .collect();
+        let reminders: Vec<Reminder> = milestones.iter().filter(|m| m.deadline.is_some() && m.done_at.is_none()).map(|m| remind(name, m)).collect();
         if !reminders.is_empty() {
             self.store.put_reminders(&project.id, &reminders)?;
         }
@@ -614,6 +620,26 @@ impl Research {
         })?;
         self.topics_progress(pid)
     }
+    /// What the cards say now about concepts already in the list: `card` and `state` are taken as
+    /// they are (no card any more = `None`), except where he set the state himself. Returns how many changed.
+    pub fn match_topics(&self, pid: &str, topics: &[Topic]) -> Result<usize> {
+        let changed = self.edit(pid, |f| {
+            let mut n = 0;
+            for t in topics {
+                if let Some(x) = f.topics.iter_mut().find(|x| !x.by_author && x.term.eq_ignore_ascii_case(t.term.trim()))
+                    && (x.state, &x.card) != (t.state, &t.card)
+                {
+                    (x.state, x.card) = (t.state, t.card.clone());
+                    n += 1;
+                }
+            }
+            Ok(n)
+        })?;
+        if changed > 0 {
+            self.topics_progress(pid)?;
+        }
+        Ok(changed)
+    }
     /// The author says whether he knows it.
     pub fn set_topic(&self, pid: &str, term: &str, state: Known) -> Result<()> {
         self.edit(pid, |f| {
@@ -698,6 +724,50 @@ impl Research {
 
     // progress
 
+    /// New dates for stages, each with its reminder when it had none; the others stay as they are.
+    pub fn set_dates(&self, pid: &str, dates: &[(Stage, NaiveDate)]) -> Result<()> {
+        self.path(pid)?;
+        let _lock = self.store.lock(LOCK_MS)?;
+        self.read(pid)?;
+        let name = self.store.project(pid)?.name;
+        let mut ms = self.store.milestones(pid)?;
+        let mut reminders = self.store.reminders(pid)?;
+        let had = reminders.len();
+        for (stage, date) in dates {
+            let Some(m) = ms.iter_mut().find(|m| stage_of(m) == Some(*stage)) else { continue };
+            m.deadline = Some(Deadline::Date { date: *date });
+            let reminded = reminders.iter().any(|r| matches!(&r.when, ReminderWhen::BeforeDeadline { milestone, .. } if *milestone == m.id));
+            if m.done_at.is_none() && !reminded {
+                reminders.push(remind(&name, m));
+            }
+        }
+        self.store.put_milestones(pid, &ms)?;
+        if reminders.len() > had {
+            self.store.put_reminders(pid, &reminders)?;
+        }
+        Ok(())
+    }
+
+    /// The deadline moved to `due`: the unfinished stages keep their order and their share of the
+    /// time as he has it now ([`plan_dates`] where dates are missing), the last one is on `due`.
+    /// Finished stages keep their dates.
+    pub fn replan(&self, pid: &str, due: NaiveDate, today: NaiveDate) -> Result<()> {
+        if due <= today {
+            return Err(Error::Invalid("期限要在今天之後".into()));
+        }
+        let left: Vec<StageView> = self.view(pid)?.stages.into_iter().filter(|s| !s.milestone.is_empty() && s.pct < 100.0).collect();
+        // days from today to each stage as planned now; the even plan when one has no date to come
+        let now: Vec<i64> = left.iter().map(|s| s.due.map_or(0, |d| (d - today).num_days())).collect();
+        let even: Vec<i64> = {
+            let plan = plan_dates(today, today + Duration::days(1000));
+            left.iter().map(|s| plan.iter().find(|(x, _)| *x == s.stage).map_or(0, |(_, d)| (*d - today).num_days())).collect()
+        };
+        let at = if now.first().is_some_and(|d| *d > 0) && now.is_sorted() { now } else { even };
+        let (Some(last), days) = (at.last().copied().filter(|d| *d > 0), (due - today).num_days()) else { return Ok(()) };
+        let dates: Vec<(Stage, NaiveDate)> = left.iter().zip(&at).map(|(s, d)| (s.stage, today + Duration::days((days * d + last - 1) / last))).collect();
+        self.set_dates(pid, &dates)
+    }
+
     /// The author says a stage is finished, or that it is not after all (it starts again at 0 until
     /// its app reports). What he calls finished stays so whatever an app reports later.
     pub fn close(&self, pid: &str, stage: Stage, done: bool, today: NaiveDate) -> Result<()> {
@@ -723,14 +793,30 @@ impl Research {
     pub fn report(&self, pid: &str, stage: Stage, r: &Report, today: NaiveDate) -> Result<bool> {
         self.path(pid)?;
         let _lock = self.store.lock(LOCK_MS)?;
-        let closed = self.read(pid)?.closed.contains(&stage);
+        let mut file = self.read(pid)?;
+        let closed = file.closed.contains(&stage);
         let mut wrote = false;
+        if let Some(items) = &r.items {
+            match file.parts.iter_mut().find(|p| p.stage == stage && p.app == r.app) {
+                Some(p) if p.items == *items => {}
+                Some(p) => (p.items, wrote) = (items.clone(), true),
+                None => {
+                    file.parts.push(Part { stage, app: r.app.clone(), items: items.clone() });
+                    wrote = true;
+                }
+            }
+            if wrote {
+                self.write(pid, &file)?;
+            }
+        }
+        let all: Vec<CheckItem> = file.parts.iter().filter(|p| p.stage == stage).flat_map(|p| p.items.clone()).collect();
+        let mut moved = false;
         let mut ms = self.store.milestones(pid)?;
         let mut milestone = None;
         if let Some(m) = ms.iter_mut().find(|m| stage_of(m) == Some(stage)) {
             milestone = Some(m.id.clone());
             let next = match (&r.items, r.pct) {
-                (Some(items), _) => Some(Progress::Checklist { items: items.clone() }),
+                (Some(_), _) => Some(Progress::Checklist { items: all }),
                 (None, Some(p)) => Some(Progress::Manual { pct: p.clamp(0.0, 100.0) }),
                 _ => None,
             };
@@ -739,10 +825,10 @@ impl Research {
                     m.done_at = Some(today);
                 }
                 m.progress = p;
-                wrote = true;
+                (moved, wrote) = (true, true);
             }
         }
-        if wrote {
+        if moved {
             self.store.put_milestones(pid, &ms)?;
         }
         let text = r.text.trim();
@@ -754,6 +840,11 @@ impl Research {
         }
         Ok(wrote)
     }
+}
+
+/// The reminder every dated stage gets.
+fn remind(name: &str, m: &Milestone) -> Reminder {
+    Reminder { id: ids::new(ids::REMINDER), when: ReminderWhen::BeforeDeadline { milestone: m.id.clone(), days: REMIND_DAYS }, text: format!("{name}：{}", m.title) }
 }
 
 fn fill<T: Clone>(to: &mut Option<T>, from: &Option<T>) {
@@ -775,6 +866,61 @@ fn tidy(list: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_deadline_keeps_his_own_spacing_and_every_dated_stage_reminds() {
+        let (_d, r, id) = made(Some("2027-04-11"));
+        let today = day("2027-01-01");
+        r.close(&id, Stage::Plan, true, today).unwrap();
+        // half of the time for the experiment, as he set it
+        let his = [(Stage::Know, "2027-01-05"), (Stage::Literature, "2027-01-11"), (Stage::Teach, "2027-01-21"), (Stage::Experiment, "2027-03-12"), (Stage::Paper, "2027-04-01"), (Stage::Deck, "2027-04-11")];
+        r.set_dates(&id, &his.map(|(s, d)| (s, day(d)))).unwrap();
+        r.replan(&id, day("2027-07-20"), today).unwrap();
+        let v = r.view(&id).unwrap();
+        let days: Vec<i64> = v.stages[1..].iter().map(|s| (s.due.unwrap() - today).num_days()).collect();
+        assert_eq!(days, [8, 20, 40, 140, 180, 200], "twice the time, the same shares");
+        assert_eq!(r.store().reminders(&id).unwrap().len(), 6, "none twice");
+        assert!(r.replan(&id, today, today).is_err());
+        // three days for six stages: in order, none before tomorrow
+        r.replan(&id, day("2027-01-04"), today).unwrap();
+        let days: Vec<i64> = r.view(&id).unwrap().stages[1..].iter().map(|s| (s.due.unwrap() - today).num_days()).collect();
+        assert!(days.is_sorted() && days[0] >= 1 && days[5] == 3, "{days:?}");
+        // a research without dates gets them, and its reminders
+        let (_d, r, id) = made(None);
+        assert_eq!(r.store().reminders(&id).unwrap().len(), 0);
+        r.replan(&id, day("2027-04-11"), today).unwrap();
+        assert!(r.view(&id).unwrap().stages.iter().all(|s| s.due.is_some()));
+        assert_eq!(r.store().reminders(&id).unwrap().len(), 7);
+    }
+
+    #[test]
+    fn a_concept_whose_card_is_gone_loses_it_in_place() {
+        let (_d, r, id) = made(None);
+        let t = |term: &str, state: Known, card: Option<&str>| Topic { term: term.into(), state, card: card.map(String::from), ..Default::default() };
+        r.put_topics(&id, &[t("Albedo", Known::Known, Some("a")), t("Shade", Known::Unknown, None)]).unwrap();
+        assert_eq!(r.match_topics(&id, &[t("albedo", Known::Unknown, None), t("Shade", Known::Unknown, None), t("New", Known::Known, None)]).unwrap(), 1);
+        let v = r.view(&id).unwrap().topics;
+        assert_eq!(v, [t("Albedo", Known::Unknown, None), t("Shade", Known::Unknown, None)]);
+        r.set_topic(&id, "Shade", Known::Known).unwrap();
+        assert_eq!(r.match_topics(&id, &[t("Shade", Known::Unknown, None)]).unwrap(), 0, "his own word stays");
+    }
+
+    #[test]
+    fn two_apps_work_on_one_stage_without_taking_each_others_parts() {
+        let (_d, r, id) = made(None);
+        let today = day("2026-12-01");
+        let say = |app: &str, items: &[(&str, bool)]| {
+            let items = items.iter().map(|(t, d)| CheckItem { text: (*t).into(), done: *d }).collect();
+            r.report(&id, Stage::Literature, &Report { app: app.into(), items: Some(items), ..Default::default() }, today).unwrap()
+        };
+        assert!(say("lr", &[("Paper 1", true), ("Paper 2", true)]));
+        assert_eq!(r.view(&id).unwrap().stages[2].pct, 100.0);
+        assert!(say("pc", &[("Introduction", false), ("Methods", false)]));
+        assert_eq!(r.view(&id).unwrap().stages[2].pct, 50.0);
+        assert!(!say("lr", &[("Paper 1", true), ("Paper 2", true)]), "nothing new");
+        assert!(say("pc", &[("Introduction", true), ("Methods", true)]));
+        assert_eq!(r.view(&id).unwrap().stages[2].pct, 100.0);
+    }
 
     #[test]
     fn a_stage_he_calls_finished_stays_finished() {
