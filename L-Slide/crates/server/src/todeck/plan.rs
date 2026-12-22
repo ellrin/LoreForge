@@ -589,8 +589,10 @@ Only these {n} parts exist; part = 0 when the slide is about no single part.\n\
     };
     // with confirmed parts of the main figure, a slide about one of them takes `part`
     let part_hint = if parts.is_some_and(|p| p.walk() && !p.figure.is_empty()) { " For a part of the main figure set part instead (see the method lines above): the program crops it." } else { "" };
-    let proposal = is_proposal(m);
-    let deck_intro = if proposal {
+    let proposal = !m.lab && is_proposal(m);
+    let deck_intro = if m.lab {
+        LAB_INTRO
+    } else if proposal {
         "You plan a crisp, well-structured research proposal / grant blueprint presentation (研究計畫簡報). \
 A program lays out the slides from your plan: you decide WHAT each slide says and which visual format (flowchart diagram, timeline, comparison, cards, table, equation, or figure) fits it best.\n\n\
 Reply with one JSON object {venue, keywords, slides}. Between {lo} and {hi} slides in total (cover and thanks included), following the proposal's actual logical flow (skip roles that do not apply — do NOT force an `ablation` or `Some opinions` slide unless the document specifically has them):\n\
@@ -838,6 +840,141 @@ pub fn retry_improves(old: &Plan, fixed: &Plan, length: &str, parts: Option<&sup
     }
     new_total == old_total && (new_dist < old_dist || new_brief < old_brief || new_unpaired < old_unpaired)
 }
+
+// ── the record's numbers ────────────────────────────────────────────────────
+
+/// A number as a text writes it.
+struct Num {
+    shown: String,
+    /// Without sign, thousands separators and trailing zeros.
+    value: String,
+    negative: bool,
+    /// A count, an ordinal, a year or a label's number: nobody's measurement.
+    plain: bool,
+}
+
+/// The numbers of a text. Digits that belong to a name (`E1`, `ResNet-50`, `x_{21}`) are none.
+fn numbers_in(text: &str) -> Vec<Num> {
+    let cs: Vec<char> = text.replace("{,}", ",").chars().collect();
+    let digit = |i: usize| cs.get(i).is_some_and(char::is_ascii_digit);
+    let before = |i: usize, n: usize| i.checked_sub(n).map(|j| cs[j]);
+    let mut out = vec![];
+    let mut i = 0;
+    while i < cs.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while digit(j) {
+            j += 1;
+        }
+        while j - i <= 3 || cs[i..j].contains(&',') {
+            if !(cs.get(j) == Some(&',') && digit(j + 1) && digit(j + 2) && digit(j + 3) && !digit(j + 4)) {
+                break;
+            }
+            j += 4;
+        }
+        let whole_end = j;
+        if cs.get(j) == Some(&'.') && digit(j + 1) {
+            j += 1;
+            while digit(j) {
+                j += 1;
+            }
+        }
+        let (start, decimal) = (i, j > whole_end);
+        i = j;
+        let prev = before(start, 1);
+        let named = prev.is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '^')
+            || (prev == Some('{') && matches!(before(start, 2), Some('_' | '^')))
+            || (!decimal && prev == Some('-') && before(start, 2).is_some_and(|c| c.is_ascii_alphabetic()));
+        if named {
+            continue;
+        }
+        let negative = prev.is_some_and(|c| matches!(c, '-' | '−' | '–' | '﹣' | '－')) && before(start, 2).is_none_or(|c| c.is_whitespace() || "([{$=:：（，,、".contains(c));
+        let shown: String = cs[if negative { start - 1 } else { start }..j].iter().collect();
+        let mut value: String = cs[start..j].iter().filter(|c| **c != ',').collect();
+        if decimal {
+            value = value.trim_end_matches('0').trim_end_matches('.').to_string();
+        }
+        let lead = value.trim_start_matches('0');
+        value = if lead.is_empty() || lead.starts_with('.') { format!("0{lead}") } else { lead.to_string() };
+        let after: String = cs[j..].iter().take(12).collect();
+        let unit = has_unit(&after);
+        let head: String = cs[..start].iter().rev().take(14).collect::<Vec<_>>().into_iter().rev().collect::<String>().to_lowercase();
+        let head = head.trim_end_matches([' ', '.', '#', '(']);
+        let label = head.ends_with('第') || ["slide", "slides", "table", "tab", "fig", "figure", "eq", "experiment", "step"].iter().any(|w| head.strip_suffix(w).is_some_and(|h| !h.ends_with(|c: char| c.is_ascii_alphabetic())));
+        let ordinal = ["st", "nd", "rd", "th"].iter().any(|s| after.strip_prefix(s).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic())));
+        let small = value.parse::<u64>().is_ok_and(|n| n <= 20 || (1900..=2099).contains(&n));
+        out.push(Num { plain: !decimal && !unit && (small || label || ordinal), shown: if unit && after.trim_start().starts_with('%') { format!("{shown}%") } else { shown }, value, negative });
+    }
+    out
+}
+
+/// Does a unit or a percent sign follow?
+fn has_unit(after: &str) -> bool {
+    let a = after.trim_start_matches([' ', '$', '\\', '\u{a0}', '\u{202f}']);
+    if ["%", "％", "‰", "°", "℃", "×", "^\\circ", "^{\\circ", "circ", "倍", "度", "公", "毫", "秒", "分鐘", "小時"].iter().any(|u| a.starts_with(u)) {
+        return true;
+    }
+    let word: String = a.chars().take_while(|c| c.is_ascii_alphabetic() || *c == 'µ').collect();
+    ["x", "K", "mm", "cm", "m", "km", "nm", "µm", "kg", "g", "mg", "ms", "s", "sec", "min", "h", "hr", "hours", "Hz", "kHz", "MHz", "GHz", "dB", "W", "kW", "V", "Pa", "kPa", "mL", "L", "GB", "MB", "fold", "percent"].contains(&word.as_str())
+}
+
+/// The numbers each slide writes that are neither in the material nor in the presenter's brief:
+/// (slide index, the numbers as written), only the slides that have some.
+pub fn unknown_numbers(p: &Plan, m: &Material, brief: &[String]) -> Vec<(usize, Vec<String>)> {
+    let mut said: Vec<&str> = vec![&m.title, &m.abstract_text];
+    said.extend(m.sections.iter().flat_map(|(h, t)| [h.as_str(), t.as_str()]));
+    said.extend(m.tables.iter().flat_map(|t| std::iter::once(t.caption.as_str()).chain(t.grid.iter().flatten().flatten().map(String::as_str))));
+    said.extend(brief.iter().map(String::as_str));
+    let known: BTreeSet<(String, bool)> = said.iter().flat_map(|t| numbers_in(t)).map(|n| (n.value, n.negative)).collect();
+    let mut out = vec![];
+    for (i, s) in p.slides.iter().enumerate() {
+        let mut texts: Vec<&str> = vec![&s.title, &s.takeaway, &s.key_row, &s.suggest, &s.notes];
+        texts.extend(s.bullets.iter().chain(&s.steps).chain(&s.flow).map(String::as_str));
+        texts.extend(s.kv.iter().chain(&s.cards).chain(&s.compare).flatten().map(String::as_str));
+        // a diagram's labels are its quoted strings
+        texts.extend(s.diagram.split('"').skip(1).step_by(2));
+        if i == 0 {
+            texts.extend(p.keywords.iter().map(String::as_str));
+        }
+        let mut bad: Vec<String> = vec![];
+        for n in texts.into_iter().flat_map(numbers_in) {
+            // a slide may leave a minus sign off ("dropped by 2.1"), never add one
+            let found = known.contains(&(n.value.clone(), true)) || (!n.negative && known.contains(&(n.value.clone(), false)));
+            if !n.plain && !found && !bad.contains(&n.shown) {
+                bad.push(n.shown);
+            }
+        }
+        if !bad.is_empty() {
+            out.push((i, bad));
+        }
+    }
+    out
+}
+
+/// [`unknown_numbers`] as lines of the corrective request.
+pub fn number_problems(p: &Plan, unknown: &[(usize, Vec<String>)]) -> Vec<String> {
+    unknown.iter().map(|(i, n)| format!("Slide {} (\"{}\"): {} is not in the record. Copy the record's numbers as written, or leave the number out.", i + 1, clip(&p.slides[*i].title, 40), n.join(", "))).collect()
+}
+
+/// The deck of a study from L-Lab's record (`source::from_lab`): there is no paper yet.
+const LAB_INTRO: &str = "You plan a seminar deck that reports one study from its author's experiment record, the way the presenter always builds them. \
+The study is not a paper: nothing is written up or published, so never call it a paper, an article or a publication, and give it no journal, conference, authors or citation. \
+Where the rules below say paper or source document, they mean this record. \
+A program lays out the slides from your plan: you decide WHAT each slide says and which of the record's tables it shows, never where things go.\n\n\
+Reply with one JSON object {keywords, slides}. Between {lo} and {hi} slides in total (cover and thanks included), in this order (skip a role the record has nothing for):\n\
+- cover: the study's title as title; keywords = 3–6.\n\
+- background: the question the study asks.\n\
+- challenge: what makes it hard to answer.\n\
+- method (1–3): what each experiment changes and why, as `compare`, `cards` or `diagram`.\n\
+- results: table = a result table id; one bullet says what the rows are; takeaway = one sentence reading the result.\n\
+- opinion: title \"Some opinions\"; the open questions and limits the record names.\n\
+- takeaway: title \"Take home messages\".\n\
+- thanks: title \"Thanks\".\n\n\
+An experiment marked planned has no result: say it is planned, and never give it a number, a trend or a conclusion. A `?` cell is not measured yet: leave it so. \
+Every number on a slide is copied from the record as written; never compute, round or estimate one.";
 
 /// The rule for a draft with results still to come (`[pending: …]` in the material).
 pub const PENDING_RULE: &str = "\n- This is a draft: text marked [pending: …] or [pending] is a result the authors still wait for. \
@@ -1363,5 +1500,59 @@ mod layout_tests {
             good.slides[i].bullets[0] = "Short".into();
         }
         assert!(retry_improves(&old, &good, "standard", None, &brief));
+    }
+}
+
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    fn study() -> Material {
+        Material {
+            lab: true,
+            abstract_text: "Over 12,000 cars in 2031; the change was −2.10 °C.".into(),
+            sections: vec![("E1 Trees".into(), "Result: 4.31 ± 0.42 °C".into())],
+            tables: vec![crate::todeck::source::Fig { id: "tab1".into(), grid: Some(vec![vec!["Cooling".into()], vec!["6.87 ± 0.55".into()]]), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    fn unknown(line: &str) -> Vec<String> {
+        let p = Plan { slides: vec![PlanSlide { bullets: vec![line.into()], ..Default::default() }], ..Default::default() };
+        unknown_numbers(&p, &study(), &[]).into_iter().flat_map(|(_, n)| n).collect()
+    }
+
+    #[test]
+    fn invented_numbers_are_caught() {
+        for (line, bad) in [("Cooling of 3.2 °C", "3.2"), ("45% cooler", "45%"), ("5 °C cooler", "5"), ("Sampled 37 roads", "37"), ("$7.5$ ms", "7.5"), ("A 2x gain", "2"), ("Warmed by -4.31", "-4.31")] {
+            assert_eq!(unknown(line), [bad], "{line}");
+        }
+        let s = PlanSlide { notes: "3.2".into(), cards: vec![vec!["a".into(), "9.9".into()]], diagram: "fig a\n  n: box \"8.8\"".into(), ..Default::default() };
+        let p = Plan { slides: vec![PlanSlide::default(), s], ..Default::default() };
+        assert_eq!(unknown_numbers(&p, &study(), &[]), [(1, vec!["3.2".to_string(), "9.9".into(), "8.8".into()])]);
+        assert!(unknown_numbers(&p, &study(), &["3.2 and 9.9 and 8.8".into()]).is_empty());
+    }
+
+    #[test]
+    fn counts_names_and_other_spellings_are_not_numbers_to_check() {
+        for line in [
+            "Two of 3 experiments, 20 roads, the 1st and 25th run",
+            "In 2026, E1 and T2 with ResNet-50, $x_{21}$ and CO2",
+            "See slide 24, Table 33 and 第 45 張",
+            "4.310 ± 0.420 and 6.87, 12000 or 12,000 cars",
+            "Changed -2.1, −2.10 or by 2.1",
+            "1. Both rows, E1–E3",
+        ] {
+            assert!(unknown(line).is_empty(), "{line}: {:?}", unknown(line));
+        }
+    }
+
+    #[test]
+    fn a_study_is_never_called_a_published_paper() {
+        // words that would make another source a proposal
+        let m = Material { lab: true, title: "研究計畫".into(), abstract_text: "計畫 藍圖 提案".into(), ..Default::default() };
+        let (system, _) = prompt(&m, "standard", "en", None);
+        assert!(system.contains("The study is not a paper") && system.contains("marked planned has no result"), "{system}");
+        assert!(!system.contains("about one research paper") && !system.contains("研究計畫簡報"));
     }
 }

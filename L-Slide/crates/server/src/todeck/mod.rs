@@ -168,6 +168,9 @@ pub struct MakeBody {
     pub mode: Option<String>,
     #[serde(default)]
     pub direct: Option<bool>,
+    /// The research the deck belongs to (`crate::research`).
+    #[serde(default)]
+    pub research: Option<String>,
 }
 
 /// A new job from a request body (the base is checked now).
@@ -177,9 +180,12 @@ fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>, Response>
         _ => s.ws.style_ids().into_iter().next().ok_or_else(|| err(StatusCode::BAD_REQUEST, "沒有底版"))?,
     };
     s.ws.style(&style).map_err(|e| crate::ApiError::from(e).into_response())?;
-    if !matches!(b.source.kind.as_str(), "pc" | "lr") {
-        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "不認得的來源"));
-    }
+    // a record is read at once: a bad one never becomes a job
+    let lab_title = match b.source.kind.as_str() {
+        "pc" | "lr" => None,
+        "lab" => Some(from_lab(b.source.bundle.as_ref().unwrap_or(&Value::Null)).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, e))?.title),
+        _ => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "不認得的來源")),
+    };
     let real = s.real_kb.load(std::sync::atomic::Ordering::Relaxed);
     let list = people::load(people::file(&s.home, real).as_deref());
     let (presenter, supervisor) = people::resolve(&s.ws.root, &list, (b.presenter.as_deref(), b.supervisor.as_deref()));
@@ -194,10 +200,11 @@ fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>, Response>
         style,
         engine: crate::llm::deck_engine(b.engine.clone()),
         brief: vec![],
+        research: b.research.clone().filter(|r| !r.trim().is_empty()),
     };
     let title = match (&b.source.kind[..], &b.source.path) {
         ("pc", Some(p)) => std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-        _ => String::new(),
+        _ => lab_title.unwrap_or_default(),
     };
     let params = serde_json::to_value(params).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     jobs(s).create(params, direct, &title).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("無法建立工作：{e}")))

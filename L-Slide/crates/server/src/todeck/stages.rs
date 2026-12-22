@@ -16,9 +16,9 @@ use serde_json::{Map, Value, json};
 
 use super::build::{BuildInput, ModuleBox, build, expand_reveals};
 use super::figparts::{self, FigureParts};
-use super::plan::{Plan, PlanSlide, ROLES, brief_block, brief_missing, brief_problems, brief_warning, check_plan, clean_plan, drop_unusable, enforce_limits, fit_under_tables, part_problems, prompt, schema, settle_parts, target_slides};
+use super::plan::{Plan, PlanSlide, ROLES, brief_block, brief_missing, brief_problems, brief_warning, check_plan, clean_plan, drop_unusable, enforce_limits, fit_under_tables, number_problems, part_problems, prompt, schema, settle_parts, target_slides, unknown_numbers};
 use super::profile::{ProfileInput, StyleProfile};
-use super::source::{Material, from_latex, from_lorereader, is_paper};
+use super::source::{Material, from_lab, from_latex, from_lorereader, is_paper};
 use super::suggest::point_of;
 use super::{interview, outline, polish, profile, suggest, terms};
 use crate::AppState;
@@ -43,6 +43,9 @@ pub struct Source {
     pub kind: String,
     pub path: Option<String>,
     pub sha: Option<String>,
+    /// `lab`: L-Lab's lore-json export (`crate::research`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Value>,
 }
 
 /// A job's parameters (`job.json` → `params`).
@@ -67,12 +70,16 @@ pub struct Params {
     /// outline prompt carries them and `plan::brief_missing` reports a line no slide carries.
     #[serde(default)]
     pub brief: Vec<String>,
+    /// The research the deck belongs to (L-Chron's project id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research: Option<String>,
 }
 
 /// Cache directory `<ws>/cache/todeck/<key>/verify` for vision results (`extract`, `figparts`).
 fn verify_cache_dir(ws_root: &Path, src: &Source) -> PathBuf {
     let key = match (src.kind.as_str(), &src.sha, &src.path) {
         ("lr", Some(sha), _) if !sha.is_empty() => sha.clone(),
+        ("lab", ..) => format!("lab-{:016x}", lore_canvas::fnv(src.bundle.as_ref().map(Value::to_string).unwrap_or_default().as_bytes())),
         (_, _, Some(path)) => format!("pc-{:016x}", lore_canvas::fnv(path.as_bytes())),
         _ => "default".into(),
     };
@@ -149,6 +156,7 @@ pub fn read_source(src: &Source, home: &lore_home::Home, cache: &Path) -> Result
             let r = Reader::discover(home).ok_or("找不到 L-Reader 的資料夾")?;
             from_lorereader(&r, &sha, cache)
         }
+        "lab" => from_lab(src.bundle.as_ref().unwrap_or(&Value::Null)),
         _ => Err("不認得的來源".into()),
     }
 }
@@ -186,6 +194,7 @@ impl Pipeline for PaperDeck {
             && let Some(out) = job.output("slides")
         {
             snap.insert("deck".into(), out["name"].clone());
+            snap.insert("warnings".into(), out["warnings"].clone());
             let mut result = out.clone();
             if let Some(p) = job.output("polish") {
                 result["polish"] = json!({ "checks": p["checks"], "fixes": p["fixes"].as_array().map_or(0, Vec::len) });
@@ -473,19 +482,31 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
         }
         r
     };
-    let req = with_pictures(LlmRequest::prompt(system.clone(), user.clone()).json(schema()).max_tokens(OUTLINE_TOKENS));
+    let mut shape = schema();
+    if m.lab {
+        // a study has no venue: not asked for
+        shape["required"] = json!(["keywords", "slides"]);
+    }
+    let req = with_pictures(LlmRequest::prompt(system.clone(), user.clone()).json(shape.clone()).max_tokens(OUTLINE_TOKENS));
     cx.chars(0);
     calls += 1;
     let (v, engine) = outline::ask_json(llm, TASK_PAPER_DECK, req, p.engine.as_deref(), &|n| cx.chars(n)).await?;
     let plan: Plan = serde_json::from_value(v).map_err(|e| StageError::new(502, format!("模型的大綱無法使用：{e}")))?;
     let mut plan = clean_plan(plan, &m);
+    if m.lab {
+        // nothing was published: no journal line on the cover
+        plan.venue.clear();
+    }
     if plan.slides.len() < 3 {
         return Err(StageError::new(502, "模型的大綱太短"));
     }
     // the limits and the length are checked, not trusted: one corrective request, then what
     // is still over is split or reported (nothing is ever shrunk to fit)
     // a brief line no slide carries is one more problem of the same single corrective request
-    let problems_of = |x: &Plan| [check_plan(x, &p.length), part_problems(x, parts.as_ref()), brief_problems(x, &p.brief)].concat();
+    // a study's numbers are the record's (or the presenter's own 補充), checked
+    let unknown = |x: &Plan| if m.lab { unknown_numbers(x, &m, &p.brief) } else { vec![] };
+    let problems_of = |x: &Plan| [check_plan(x, &p.length), part_problems(x, parts.as_ref()), brief_problems(x, &p.brief), number_problems(x, &unknown(x))].concat();
+    let count = |u: &[(usize, Vec<String>)]| u.iter().map(|(_, n)| n.len()).sum::<usize>();
     let problems = problems_of(&plan);
     if !problems.is_empty() {
         let before = cx.job.meta().stages.get("outline").and_then(|s| s.chars).unwrap_or(0);
@@ -495,10 +516,14 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
             problems.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")
         );
         calls += 1;
-        let req = with_pictures(LlmRequest::prompt(system, again).json(schema()).max_tokens(OUTLINE_TOKENS));
+        let req = with_pictures(LlmRequest::prompt(system, again).json(shape).max_tokens(OUTLINE_TOKENS));
         match outline::ask_json(llm, TASK_PAPER_DECK, req, p.engine.as_deref(), &|n| cx.chars(before + n)).await {
             Ok((v, _)) => match serde_json::from_value::<Plan>(v).map(|x| clean_plan(x, &m)) {
-                Ok(fixed) if super::plan::retry_improves(&plan, &fixed, &p.length, parts.as_ref(), &p.brief) => plan = fixed,
+                // fewer made-up numbers is better whatever else it did; more is never
+                Ok(fixed) if match (count(&unknown(&fixed)), count(&unknown(&plan))) {
+                    (new, old) if new != old => new < old && fixed.slides.len() >= 3,
+                    _ => super::plan::retry_improves(&plan, &fixed, &p.length, parts.as_ref(), &p.brief),
+                } => plan = fixed,
                 _ => warnings.push("大綱不符合規則（字數、頁數、備忘稿格式等），請模型修正後沒有變好，沿用第一版".to_string()),
             },
             Err(e) => warnings.push(format!("大綱不符合規則（字數、頁數、備忘稿格式等），修正的請求沒有完成（{}）", e.message)),
@@ -523,6 +548,8 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
             s.figure = f.clone();
         }
     }
+    // what is still not the record's is said, slide by slide; the slide stays as planned
+    warnings.extend(unknown(&plan).iter().map(|(i, n)| format!("第 {} 張的 {} 不在實驗紀錄裡", i + 1, n.join("、"))));
     // 補充: a line the final plan does not carry is said, never dropped silently
     warnings.extend(brief_missing(&plan, &p.brief).iter().map(|b| brief_warning(b)));
     let n_parts = parts.as_ref().filter(|p| p.walk()).map_or(0, |p| p.parts.len());
@@ -671,7 +698,29 @@ async fn slides(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
     let audience = review["answers"]["audience"].as_str().map(String::from).or_else(|| p.audience.clone());
     let (s, dir, engine) = (s.clone(), cx.dir().to_path_buf(), o.engine);
     let warnings = uniq(warnings);
-    tokio::task::spawn_blocking(move || finalize_deck(&s, &dir, built_phase, &n, &plan, &tr, parts, modules, calls, warnings, live, &engine, audience.as_deref())).await.map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        let mut out = finalize_deck(&s, &dir, built_phase, &n, &plan, &tr, parts, modules, calls, warnings, live, &engine, audience.as_deref())?;
+        if let Some(pid) = &p.research {
+            tell_research(&s, pid, &m.title, &mut out);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// The saved deck told to its research (`crate::research`); what fails is one more warning.
+fn tell_research(s: &AppState, pid: &str, title: &str, out: &mut Value) {
+    let name = out["name"].as_str().unwrap_or("").to_string();
+    let done = match s.research.get() {
+        Some(at) => crate::research::deck_made(at, pid, &name, title),
+        None => Err("找不到研究的資料，簡報沒有連到研究".into()),
+    };
+    if let Err(e) = done
+        && let Some(w) = out["warnings"].as_array_mut()
+    {
+        w.push(e.into());
+    }
 }
 
 struct BuiltDeckPhase {
@@ -1048,4 +1097,19 @@ pub fn apply_review(mut plan: Plan, review: &Value, m: &Material) -> Plan {
         };
     }
     clean_plan(plan, m)
+}
+
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    #[test]
+    fn saved_jobs_still_load_and_a_record_has_its_own_cache() {
+        let p: Params = serde_json::from_value(json!({ "source": { "kind": "pc", "path": "/t/p" }, "length": "standard" })).unwrap();
+        assert!(p.research.is_none() && p.source.bundle.is_none());
+        assert!(!serde_json::to_string(&p).unwrap().contains("bundle"));
+        let lab = |b: Value| verify_cache_dir(Path::new("/w"), &Source { kind: "lab".into(), bundle: Some(b), ..Default::default() });
+        assert!(lab(json!(1)) != lab(json!(2)) && lab(json!(1)).to_string_lossy().contains("lab-"));
+        assert!(read_source(&Source { kind: "lab".into(), ..Default::default() }, &lore_home::Home::at("/nowhere"), Path::new("/nowhere")).is_err());
+    }
 }

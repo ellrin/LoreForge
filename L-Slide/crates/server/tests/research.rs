@@ -79,7 +79,6 @@ async fn made(app: &Router, body: Value) -> Value {
 }
 
 #[test]
-#[ignore = "package L-Slide"]
 fn the_record_becomes_material_and_nothing_is_added() {
     let m = source::from_lab(&bundle()).unwrap();
     assert!(m.title.to_lowercase().contains("street"), "{}", m.title);
@@ -109,7 +108,6 @@ fn regex_numbers(s: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-#[ignore = "package L-Slide"]
 async fn a_deck_from_the_record_belongs_to_its_research() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
@@ -127,7 +125,6 @@ async fn a_deck_from_the_record_belongs_to_its_research() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Slide"]
 async fn a_research_that_is_gone_is_a_warning_and_a_bad_record_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());

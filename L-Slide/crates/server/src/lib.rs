@@ -86,6 +86,9 @@ pub struct AppState {
     pub fallback_cache: Mutex<HashMap<String, Vec<u8>>>,
     /// Model engines (論文報告); tests set it before the first request (`llm::Llm::with_factory`).
     pub llm: std::sync::OnceLock<llm::Llm>,
+    /// Where the research files are, as the router was given them: a deck job has no request to
+    /// take them from.
+    pub research: std::sync::OnceLock<At>,
     /// Draws the 論文報告's equation GIF (default: headless Chrome); tests set a fake.
     pub liveeq: std::sync::OnceLock<Arc<dyn todeck::liveeq::Render>>,
     /// Typesets an equation's LaTeX for the comparison with its crop (default: headless
@@ -462,6 +465,7 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, voice: lore_voice
     }
     // 加入知識庫 for selected words (lore-cards: L-Brain's API while it runs, else its folder)
     let cards = lore_cards::router(Arc::new(kbterms::brain(&shared)), Arc::new(kbterms::CardHost(shared.clone())), "slidecomposer");
+    let _ = shared.research.set(at.clone());
     let research = lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at)));
     routes().merge(research).merge(plot::routes()).merge(flow::routes()).merge(know::routes()).with_state(shared).merge(cards).merge(plots).merge(flows).merge(polish).merge(pageedits).merge(lore_shell::permissions::router(perms)).merge(lore_shell::selection::router(lore_shell::selection::Selections::new("sc"))).merge(lore_shell::focus::router(focus)).merge(lore_engines::router(engines)).fallback_service(web)
 }
@@ -484,6 +488,7 @@ pub fn state_at(ws: Workspace, web: PathBuf, home: lore_home::Home) -> Shared {
         dialog: std::sync::OnceLock::new(),
         fallback_cache: Mutex::new(HashMap::new()),
         llm: std::sync::OnceLock::new(),
+        research: std::sync::OnceLock::new(),
         liveeq: std::sync::OnceLock::new(),
         typeset: std::sync::OnceLock::new(),
         pageshot: std::sync::OnceLock::new(),

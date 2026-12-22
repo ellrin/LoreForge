@@ -279,6 +279,9 @@ pub struct Material {
     /// What could not be read from the paper as it is (a figure without a picture, an
     /// equation shown as its crop …): the job's warnings, never dropped silently.
     pub warnings: Vec<String>,
+    /// From L-Lab's record ([`from_lab`]): a study, not a paper.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lab: bool,
 }
 
 /// Width and height of a JPEG (SOFn marker).
@@ -434,8 +437,96 @@ pub fn from_latex(dir: &Path, cache: &Path) -> Result<Material, String> {
 /// happened, the result tables as `tab1`, `tab2`, … with their cells as they are. An experiment without a
 /// result is written as planned and is a line of `warnings`. `Err`: not such a record, or one without
 /// experiments.
-pub fn from_lab(_bundle: &Value) -> Result<Material, String> {
-    Err("還沒有".into())
+pub fn from_lab(bundle: &Value) -> Result<Material, String> {
+    let record = &bundle["record"];
+    let experiments = list(&record["experiments"]);
+    if !record.is_object() {
+        return Err("這不是 L-Lab 匯出的實驗紀錄".into());
+    }
+    if experiments.iter().all(|e| text(&e["title"]).is_empty() && text(&e["change"]).is_empty()) {
+        return Err("實驗紀錄裡沒有實驗".into());
+    }
+    let summary = text(&record["summary"]);
+    let mut m = Material { lab: true, title: lab_title(&summary, &experiments[0]), abstract_text: summary, ..Default::default() };
+    for (i, e) in experiments.iter().enumerate() {
+        let [id, title, change, purpose, metrics, result] = ["id", "title", "change", "purpose", "metrics", "result"].map(|k| text(&e[k]));
+        let id = if id.is_empty() { format!("E{}", i + 1) } else { id };
+        let head = format!("{id} {title}").trim().to_string();
+        // `?` is L-Lab's mark for a result still to come
+        let planned = result.is_empty() || result == "?";
+        if planned {
+            m.warnings.push(format!("{head}：還沒有結果，當作規畫中"));
+        }
+        let unsure = if e["purpose_sure"] == false && !purpose.is_empty() { " (not confirmed)" } else { "" };
+        let result = if planned { "planned (no result yet)".to_string() } else { result };
+        let body: Vec<String> = [("Change", change), ("Purpose", format!("{purpose}{unsure}")), ("Metrics", metrics), ("Result", result)]
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect();
+        m.sections.push((head, body.join("\n")));
+    }
+    if let Some(n) = bundle["pending_count"].as_u64().filter(|n| *n > 0) {
+        m.warnings.push(format!("紀錄裡有 {n} 個待補的結果"));
+    }
+    let mut notes = vec![];
+    for (i, t) in list(&record["tables"]).iter().enumerate() {
+        let caption = text(&t["caption"]);
+        let columns: Vec<String> = list(&t["columns"]).iter().map(cell).collect();
+        let rows: Vec<Vec<String>> = list(&t["rows"]).iter().map(|r| list(r).iter().map(cell).collect()).collect();
+        if columns.is_empty() || rows.is_empty() || rows.iter().any(|r| r.len() != columns.len()) {
+            m.warnings.push(format!("表格「{caption}」是空的或欄數不對，沒有放"));
+            continue;
+        }
+        let id = format!("tab{}", i + 1);
+        let from: Vec<String> = list(&t["from"]).iter().map(text).collect();
+        notes.push(format!("{id}: {caption}. {} (from {})", text(&t["note"]), from.join(", ")));
+        m.tables.push(Fig { id, caption, grid: Some(std::iter::once(columns).chain(rows).collect()), ..Default::default() });
+    }
+    let timeline = list(&record["timeline"]).iter().map(|s| format!("{}. {}; observed: {}; changed: {}", text(&s["step"]), text(&s["what"]), text(&s["observed"]), text(&s["changed"]))).collect();
+    let thoughts = list(&record["thoughts"])
+        .iter()
+        .map(|t| {
+            let about: Vec<String> = list(&t["about"]).iter().map(text).collect();
+            let about = if about.is_empty() { String::new() } else { format!(" (about {})", about.join(", ")) };
+            format!("- {}{about}", text(&t["text"]))
+        })
+        .collect();
+    let conflicts = list(&record["conflicts"]).iter().map(text).collect();
+    for (head, lines) in [("Result tables", notes), ("Timeline", timeline), ("Thoughts", thoughts), ("Conflicts", conflicts)] {
+        let lines: Vec<String> = lines;
+        if !lines.is_empty() {
+            m.sections.push((head.into(), lines.join("\n")));
+        }
+    }
+    m.slug = slug(&m.title);
+    Ok(m)
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// A table cell as it is; a number as it is written.
+fn cell(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn text(v: &Value) -> String {
+    cell(v).trim().to_string()
+}
+
+/// The record has no title: the study's name in L-Lab's stock summary, else the summary's first
+/// line, else the first experiment's title.
+fn lab_title(summary: &str, first: &Value) -> String {
+    let line = summary.lines().next().unwrap_or("").trim();
+    let line = line.strip_prefix("研究「").and_then(|x| x.strip_suffix("」的結構化實驗紀錄。")).unwrap_or(line);
+    let line = if line.is_empty() { text(&first["title"]) } else { line.to_string() };
+    super::plan::clip(&line, 60)
 }
 
 /// An L-Reader paper (its library PDF): crops through lore-docsrc's PDF extraction.
@@ -846,4 +937,27 @@ impl Material {
 pub fn safe_name(id: &str) -> String {
     let s: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     if s.is_empty() { "_".into() } else { s }
+}
+
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    #[test]
+    fn odd_records_are_read_or_said() {
+        for bad in [json!(null), json!({ "record": "x" }), json!({ "record": { "experiments": "E1" } }), json!({ "record": { "experiments": [{}] } })] {
+            let e = from_lab(&bad).unwrap_err();
+            assert!(!e.is_empty() && !e.contains('\n'), "{e}");
+        }
+        let m = from_lab(&json!({ "pending_count": 1, "record": {
+            "summary": "研究「街樹降溫」的結構化實驗紀錄。",
+            "experiments": [{ "title": "Wet soil", "result": "?" }, { "title": "Dry", "result": 4.5 }],
+            "tables": [{ "caption": "Ragged", "columns": ["a", "b"], "rows": [["1"]] }, { "caption": "Fine", "columns": ["a"], "rows": [[" ? "]] }] } }))
+        .unwrap();
+        assert!(m.lab);
+        assert_eq!((m.title.as_str(), m.sections[0].0.as_str()), ("街樹降溫", "E1 Wet soil"));
+        assert!(m.sections[0].1.contains("planned") && m.sections[1].1.contains("Result: 4.5"), "{:?}", m.sections);
+        assert_eq!((m.tables.len(), m.tables[0].id.as_str(), m.tables[0].grid.as_ref().unwrap()[1][0].as_str()), (1, "tab2", " ? "));
+        assert!(m.warnings.iter().any(|w| w.contains("Ragged")) && m.warnings.iter().any(|w| w.contains("1 個待補")), "{:?}", m.warnings);
+    }
 }
