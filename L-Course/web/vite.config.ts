@@ -78,6 +78,8 @@ export default defineConfig({
       "/api": {
         target: "http://127.0.0.1:7910",
       },
+      // the shared shell, served by the app
+      ...Object.fromEntries(["/icons.js", "/shell.js", "/research.js", "/base.css"].map((p) => [p, { target: "http://127.0.0.1:7910" }])),
     },
     strictPort: true,
     fs: { allow: [path("./"), path("../contracts"), path("../packs"), path("../docs/art/assets"), path("../../commons/ui/theme.css")] },

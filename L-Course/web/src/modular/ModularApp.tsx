@@ -1212,6 +1212,13 @@ export function ModularApp() {
     return () => { for (const t of ["paste", "dragover", "drop"]) window.removeEventListener(t, on); };
   }, []);
 
+  // a course approved on the research page (public/research-page.js)
+  useEffect(() => {
+    const made = (e: Event) => handleNewCourse((e as CustomEvent<Syllabus>).detail);
+    window.addEventListener("lore-course-made", made);
+    return () => window.removeEventListener("lore-course-made", made);
+  });
+
   // lore-crs://district/<id>, …/review, …/paper/<id> and lore-crs://lecture/<id> arrive as a query.
   const linked = useRef<URLSearchParams | null>(new URLSearchParams(window.location.search));
   useEffect(() => {

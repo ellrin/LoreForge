@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use crs_server::{AppState, build_router};
+use crs_server::{AppState, build_router_with_assets};
 
 #[tokio::main]
 async fn main() {
@@ -47,7 +47,8 @@ async fn main() {
     let data = store_dir.clone();
     let state = AppState::new(store_dir, packs_dir, log_dir, member_id, mock_mode).with_home(home);
     crs_server::start_background(&state);
-    let app = build_router(state);
+    // the built page (`npm run build`), so one command shows the app; `npm run dev` for working on it
+    let app = build_router_with_assets(state, Some(manifest_dir.join("../../web/dist")), Some(manifest_dir.join("../../docs/art/assets")));
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind 127.0.0.1");
     println!("L-Course server listening on http://{addr} (mock={mock_mode}), data in {}", data.display());

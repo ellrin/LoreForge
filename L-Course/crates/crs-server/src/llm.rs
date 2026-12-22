@@ -15,9 +15,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// Keychain service of the data id `LoreCourse`.
-const SERVICE: &str = "LoreCourse";
+pub(crate) const SERVICE: &str = "LoreCourse";
 const APP: &str = "crs";
-const TASKS: &str = include_str!("tasks.toml");
+pub(crate) const TASKS: &str = include_str!("tasks.toml");
 const TEMPERATURE: f32 = 0.2;
 
 pub const SYLLABUS: &str = "crs-syllabus";

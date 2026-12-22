@@ -178,7 +178,23 @@ pub fn build_router_with_assets(
     let cors = CorsLayer::new().allow_origin(AllowOrigin::predicate(|o, _| allowed_origin(o))).allow_methods(Any).allow_headers(Any);
 
     let at = state.lore.chron.as_ref().map_or_else(lore_chron::research_http::At::none, lore_chron::research_http::At::dir);
+    // the shared shell's scripts (the research page) and model settings, as in every Lore app
+    let mut engines = lore_engines::Engines::new(state.lore.home.clone().unwrap_or_default(), llm::SERVICE, llm::TASKS);
+    if state.lore.home.is_none() {
+        engines = engines.isolated();
+        engines.install_routing = false;
+    }
+    let mut shell = Router::new();
+    for (path, mime, body) in lore_shell::FILES {
+        shell = shell.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime)], *body) }));
+    }
+    let theme_home = state.lore.home.clone().unwrap_or_default();
+    let shell = shell
+        .route("/theme.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], lore_home::theme::CSS) }))
+        .route("/api/theme", get(move || async move { Json(serde_json::json!({ "theme": theme_home.theme() })) }));
     let mut router = Router::new()
+        .merge(shell)
+        .merge(lore_engines::router(engines))
         .route("/api/health", get(health))
         .route("/api/world", get(play::get_world))
         .route("/api/districts/{id}", get(get_district))
