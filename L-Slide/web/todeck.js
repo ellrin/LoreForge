@@ -5,7 +5,8 @@
 // on the server as a job (docs/paper-deck.md); this page only watches it, so closing never stops it.
 "use strict";
 
-const PD = { src: "pc", list: null, pick: null, busy: false };
+// research: the research the deck is for (research-page.js); its record in L-Lab is a third source
+const PD = { src: "pc", list: null, pick: null, busy: false, research: null };
 const pdPref = (() => {
   let v = {};
   try { v = JSON.parse(localStorage.getItem("sc.todeck") ?? "{}") ?? {}; } catch {}
@@ -20,8 +21,16 @@ function pdSeg(el, key, def) {
   });
 }
 
-async function openPaperDeck() {
+async function openPaperDeck(research = null) {
   if (PD.busy) { $("#dlgPaper").showModal(); return; }
+  PD.research = research;
+  const links = research?.stages.flatMap((s) => s.links.map((l) => ({ ...l, stage: s.stage }))) ?? [];
+  const paper = links.filter((l) => l.app === "pc" && l.stage === "paper").pop(), lab = links.some((l) => l.app === "lb");
+  $("#pdSrc [data-src=lab]").hidden = !lab;
+  $("#dlgPaper h2").textContent = research ? "做成簡報" : "論文報告";
+  $("#pdSrcLabel").textContent = research ? "來源" : "論文";
+  PD.src = paper || !lab ? "pc" : "lab";
+  PD.pick = paper?.key ?? null;
   pdSeg($("#pdLen"), "length", "standard");
   pdSeg($("#pdLang"), "lang", "zh");
   pdSeg($("#pdNotes"), "notes", "zh");
@@ -73,6 +82,15 @@ async function pdPeople() {
 async function pdPapers() {
   $$("#pdSrc button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.src === PD.src)));
   const box = $("#pdPapers");
+  if (PD.src === "lab") {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = "用實驗的設計和結果做，每個數字都和紀錄對過";
+    box.replaceChildren(d);
+    PD.pick = "lab";
+    $("#pdGo").disabled = false;
+    return;
+  }
   if (!PD.list) {
     box.innerHTML = `<div class="empty">…</div>`;
     try { PD.list = await api("/api/todeck/papers"); } catch (e) { box.innerHTML = ""; toast(e.message, true); return; }
@@ -106,13 +124,13 @@ async function pdPapers() {
 /** Make the deck; `engine` = the other engine after a route could not run (改用本機／改用 Claude). */
 async function pdCreate(engine, mode = "review") {
   if (PD.busy || !PD.pick) return;
-  const source = PD.src === "pc" ? { kind: "pc", path: PD.pick } : { kind: "lr", sha: PD.pick };
   const style = $("#pdBases input:checked")?.value;
   PD.busy = true;
   $("#pdGo").disabled = true;
   $("#pdBar").hidden = false;
   try {
-    const r = await fetch("/api/todeck", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source, style, length: pdPref.get("length", "standard"), lang: pdPref.get("lang", "zh"), notes: pdPref.get("notes", "zh"), engine, mode, ...($("#pdWho").hidden ? {} : { presenter: $("#pdPresenter").value, supervisor: $("#pdSupervisor").value }) }) });
+    const source = PD.src === "pc" ? { kind: "pc", path: PD.pick } : PD.src === "lr" ? { kind: "lr", sha: PD.pick } : { kind: "lab", bundle: await LoreResearch.lab(PD.research) };
+    const r = await fetch("/api/todeck", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source, research: PD.research?.id, style, length: pdPref.get("length", "standard"), lang: pdPref.get("lang", "zh"), notes: pdPref.get("notes", "zh"), engine, mode, ...($("#pdWho").hidden ? {} : { presenter: $("#pdPresenter").value, supervisor: $("#pdSupervisor").value }) }) });
     const v = await r.json().catch(() => ({}));
     if (!r.ok) {
       const alt = v.alternative;
@@ -120,6 +138,7 @@ async function pdCreate(engine, mode = "review") {
       return;
     }
     $("#dlgPaper").close();
+    window.LoreResearch?.hide();
     if (v.job) TDJ.open(v.job); else openByName(v.name);
   } catch (e) {
     toast(e.message, true);
@@ -131,7 +150,7 @@ async function pdCreate(engine, mode = "review") {
 }
 
 (() => {
-  $("#tilePaper").onclick = openPaperDeck;
+  $("#tilePaper").onclick = () => openPaperDeck();
   // two ways in: 先看大綱 (the primary: the review window) and 直接產生 (defaults, no review)
   const go = $("#pdGo");
   go.firstChild.textContent = "先看大綱";

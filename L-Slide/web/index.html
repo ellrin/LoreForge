@@ -132,8 +132,8 @@
       <button type="button" class="ico close" data-icon="x" aria-label="關閉 Esc"></button>
     </div>
     <div class="np-body">
-      <div class="np-label">論文</div>
-      <div class="seg pd-src" id="pdSrc" role="radiogroup"><button type="button" data-src="pc" aria-pressed="true">L-Paper</button><button type="button" data-src="lr" aria-pressed="false">L-Reader</button></div>
+      <div class="np-label" id="pdSrcLabel">論文</div>
+      <div class="seg pd-src" id="pdSrc" role="radiogroup"><button type="button" data-src="pc" aria-pressed="true">L-Paper</button><button type="button" data-src="lr" aria-pressed="false">L-Reader</button><button type="button" data-src="lab" aria-pressed="false" hidden>L-Lab</button></div>
       <div class="pd-papers" id="pdPapers" role="radiogroup" aria-label="論文"></div>
       <div class="pd-two">
         <div><div class="np-label">長度</div><div class="seg" id="pdLen" role="radiogroup"><button type="button" data-v="short">短 5–10</button><button type="button" data-v="standard">標準 10–15</button><button type="button" data-v="long">長 16+</button></div></div>
@@ -168,6 +168,7 @@
 <script src="vendor/katex/katex.min.js"></script>
 <script src="icons.js"></script>
 <script src="shell.js"></script>
+<script src="research.js"></script>
 <script src="choices.js"></script>
 <script src="selection.js"></script>
 <script src="polish.js"></script>
@@ -183,6 +184,7 @@
 <script src="find.js"></script>
 <script src="reader.js"></script>
 <script src="todeck.js"></script>
+<script src="research-page.js"></script>
 <script src="figplot.js"></script>
 <script src="figflow.js"></script>
 </body>
