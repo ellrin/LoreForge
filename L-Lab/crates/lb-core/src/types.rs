@@ -400,6 +400,9 @@ pub struct RunRecord {
     pub gpu_ids: String,
     #[serde(default)]
     pub command: String,
+    /// The folder it ran in, offered again for the next run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
     #[serde(default)]
     pub git_sha: String,
     #[serde(default)]

@@ -173,6 +173,7 @@ pub fn sample_study_bundle() -> StudyBundle {
             host_id: "gpu-01".into(),
             gpu_ids: "0".into(),
             command: format!("python train.py --exp {exp_id} --seed {seed}"),
+            cwd: String::new(),
             git_sha: sha.into(),
             git_dirty: false,
             config: if exp_id == "E2" {

@@ -49,6 +49,13 @@ window.LabApi = (() => {
     study: (sid) => req("GET", `/api/studies/${encodeURIComponent(sid)}`),
     savePlan: (sid, body) => req("POST", `/api/studies/${encodeURIComponent(sid)}/plans`, body),
     addExperiment: (sid, body) => req("POST", `/api/studies/${encodeURIComponent(sid)}/experiments`, body),
+    // Runs: the server starts them in tmux on the host and reads them back
+    startRun: (sid, eid, body) => req("POST", `/api/studies/${encodeURIComponent(sid)}/experiments/${encodeURIComponent(eid)}/start`, body),
+    stopRun: (sid, rid) => req("POST", `/api/studies/${encodeURIComponent(sid)}/runs/${encodeURIComponent(rid)}/stop`),
+    runLog: (sid, rid, lines = 400) => req("GET", `/api/studies/${encodeURIComponent(sid)}/runs/${encodeURIComponent(rid)}/log?lines=${lines}`),
+    liveRuns: () => req("GET", "/api/runs/live"),
+    researchStudy: (pid) => req("POST", `/api/research/${encodeURIComponent(pid)}/study`, {}),
+    research: () => req("GET", "/api/research"),
     forkExperiment: (sid, eid, body) =>
       req("POST", `/api/studies/${encodeURIComponent(sid)}/experiments/${encodeURIComponent(eid)}/fork`, body),
     addThought: (sid, text, about) =>

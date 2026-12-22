@@ -411,6 +411,8 @@
     renderTopSlots();
     renderRail();
     renderMain();
+    syncStrip();
+    window.LoreResearch?.redraw?.();
   }
 
   // ── Left Floating Frosted Rail (Synced stats + icon badges when collapsed)
@@ -936,7 +938,9 @@
                         ? `<span class="pill ok">${esc(e.vs_baseline.formatted_delta)}</span>`
                         : isBase
                           ? `<span class="pill plain">基準</span>`
-                          : `<span class="pill warn">${missingOnBound.length > 0 ? "待同步" : "待執行"}</span>`
+                          : expObj?.runs.some((r) => r.status === "running")
+                            ? `<span class="pill ok">執行中</span>`
+                            : `<span class="pill warn">${expObj?.runs.at(-1)?.status === "failed" ? "失敗" : missingOnBound.length > 0 ? "待同步" : "待執行"}</span>`
                     }
                   </div>
                   <div class="lin-title">${esc(e.title)}</div>
@@ -1815,7 +1819,7 @@
     if (saveBtn) saveBtn.onclick = saveCurrentFile;
     $("#wbToggleTerm", main).onclick = () => { state.showTerminal = !state.showTerminal; renderMain(); };
     $("#wbToggleAi", main).onclick = () => { state.showAi = !state.showAi; renderMain(); };
-    $("#wbLaunchBtn", main).onclick = showLaunchDialog;
+    $("#wbLaunchBtn", main).onclick = () => showLaunchDialog();
 
     main.querySelectorAll("[data-ltab]").forEach((b) => {
       b.onclick = () => { state.leftTab = b.dataset.ltab; renderMain(); };
@@ -2049,74 +2053,171 @@
       .join("\n");
   }
 
-  function showLaunchDialog() {
-    const ov = state.overview;
-    const host = ov.hosts.find((h) => h.id === state.activeHostId);
-    const metric = ov.metrics.find((m) => m.host_id === state.activeHostId);
+  /** The command of the newest run of this experiment, else of the study: he changes it, he does not retype it. */
+  function lastRun(expId) {
     const exps = state.studyDetail?.bundle?.experiments || [];
-    const cur = exps.find((e) => e.id === state.activeExpId) || exps[exps.length - 1];
-    const willFork = cur?.status === "done";
-    const targetId = willFork ? `E${exps.length + 1}` : cur?.id || "E3";
-    const idleGpu = (metric?.gpus || []).findIndex((g) => (g.util_pct || 0) < 30);
-    const defGpu = idleGpu >= 0 ? String(idleGpu) : "0";
-    const missing = (state.studyDetail?.resolved_paths || []).filter((p) => !p.location);
+    const own = exps.find((e) => e.id === expId)?.runs || [];
+    const all = exps.flatMap((e) => e.runs).sort((a, b) => (a.started_at < b.started_at ? 1 : -1));
+    return own[own.length - 1] || all.find((r) => r.status === "done") || all[0] || null;
+  }
 
-    const launchAction = async (_dlg, body) => {
-      const gpuIdx = $("#lnGpu", body).value;
-      const cmd = $("#lnCmd", body).value.trim();
-      const full = gpuIdx === "mps" ? cmd : `CUDA_VISIBLE_DEVICES=${gpuIdx} ${cmd}`;
-      const tid = state.activeTermId || state.terminals[0]?.id;
-      if (tid) {
-        const up = await api.execTerm(tid, full);
-        state.terminals = state.terminals.map((t) => (t.id === up.id ? up : t));
-      }
-      state.showTerminal = true;
-      toast(`已於 GPU ${gpuIdx} 背景常駐啟動 ${targetId}`);
-      renderMain();
-    };
+  function showLaunchDialog(expId) {
+    const ov = state.overview;
+    const study = state.studyDetail?.bundle?.study;
+    const exps = state.studyDetail?.bundle?.experiments || [];
+    if (!exps.length) { showNewExperimentDialog(); return; }
+    const hosts = ov.hosts.filter((h) => h.kind !== "nas");
+    const missing = (state.studyDetail?.resolved_paths || []).filter((p) => !p.location);
+    let cur = exps.find((e) => e.id === (typeof expId === "string" ? expId : state.activeExpId)) || exps.find((e) => !e.runs.length) || exps[exps.length - 1];
+    let command = lastRun(cur.id)?.command || "";
+    const gpus = (hostId) => (hosts.find((h) => h.id === hostId)?.kind === "local_mac" ? [] : ov.metrics.find((m) => m.host_id === hostId)?.gpus || []); // a Mac has one, always used
 
     LoreShell.form({
-      title: `啟動前確認 · ${targetId}`,
+      title: "跑實驗",
       build(body) {
+        const hostId = hosts.some((h) => h.id === state.activeHostId) ? state.activeHostId : hosts[0]?.id;
         body.innerHTML = `
-          ${missing.length ? `<div class="pill warn" style="margin-bottom:10px;">⚠ 尚未快取 $${esc(missing.map((p) => p.dataset.default_env_var).join(", "))} · 建議先同步資料</div>` : ""}
-          ${willFork ? `<div class="pill warn" style="margin-bottom:10px;">${esc(cur.id)} 已完成，將建立新組 ${targetId} 不覆寫原數據</div>` : ""}
+          ${missing.length ? `<div class="pill warn" style="margin-bottom:10px;">這台主機還沒有 ${esc(missing.map((p) => p.dataset.name).join("、"))}</div>` : ""}
           <div class="f-grid2">
-            <div class="f-row"><label>執行主機</label><input class="f-in" value="${esc(host?.name || "")}" disabled></div>
-            <div class="f-row">
-              <label>指定 GPU</label>
-              <select class="f-in" id="lnGpu">
-                ${
-                  metric?.gpus?.length
-                    ? metric.gpus.map((g, i) => `<option value="${i}"${String(i) === defGpu ? " selected" : ""}>GPU ${i} · ${Math.round(g.util_pct || 0)}% 負載${i === idleGpu ? "（推薦閒置）" : ""}</option>`).join("")
-                    : `<option value="mps">本機 Apple Silicon</option>`
-                }
-              </select>
-            </div>
+            <div class="f-row"><label for="lnExp">實驗</label><select class="f-in" id="lnExp">${exps.map((e) => `<option value="${esc(e.id)}"${e.id === cur.id ? " selected" : ""}>${esc(e.id)} ${esc(e.title)}</option>`).join("")}</select></div>
+            <div class="f-row"><label for="lnHost">主機</label><select class="f-in" id="lnHost">${hosts.map((h) => `<option value="${esc(h.id)}"${h.id === hostId ? " selected" : ""}>${esc(h.name)}</option>`).join("")}</select></div>
+            <div class="f-row"><label for="lnGpu">GPU</label><select class="f-in" id="lnGpu"></select></div>
+            <div class="f-row"><label for="lnSeed">種子</label><input class="f-in mono" id="lnSeed" type="number" min="0" step="1"></div>
           </div>
-          <div class="f-row">
-            <label>輸出目錄與保護</label>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:var(--r);border:1px solid var(--line);background:var(--surface);">
-              <span class="mono" style="font-size:12.5px;">runs/${esc(targetId)}/</span>
-              <span class="pill ok">✓ 獨立目錄 · 不覆蓋 E1 / E2</span>
-            </div>
-          </div>
-          <div class="f-row">
-            <label>執行指令</label>
-            <textarea class="f-in mono" id="lnCmd" rows="2" style="resize:none;line-height:1.5;font-size:12.5px;">python train.py --config ${esc(state.openFilePath || "configs/e3_ext_val.yaml")} --exp ${esc(targetId)} --seed 42</textarea>
-          </div>`;
+          <div class="f-row"><label for="lnCwd">資料夾</label><input class="f-in mono" id="lnCwd" value="${esc(lastRun(cur.id)?.cwd || study?.work_dir || "")}" placeholder="~"></div>
+          <div class="f-row"><label for="lnCmd">指令</label><textarea class="f-in mono" id="lnCmd" rows="3" placeholder="python train.py" style="line-height:1.5;font-size:13px;">${esc(command)}</textarea>
+            <div class="muted" style="font-size:12.5px;margin-top:5px;">數字寫進 $LORELAB_OUT/metrics.json，跑完會自己收回來</div></div>`;
+        const seed = () => { const e = exps.find((x) => x.id === $("#lnExp", body).value); $("#lnSeed", body).value = e.runs.length ? Math.max(...e.runs.map((r) => r.seed)) + 1 : 42; };
+        const gpu = () => {
+          const list = gpus($("#lnHost", body).value), idle = list.findIndex((g) => (g.util_pct || 0) < 30);
+          $("#lnGpu", body).innerHTML = `<option value="">不指定</option>` + list.map((g, i) => `<option value="${i}"${i === idle ? " selected" : ""}>GPU ${i} · 負載 ${Math.round(g.util_pct || 0)}%</option>`).join("");
+        };
+        $("#lnExp", body).onchange = () => { const box = $("#lnCmd", body), next = lastRun($("#lnExp", body).value)?.command || ""; if (box.value === command) box.value = command = next; seed(); };
+        $("#lnHost", body).onchange = gpu;
+        seed(); gpu();
       },
-      actions: missing.length
-        ? [
-            { label: "取消" },
-            { label: `仍要啟動 ${targetId}`, icon: "play", run: launchAction },
-            { label: "先快取資料", primary: true, run: () => switchView("datasets") },
-          ]
-        : [
-            { label: "取消" },
-            { label: `背景啟動 ${targetId}`, icon: "play", primary: true, run: launchAction },
-          ],
+      actions: [
+        { label: "取消" },
+        {
+          label: "開始跑", icon: "play", primary: true,
+          run: async (_dlg, body) => {
+            const cmd = $("#lnCmd", body).value.trim(), g = $("#lnGpu", body).value, eid = $("#lnExp", body).value;
+            if (!cmd) { toast("請輸入指令", true); return false; }
+            try {
+              await api.startRun(state.activeStudyId, eid, { host_id: $("#lnHost", body).value, command: g === "" ? cmd : `CUDA_VISIBLE_DEVICES=${g} ${cmd.replace(/^CUDA_VISIBLE_DEVICES=\S*\s+/, "")}`, cwd: $("#lnCwd", body).value.trim(), seed: Number($("#lnSeed", body).value) || 0 });
+            } catch (e) { toast(e.message, true); return false; }
+            state.activeExpId = eid;
+            toast(`${eid} 開始跑了，關掉 L-Lab 也會繼續`);
+            state.view = "experiments";
+            await loadAll();
+            watchRuns();
+          },
+        },
+      ],
     });
+  }
+
+  // ── Runs that are going on: asked every few seconds while one is, and written back by the server ──
+  let watching = 0;
+  const liveOf = (bundle) => (bundle?.experiments || []).flatMap((e) => e.runs.filter((r) => r.status === "running").map((r) => ({ exp: e, run: r })));
+  function watchRuns() {
+    clearTimeout(watching);
+    watching = setTimeout(async () => {
+      if (document.hidden) return watchRuns();
+      const before = liveOf(state.studyDetail?.bundle);
+      if (!before.length) return;
+      let ended = [];
+      try {
+        const live = new Map((await api.liveRuns()).runs.map((x) => [x.run.id, x.run]));
+        for (const { exp, run } of before) {
+          const now = live.get(run.id);
+          if (now) Object.assign(run, now);
+          if (!now || now.status !== "running") ended.push(exp.id);
+        }
+      } catch (e) { before.forEach(({ run }) => (run.anomaly = `還不知道跑得如何：${e.message}`)); }
+      if (ended.length) {
+        await loadAll();
+        for (const id of new Set(ended)) {
+          const r = state.studyDetail?.bundle?.experiments.find((e) => e.id === id)?.runs.at(-1);
+          toast(r?.status === "done" ? `${id} 跑完了` : `${id} ${r?.anomaly || "停了"}`, r?.status !== "done" && r?.status !== "stopped");
+        }
+        window.LoreResearch?.reload?.();
+      } else {
+        const box = $("#liveRuns");
+        if (box) paintLive(box);
+      }
+      watchRuns();
+    }, 4000);
+  }
+  function since(t) {
+    const m = Math.max(0, Math.round((Date.now() - new Date(t)) / 60000));
+    return m < 60 ? `${m} 分鐘` : `${Math.floor(m / 60)} 小時 ${m % 60} 分`;
+  }
+  function paintLive(box) {
+    const live = liveOf(state.studyDetail?.bundle);
+    box.hidden = !live.length;
+    box.innerHTML = live.map(({ exp, run }) => `
+      <article class="run-live">
+        <div class="run-live-hd">
+          <i class="run-pulse" aria-hidden="true"></i>
+          <strong class="mono">${esc(exp.id)}</strong><span class="run-live-t">${esc(exp.title)}</span>
+          <span class="muted">${esc(state.overview.hosts.find((h) => h.id === run.host_id)?.name || run.host_id)} · 種子 ${run.seed} · 已跑 ${since(run.started_at)}</span>
+          <button type="button" class="btn small" data-stop-run="${esc(run.id)}" data-exp="${esc(exp.id)}">停止</button>
+        </div>
+        ${run.anomaly ? `<div class="run-note">${esc(run.anomaly)}</div>` : ""}
+        <button type="button" class="run-log" data-run-log="${esc(run.id)}" title="看完整紀錄">${esc((run.log_excerpt || "").split("\n").slice(-4).join("\n") || "還沒有輸出")}</button>
+      </article>`).join("");
+    box.querySelectorAll("[data-stop-run]").forEach((b) => (b.onclick = async () => {
+      const ok = await LoreShell.ask(b, [`停止 ${b.dataset.exp}？`, "已經寫出的檔案會留著。"], [{ label: "取消", value: false }, { label: "停止", value: true, primary: true }]);
+      if (!ok) return;
+      b.disabled = true;
+      try { await api.stopRun(state.activeStudyId, b.dataset.stopRun); toast(`${b.dataset.exp} 停了`); await loadAll(); } catch (e) { b.disabled = false; toast(e.message, true); }
+    }));
+    wireLogs(box);
+  }
+  function wireLogs(el) {
+    el.querySelectorAll("[data-run-log]").forEach((b) => (b.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        const l = await api.runLog(state.activeStudyId, b.dataset.runLog);
+        LoreShell.form({ title: "執行紀錄", build(body) { body.innerHTML = `${l.error ? `<div class="pill warn" style="margin-bottom:8px;">${esc(l.error)}</div>` : ""}<pre class="run-log full">${esc(l.text || "沒有輸出")}</pre>`; const p = $("pre", body); requestAnimationFrame(() => (p.scrollTop = p.scrollHeight)); }, actions: [{ label: "關閉", primary: true }] });
+      } catch (x) { toast(x.message, true); }
+    }));
+  }
+
+  // ── The research this study belongs to: its seven stages above the page (/research.js) ──
+  let researchIds = null;
+  function syncStrip() {
+    if (!window.LoreResearch || !researchIds) return;
+    const pid = state.view !== "lobby" && state.studyDetail?.bundle?.study?.chron_project_id;
+    const open = LoreResearch.asked();
+    if (pid && researchIds.has(pid)) { if (open !== pid) LoreResearch.show(pid); }
+    else if (open && researchIds.has(open)) LoreResearch.hide();
+  }
+  async function openStudy(sid, exp) {
+    state.activeStudyId = sid;
+    state.view = "experiments";
+    state.inspectExpId = exp || null;
+    await loadAll();
+  }
+  async function boot() {
+    const q = new URLSearchParams(location.search), pid = q.get("research");
+    researchIds = new Set((await api.research().catch(() => ({ research: [] }))).research.map((r) => r.id));
+    try {
+      if (pid && researchIds.has(pid)) await openStudy((await api.researchStudy(pid)).study.id);
+      else if (q.get("study")) await openStudy(q.get("study"), q.get("exp"));
+      else await loadAll();
+    } catch (e) { toast(e.message, true); await loadAll(); }
+    window.LoreResearch?.page({
+      stage: "experiment", strip: true,
+      draw(v, ui) {
+        const exps = state.studyDetail?.bundle?.experiments || [], live = liveOf(state.studyDetail?.bundle), todo = exps.find((e) => !e.runs.some((r) => r.status === "done"));
+        const st = v.stages.find((x) => x.stage === "experiment");
+        const primary = !exps.length ? { label: "加第一個實驗", plain: true, run: showNewExperimentDialog } : live.length || st.pct >= 100 || !todo ? undefined : { label: `跑 ${todo.id}`, plain: true, run: () => showLaunchDialog(todo.id) };
+        return { primary };
+      },
+    });
+    watchRuns();
   }
 
   // ── View 3: Experiments (Unified 01-04 Numbering + Unified Colors + SVG Export)
@@ -2154,14 +2255,20 @@
 
     const planMetrics = (latestPlan?.metrics_plan || []).filter((m) => String(m || "").trim());
     const planVars = (latestPlan?.variables || []).filter((v) => String(v || "").trim());
+    const hasPlan = planMetrics.length > 0 || planVars.length > 0;
+    // only the parts that have something in them, numbered as shown
+    let part = 0;
+    const no = () => `<span class="n">${String(++part).padStart(2, "0")}</span>`;
+    const recordTab = bundle.timeline.length ? state.recordTab : "notes";
 
     main.innerHTML = `
       ${renderViewHeader()}
+      <div id="liveRuns" hidden></div>
 
-      <div class="exp-top-grid">
-        <section class="blk">
+      ${hasCurveData || hasPlan ? `<div class="exp-top-grid"${hasCurveData && hasPlan ? "" : ' style="grid-template-columns:minmax(0,1fr);"'}>
+        ${hasCurveData ? `<section class="blk">
           <div class="blk-head">
-            <span class="blk-label"><span class="n">01</span><span>${primaryMetric ? `訓練曲線 · ${esc(primaryMetric)}${primaryUnit ? ` ${esc(primaryUnit)}` : ""}` : "訓練曲線"}</span></span>
+            <span class="blk-label">${no()}<span>${primaryMetric ? `訓練曲線 · ${esc(primaryMetric)}${primaryUnit ? ` ${esc(primaryUnit)}` : ""}` : "訓練曲線"}</span></span>
             ${
               hasCurveData
                 ? `<div class="blk-acts">
@@ -2172,16 +2279,13 @@
             }
           </div>
           ${renderConfidenceSvgChart(bundle.experiments, primaryMetric, primaryUnit)}
-        </section>
+        </section>` : ""}
 
-        <section class="blk">
+        ${hasPlan ? `<section class="blk">
           <div class="blk-head">
-            <span class="blk-label"><span class="n">02</span><span>評測準則</span></span>
+            <span class="blk-label">${no()}<span>評測準則</span></span>
             <button type="button" class="ghost" id="expGoNotes" style="font-size:12px;">研究筆記 ›</button>
           </div>
-          ${
-            planMetrics.length || planVars.length
-              ? `
           <div class="plan-body" style="margin-top:0;">
             ${
               planMetrics.length
@@ -2189,16 +2293,14 @@
                 : ""
             }
             ${planVars.length ? `<ul>${planVars.map((v) => `<li>${esc(v)}</li>`).join("")}</ul>` : ""}
-          </div>`
-              : `<div class="muted">尚未設定評測指標</div>`
-          }
-        </section>
-      </div>
+          </div>
+        </section>` : ""}
+      </div>` : ""}
 
       <section class="blk accent-top">
         <div class="blk-head">
           <div style="display:flex;align-items:center;gap:10px;">
-            <span class="blk-label"><span class="n">03</span><span>實驗對照</span></span>
+            <span class="blk-label">${no()}<span>實驗對照</span></span>
             ${stats.baseline_exp_id ? `<span class="faint mono" style="font-size:12px;">基準 ${esc(stats.baseline_exp_id)}</span>` : ""}
           </div>
           <div class="blk-acts">
@@ -2233,6 +2335,9 @@
                 const pm = primaryMetric ? es.metrics?.[primaryMetric] : null;
                 const isBase = es.exp_id === stats.baseline_exp_id;
                 const isPending = es.done_run_count === 0;
+                const isLive = exp?.runs.some((r) => r.status === "running");
+                const last = exp?.runs.at(-1);
+                const failed = !isLive && ["failed", "interrupted"].includes(last?.status) ? last : null;
                 const selected = state.inspectExpId === es.exp_id;
 
                 return `
@@ -2246,7 +2351,7 @@
                     <td style="min-width:265px;">
                       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;">
                         <span>${esc(es.title)}</span>
-                        ${isPending ? `<span class="pill warn">${missingOnActive.length ? "待同步" : "待執行"}</span>` : ""}
+                        ${isLive ? `<span class="pill ok">執行中</span>` : failed ? `<button type="button" class="pill warn" data-run-log="${esc(failed.id)}" title="${esc(failed.anomaly || "")}">${failed.status === "failed" ? "失敗" : "中斷"}，看紀錄</button>` : isPending ? `<span class="pill warn">${missingOnActive.length ? "待同步" : "待執行"}</span>` : ""}
                       </div>
                       <div class="muted" style="font-size:12px;">${esc(exp?.change || "")}</div>
                     </td>
@@ -2286,18 +2391,19 @@
                             : es.vs_baseline
                               ? `<span style="display:inline-flex;align-items:center;gap:6px;">
                                   <strong>${esc(es.vs_baseline.formatted_delta)}</strong>
-                                  ${es.vs_baseline.p_value_t != null ? `<span class="pill ${es.vs_baseline.significant_005 ? "ok" : ""}">p=${es.vs_baseline.p_value_t.toFixed(4)}</span>` : ""}
+                                  ${es.vs_baseline.p_value_t != null ? `<span class="pill ${es.vs_baseline.significant_005 ? "ok" : ""}">p ${es.vs_baseline.p_value_t < 0.0001 ? "&lt; 0.0001" : `= ${es.vs_baseline.p_value_t.toFixed(4)}`}</span>` : ""}
                                 </span>`
                               : `<span class="faint">—</span>`
                       }
                     </td>
                     <td style="white-space:nowrap;text-align:right;">
                       ${
-                        isPending
+                        isLive ? "" : isPending
                           ? missingOnActive.length
                             ? `<button type="button" class="btn small accent-outline" data-go-ds="1">${ic("syncArrows")}<span>同步資料</span></button>`
                             : `<button type="button" class="btn small accent-outline" data-run-exp="${esc(es.exp_id)}">${ic("play")}<span>啟動</span></button>`
-                          : `<button type="button" class="btn small" data-fork-exp="${esc(es.exp_id)}">${ic("branch")}<span>延伸新組</span></button>`
+                          : `<button type="button" class="btn small" data-run-exp="${esc(es.exp_id)}" title="換一個種子再跑一次">${ic("refresh")}<span>再跑</span></button>
+                             <button type="button" class="btn small" data-fork-exp="${esc(es.exp_id)}">${ic("branch")}<span>延伸新組</span></button>`
                       }
                       <span class="row-chev" aria-hidden="true">›</span>
                     </td>
@@ -2313,16 +2419,16 @@
       <section class="blk">
         <div class="blk-head">
           <div style="display:flex;align-items:center;gap:12px;">
-            <span class="blk-label"><span class="n">04</span><span>紀錄</span></span>
-            <div class="seg" id="recSeg">
-              <button type="button" data-rtab="timeline" aria-pressed="${state.recordTab === "timeline"}">時間線</button>
-              <button type="button" data-rtab="notes" aria-pressed="${state.recordTab === "notes"}">反思</button>
-            </div>
+            <span class="blk-label">${no()}<span>${bundle.timeline.length ? "紀錄" : "反思"}</span></span>
+            ${bundle.timeline.length ? `<div class="seg" id="recSeg">
+              <button type="button" data-rtab="timeline" aria-pressed="${recordTab === "timeline"}">時間線</button>
+              <button type="button" data-rtab="notes" aria-pressed="${recordTab === "notes"}">反思</button>
+            </div>` : ""}
           </div>
-          ${state.recordTab === "notes" ? `<button type="button" class="btn small" id="addNoteBtn">${ic("plus")}<span>記一筆</span></button>` : ""}
+          ${recordTab === "notes" ? `<button type="button" class="btn small" id="addNoteBtn">${ic("plus")}<span>記一筆</span></button>` : ""}
         </div>
         ${
-          state.recordTab === "timeline"
+          recordTab === "timeline"
             ? bundle.timeline
                 .map(
                   (t) => `
@@ -2353,6 +2459,8 @@
     const goNotes = $("#expGoNotes", main);
     if (goNotes) goNotes.onclick = () => switchView("overview");
     $("#expNewBtn", main).onclick = showNewExperimentDialog;
+    paintLive($("#liveRuns", main));
+    wireLogs(main);
     const exportCurveSvg = () => {
       const svg = main.querySelector(".chart-svg");
       if (!svg) return;
@@ -2405,11 +2513,7 @@
       b.onclick = () => switchView("datasets");
     });
     main.querySelectorAll("[data-run-exp]").forEach((b) => {
-      b.onclick = async () => {
-        state.activeExpId = b.dataset.runExp;
-        state.openFilePath = null;
-        await switchView("workbench");
-      };
+      b.onclick = () => showLaunchDialog(b.dataset.runExp);
     });
     main.querySelectorAll("[data-fork-exp]").forEach((b) => {
       b.onclick = () => showForkDialog(bundle.study.id, b.dataset.forkExp);
@@ -2423,6 +2527,8 @@
         if (e.target === backdrop) { state.inspectExpId = null; renderMain(); }
       };
     }
+    const drwLaunch = $("#drwLaunch", main);
+    if (drwLaunch) drwLaunch.onclick = () => { const id = state.inspectExpId; state.inspectExpId = null; renderMain(); showLaunchDialog(id); };
     const drwRun = $("#drwGoWb", main);
     if (drwRun) {
       drwRun.onclick = async () => {
@@ -2709,7 +2815,7 @@
                     .map(
                       (r) => `
                     <tr>
-                      <td class="mono">${r.seed}</td>
+                      <td class="mono">${r.seed}${r.tmux_session?.startsWith("lab_") ? ` <button type="button" class="ghost" data-run-log="${esc(r.id)}" style="height:22px;">${{ done: "紀錄", running: "執行中", failed: "失敗", interrupted: "中斷", stopped: "停掉的" }[r.status] || "紀錄"}</button>` : ""}</td>
                       ${metricKeys
                         .map((k, ki) => {
                           const txt = formatMetricValue(r.final_metrics?.[k], k, primaryMetric, primaryUnit);
@@ -2753,7 +2859,7 @@
                 isDone
                   ? `<button type="button" class="btn" id="drwGoWb" style="flex:1;justify-content:center;">${ic("code")}<span>工作台</span></button>
                      <button type="button" class="btn primary" id="drwFork" style="flex:1;justify-content:center;">${ic("branch")}<span>延伸新組</span></button>`
-                  : `<button type="button" class="btn primary" id="drwGoWb" style="flex:1;justify-content:center;">${ic("play")}<span>前往啟動</span></button>`
+                  : `<button type="button" class="btn primary" id="drwLaunch" style="flex:1;justify-content:center;">${ic("play")}<span>跑實驗</span></button>`
               }
             </div>
           </div>
@@ -3080,7 +3186,7 @@
           LoreShell.form({
             title: "清理伺服器快取",
             build(body) {
-              body.innerHTML = `<div class="pill ${chk.can_safely_remove ? "ok" : "warn"}" style="margin-bottom:8px;">${chk.can_safely_remove ? "✓ NAS 已有完整主檔" : "禁止刪除：無 NAS 主檔"}</div>
+              body.innerHTML = `<div class="pill ${chk.can_cleanup ? "ok" : "warn"}" style="margin-bottom:8px;">${chk.can_cleanup ? "✓ NAS 已有完整主檔" : "禁止刪除：無 NAS 主檔"}</div>
                 <div>${esc(chk.reason)}</div>`;
             },
             actions: [{ label: "了解", primary: true }],
@@ -3113,37 +3219,55 @@
     });
   }
 
-  async function openSyncPreviewDialog(dsId, srcLocId, dstHostId) {
-    try {
-      const prev = await api.syncPreview(dsId, { source_loc_id: srcLocId, target_host_id: dstHostId, target_path: null });
-      LoreShell.form({
-        title: "預覽快取傳輸 · rsync",
-        build(body) {
-          body.innerHTML = `
-            <div class="f-grid2">
-              <div class="f-row"><label>預計複製</label><strong class="mono">${fmtBytes(prev.estimated_bytes)} · ${prev.files_to_transfer.toLocaleString()} 檔</strong></div>
-              <div class="f-row"><label>目標剩餘空間</label><strong class="mono" style="color:var(--ok);">${prev.target_free_gb.toFixed(0)} GB</strong></div>
-            </div>
-            <div class="f-row"><label>目標路徑</label><div class="diff-box">${esc(prev.target_path)}</div></div>
-            <div class="f-row"><label>指令預覽</label><div class="diff-box">${esc(prev.command_preview)}</div></div>`;
-        },
-        actions: [
-          { label: "取消" },
-          {
-            label: "確認複製",
-            primary: true,
-            run: async () => {
-              await api.syncRun(dsId, { source_loc_id: srcLocId, target_host_id: dstHostId, target_path: prev.target_path });
-              state.datasetsData = await api.datasets();
-              toast("快取同步完成");
-              renderMain();
-            },
+  function openSyncPreviewDialog(dsId, srcLocId, dstHostId) {
+    const host = state.overview.hosts.find((h) => h.id === dstHostId);
+    const locs = (state.datasetsData?.locations || state.datasetsData?.items?.flatMap((d) => d.locations || []) || []);
+    const there = locs.find((l) => l.dataset_id === dsId && l.host_id === dstHostId);
+    const root = (host?.work_root || "~").replace(/\/+$/, "");
+    LoreShell.form({
+      title: `複製到 ${host?.name || dstHostId}`,
+      build(body) { body.innerHTML = `<div class="f-row" style="margin-bottom:0;"><label for="syTo">放在哪個資料夾</label><input class="f-in mono" id="syTo" value="${esc(there?.path || `${root}/datasets/${dsId}`)}"></div>`; },
+      actions: [
+        { label: "取消" },
+        {
+          label: "看會傳什麼", primary: true,
+          run: async (_dlg, body) => {
+            const to_path = $("#syTo", body).value.trim();
+            if (!to_path) { toast("請填資料夾", true); return false; }
+            const req = { from_location_id: srcLocId, to_host_id: dstHostId, to_path };
+            let prev;
+            try { prev = await api.syncPreview(dsId, req); } catch (e) { toast(e.message, true); return false; }
+            confirmSync(dsId, req, prev);
           },
-        ],
-      });
-    } catch (e) {
-      toast(e.message, true);
-    }
+        },
+      ],
+    });
+  }
+  function confirmSync(dsId, req, prev) {
+    LoreShell.form({
+      title: "確認複製",
+      build(body) {
+        body.innerHTML = `
+          <div class="f-grid2">
+            <div class="f-row"><label>要複製</label><strong class="mono">${fmtBytes(prev.bytes_to_copy)} · ${prev.files_to_copy.toLocaleString()} 檔</strong></div>
+            <div class="f-row"><label>目標剩餘空間</label><strong class="mono">${prev.dest_free_bytes == null ? "不知道" : fmtBytes(prev.dest_free_bytes)}</strong></div>
+          </div>
+          ${(prev.warnings || []).map((w) => `<div class="pill warn" style="margin-bottom:8px;">${esc(w)}</div>`).join("")}
+          <div class="f-row"><label>放在</label><div class="diff-box">${esc(prev.to_path)}</div></div>
+          <div class="f-row"><label>指令</label><div class="diff-box">${esc(prev.command_preview)}</div></div>`;
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "開始複製", primary: true,
+          run: async () => {
+            try { await api.syncRun(dsId, req); toast("複製好了，兩邊一樣"); } catch (e) { toast(e.message, true); }
+            state.datasetsData = await api.datasets();
+            renderMain();
+          },
+        },
+      ],
+    });
   }
 
   // ── Unified Gear `連線` Tab (Single Connected 3-Step Axis, NO double nav!)
@@ -3384,9 +3508,9 @@
         <div style="display:flex;align-items:center;gap:8px;">
           ${ic("branch")}
           <strong>${esc(gh?.username || "尚未登入")}</strong>
-          <span class="pill ${gh?.logged_in ? "ok" : "warn"}">${gh?.logged_in ? "✓ 已綁定" : "未登入"}</span>
+          <span class="pill ${gh?.authenticated ? "ok" : "warn"}">${gh?.authenticated ? "✓ 已綁定" : "未登入"}</span>
         </div>
-        <button type="button" class="btn small" id="ghLoginBtn">${ic("refresh")}<span>${gh?.logged_in ? "重驗" : "登入"}</span></button>
+        <button type="button" class="btn small" id="ghLoginBtn">${ic("refresh")}<span>${gh?.authenticated ? "重驗" : "登入"}</span></button>
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;">
         ${repos
@@ -4428,5 +4552,5 @@
     attributes: true,
     attributeFilter: ["data-theme", "data-mode"],
   });
-  loadAll();
+  boot();
 })();

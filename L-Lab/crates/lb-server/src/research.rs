@@ -184,7 +184,7 @@ async fn start(State(s): State<Shared>, Path((sid, eid)): Path<(String, String)>
     };
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let run_id = format!("run_{}_{}", Utc::now().timestamp_millis(), SEQ.fetch_add(1, Ordering::Relaxed));
-    let job = JobSpec { id: format!("{JOB_PREFIX}{run_id}"), cwd, command: req.command.clone(), env };
+    let job = JobSpec { id: format!("{JOB_PREFIX}{run_id}"), cwd: cwd.clone(), command: req.command.clone(), env };
     if let Err(e) = s.hosts_backend.start_job(&host, &job).await {
         // the answer can be lost after the job started: it counts only if the host has it
         if s.hosts_backend.job_status(&host, &job.id, 1).await.is_err() {
@@ -198,6 +198,7 @@ async fn start(State(s): State<Shared>, Path((sid, eid)): Path<(String, String)>
         host_id: host.id.clone(),
         gpu_ids: String::new(),
         command: req.command,
+        cwd,
         git_sha: git.as_ref().map(|g| g.head_sha.clone()).filter(|h| h != "none").unwrap_or_default(),
         git_dirty: git.is_some_and(|g| g.dirty),
         config: req.config,
