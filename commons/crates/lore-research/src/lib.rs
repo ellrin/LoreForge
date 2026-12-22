@@ -379,6 +379,12 @@ impl Client {
         })
     }
 
+    /// OpenAlex works about a field, with their dates and kinds (see [`openalex::field_url`]).
+    pub async fn field(&self, query: &str, f: openalex::Field<'_>, limit: usize) -> Result<Vec<openalex::Dated>, Error> {
+        let url = openalex::field_url(query, f, limit, self.cfg.mailto.as_deref());
+        Ok(self.json(Source::OpenAlex, url).await?.map(|v| openalex::parse_dated(&v)).unwrap_or_default())
+    }
+
     /// Every configured source, de-duplicated. A source that fails is listed in `errors`; once
     /// one source is offline the others are not tried (no network is no network).
     pub async fn search(&self, query: &str, limit: usize) -> Found {

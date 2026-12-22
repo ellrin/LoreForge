@@ -40,10 +40,14 @@ async fn main() {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("LoreForge/course/logs");
 
-    let state = AppState::new(store_dir, packs_dir, log_dir, member_id, mock_mode);
+    let state = AppState::new(store_dir, packs_dir, log_dir, member_id, mock_mode).with_home(home);
+    crs_server::start_background(&state);
     let app = build_router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    println!("L-Course server listening on http://{addr} (mock={mock_mode})");
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind 127.0.0.1");
+    println!("L-Course server listening on http://{addr} (mock={mock_mode})");
+    if !mock_mode {
+        lore_home::ports::register("crs", port);
+    }
     axum::serve(listener, app).await.expect("serve axum");
 }

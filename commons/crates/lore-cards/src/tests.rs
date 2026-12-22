@@ -179,3 +179,28 @@ async fn no_search_or_nothing_found_makes_no_card() {
     assert_eq!((st, v["kb_down"].as_bool()), (503, Some(true)));
     assert!(h.0.seen.lock().unwrap().is_empty(), "no search spent");
 }
+
+#[tokio::test]
+async fn standing_answers_in_order_by_title_or_alias() {
+    let d = tempfile::tempdir().unwrap();
+    let sp = space(d.path());
+    let b = Brain::at(Some(&dead_url()), vec![sp], "ellrin");
+    b.create(json!({ "title": "Momentum queue", "aliases": ["動量佇列"], "summary": "佇列" })).await.unwrap();
+    let names: Vec<String> = ["動量佇列", "沒有這張", "momentum  QUEUE"].map(String::from).to_vec();
+    let v = b.standing(&names).await.unwrap();
+    assert_eq!(v.len(), 3);
+    assert!(v[1].is_none());
+    let (a, c) = (v[0].as_ref().unwrap(), v[2].as_ref().unwrap());
+    assert_eq!((a.id == c.id, a.title.as_str(), a.state.as_deref(), a.due), (true, "Momentum queue", Some("learning"), false), "a new card is first checked tomorrow");
+    assert!(b.standing(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn standing_from_a_running_l_brain_marks_what_is_due() {
+    let node = |t: &str, state: &str, next: Option<&str>| json!({ "id": t, "space": "me", "kind": "concept", "title": t, "aliases": [], "summary": "", "tags": [], "domains": [], "created_at": "", "updated_at": "", "revision": 1, "image": null, "state": state, "streak": 0, "next_check_at": next, "score": 40 });
+    let nodes = json!({ "nodes": [node("a", "learning", Some("2020-01-01T00:00:00Z")), node("b", "known", Some("2999-01-01T00:00:00Z")), node("c", "stale", None)] });
+    let app = axum::Router::new().route("/api/health", get(|| async { "ok" })).route("/api/nodes", get(move || { let n = nodes.clone(); async move { axum::Json(n) } })).fallback(|| async { axum::Json(json!({})) });
+    let b = Brain::at(Some(&serve(app).await), vec![], "ellrin");
+    let v = b.standing(&["a".into(), "b".into(), "c".into()]).await.unwrap();
+    assert_eq!(v.into_iter().map(|s| s.unwrap().due).collect::<Vec<_>>(), [true, false, true]);
+}

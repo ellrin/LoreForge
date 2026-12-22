@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use kb_core::clock::{Clock, SystemClock, Time};
 use kb_core::{KbOptions, KnowledgeBase, NodeFields, Outcome, State};
 use serde_json::{Value, json};
 
@@ -58,6 +59,30 @@ impl std::fmt::Display for CardError {
 }
 
 type Res<T> = Result<T, CardError>;
+
+/// A card as the learner stands with it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Standing {
+    pub id: String,
+    pub title: String,
+    pub aliases: Vec<String>,
+    pub summary: String,
+    /// learning | known | stale; `None` = never studied.
+    pub state: Option<String>,
+    pub next_check_at: Option<String>,
+    /// 0–100, L-Brain's own.
+    pub score: u32,
+    /// L-Brain wants it checked now (its date has come, or it went stale).
+    pub due: bool,
+}
+
+impl Standing {
+    fn of(n: kb_core::index::NodeSummary, now: Time) -> Standing {
+        let come = n.next_check_at.as_ref().and_then(|t| serde_json::from_value::<Time>(json!(t)).ok()).is_some_and(|t| t <= now);
+        let due = come || n.state.as_deref() == Some("stale");
+        Standing { id: n.id, title: n.title, aliases: n.aliases, summary: n.summary, state: n.state, next_check_at: n.next_check_at, score: n.score, due }
+    }
+}
 
 /// Where this call goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,7 +244,7 @@ impl Brain {
         let same = |name: &str| lore_words::phrase_key(name) == k;
         match place {
             Place::Server(url) => {
-                let v = self.api(self.http.get(format!("{url}/api/nodes?limit=100000"))).await?;
+                let v = self.api(self.http.get(format!("{url}/api/nodes?limit=5000"))).await?;
                 for n in v["nodes"].as_array().into_iter().flatten() {
                     let (Some(id), Some(t)) = (n["id"].as_str(), n["title"].as_str()) else { continue };
                     if same(t) || n["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str).any(same) {
@@ -234,6 +259,35 @@ impl Brain {
                 Ok(names.into_iter().find(|n| same(&n.name)).map(|n| (n.card, n.title)))
             }
         }
+    }
+
+    /// How each title (or alias) stands in L-Brain, in the order given; `None` = no such card.
+    /// One listing for all of them. L-Brain alone decides `due`.
+    pub async fn standing(&self, titles: &[String]) -> Res<Vec<Option<Standing>>> {
+        if titles.is_empty() {
+            return Ok(vec![]);
+        }
+        let now = SystemClock.now();
+        let all: Vec<Standing> = match self.place().await? {
+            Place::Server(url) => {
+                let v = self.api(self.http.get(format!("{url}/api/nodes?limit=5000"))).await?;
+                v["nodes"].as_array().into_iter().flatten().filter_map(|n| serde_json::from_value::<kb_core::index::NodeSummary>(n.clone()).ok()).map(|n| Standing::of(n, now)).collect()
+            }
+            Place::Disk => {
+                self.disk(move |kb| {
+                    let f = kb_core::index::Filter { limit: Some(5_000), ..Default::default() };
+                    kb.list(&f).map(|v| v.into_iter().map(|n| Standing::of(n, now)).collect()).map_err(|e| CardError::new(500, e.to_string()))
+                })
+                .await?
+            }
+        };
+        let mut by_name = std::collections::HashMap::new();
+        for s in &all {
+            for name in std::iter::once(&s.title).chain(&s.aliases) {
+                by_name.entry(lore_words::phrase_key(name)).or_insert(s);
+            }
+        }
+        Ok(titles.iter().map(|t| by_name.get(&lore_words::phrase_key(t)).map(|s| (*s).clone())).collect())
     }
 
     /// A review answer (`remembered | forgot | unfamiliar`) → `{ progress, … }`.

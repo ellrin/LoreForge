@@ -29,6 +29,55 @@ use lore_chron::types::{
 
 use crate::schema::AlertBuildingSummary;
 
+/// The course's own L-Chron project (made by 排進 L-Chron), when there is one.
+pub fn course_project(store: &ChronStore, district_id: &str) -> Option<ChronProject> {
+    let domain = format!("domain:{district_id}");
+    store.projects().ok()?.into_iter().find(|p| !p.archived && p.tags.iter().any(|t| t == "l-course") && p.tags.contains(&domain))
+}
+
+/// What was really done today, into the course's plan in L-Chron: one record with the minutes it
+/// took, and the step ticked. `Ok(None)` = this course has no plan there, nothing is written.
+pub fn note_chron_progress(chron_root: &Path, district_id: &str, step_id: &str, text: &str, minutes: Option<f64>) -> Result<Option<String>, String> {
+    if !chron_root.is_dir() {
+        return Ok(None);
+    }
+    let store = ChronStore::open(chron_root).map_err(|e| format!("開啟 L-Chron 失敗: {e}"))?;
+    let Some(project) = course_project(&store, district_id) else { return Ok(None) };
+    let _lock = store.lock(2000).map_err(|e| format!("L-Chron 寫入鎖逾時: {e}"))?;
+    let now = Local::now();
+    let mut milestones = store.milestones(&project.id).map_err(|e| format!("讀取 L-Chron 里程碑失敗: {e}"))?;
+    let tag = format!("stage:{step_id}");
+    let mut ticked = None;
+    if let Some(m) = milestones.iter_mut().find(|m| m.tags.contains(&tag)) {
+        if let ChronProgress::Checklist { items } = &mut m.progress {
+            items.iter_mut().for_each(|i| i.done = true);
+        }
+        ticked = Some(m.id.clone());
+    }
+    if ticked.is_some() {
+        store.put_milestones(&project.id, &milestones).map_err(|e| format!("寫入 L-Chron 里程碑失敗: {e}"))?;
+    }
+    let mut values = BTreeMap::new();
+    if let Some(mins) = minutes.filter(|m| m.is_finite() && *m >= 0.5)
+        && let Some(def) = store.series_defs(&project.id).ok().and_then(|d| d.into_iter().find(|d| d.unit == "分鐘"))
+    {
+        values.insert(def.id, ChronValue::Number(mins.round().min(600.0)));
+    }
+    let entry = ChronEntry {
+        id: ids::new(ids::ENTRY),
+        date: now.date_naive(),
+        time: Some(now.time()),
+        text: text.to_string(),
+        tags: vec!["l-course".into(), format!("district:{district_id}")],
+        refs: vec![format!("lore-crs://district/{district_id}/stage/{step_id}")],
+        milestone: ticked,
+        values,
+        origin: ChronOrigin::App,
+    };
+    store.put_entry(&project.id, &entry).map_err(|e| format!("寫入 L-Chron 紀錄失敗: {e}"))?;
+    Ok(Some(entry.id))
+}
+
 /// Ensures an L-Chron project exists for a learning district and appends one `Origin::App` entry
 /// under `Store::lock(2000)`. Works even when L-Chron desktop app is closed!
 pub fn record_chron_learning_entry(
@@ -118,6 +167,10 @@ pub struct PaperBookHandoff {
     pub district_id: String,
     pub keywords: Vec<String>,
     pub reader_paper_shas: Vec<String>,
+    /// L-Brain cards of this course.
+    #[serde(default)]
+    pub card_ids: Vec<String>,
+    #[serde(default)]
     pub manual_markdown_outline: String,
 }
 
@@ -130,13 +183,11 @@ pub fn build_paper_book_payload(handoff: &PaperBookHandoff) -> Value {
         .collect();
     json!({
         "title": handoff.title,
-        "kind": "book",
-        "origin": "lorecourse",
-        "districtId": handoff.district_id,
         "sources": sources,
         "keywords": handoff.keywords,
-        "notesOutline": handoff.manual_markdown_outline,
-        "makeCards": true
+        "cards": handoff.card_ids,
+        // the cards are the learner's already
+        "make_cards": false
     })
 }
 
@@ -188,6 +239,8 @@ pub struct ChronStudyPlanSummary {
 /// - When `target_deadline` is `Some(date)`, adds a `課程目標日` Anchor and spaces stage milestones evenly
 ///   across `[today, date - review_buffer]`, appending a final review milestone right at `date`.
 /// - When `target_deadline` is `None`, creates a self-paced milestone tree with `deadline: None`.
+///
+/// A course has one plan: asked again, the plan that is there comes back unchanged.
 pub fn create_chron_study_plan(
     chron_root: &Path,
     req: &ChronStudyPlanRequest,
@@ -197,6 +250,33 @@ pub fn create_chron_study_plan(
     }
     let store = ChronStore::open(chron_root).map_err(|e| format!("開啟 L-Chron 失敗: {e}"))?;
     let _lock = store.lock(2000).map_err(|e| format!("L-Chron 寫入鎖逾時: {e}"))?;
+
+    if let Some(p) = course_project(&store, &req.district_id) {
+        let ms = store.milestones(&p.id).unwrap_or_default();
+        let schedule: Vec<ChronScheduleItem> = ms
+            .iter()
+            .filter(|m| m.parent.is_some())
+            .map(|m| ChronScheduleItem {
+                milestone_id: m.id.clone(),
+                title: m.title.clone(),
+                suggested_date: match &m.deadline {
+                    Some(ChronDeadline::Date { date }) => Some(*date),
+                    _ => None,
+                },
+                kind: if m.tags.iter().any(|t| t == "review") { "review" } else if m.tags.iter().any(|t| t == "l-brain") { "brain" } else { "stage" }.into(),
+            })
+            .collect();
+        let deadline = p.anchors.first().map(|a| a.date);
+        return Ok(ChronStudyPlanSummary {
+            chron_deep_link: format!("lore-ch://project/{}", p.id),
+            project_id: p.id,
+            project_name: p.name,
+            has_deadline: deadline.is_some(),
+            target_deadline: deadline,
+            milestone_count: ms.len(),
+            schedule,
+        });
+    }
 
     let today: NaiveDate = Local::now().date_naive();
     let pid = ids::new(ids::PROJECT);

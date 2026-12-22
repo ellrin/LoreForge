@@ -714,6 +714,7 @@ dependencies = [
 name = "crs-server"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "chrono",
  "crs-core",
@@ -721,13 +722,17 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "kb-core",
+ "lore-cards",
+ "lore-catalog",
  "lore-chron",
  "lore-engines",
  "lore-home",
+ "lore-learn",
  "lore-llm",
  "lore-research",
  "lore-shell",
  "lore-voice",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
