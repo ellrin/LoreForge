@@ -94,6 +94,19 @@ impl OpenAiCompat {
         OpenAiCompat { http, cfg }
     }
 
+    pub(crate) fn managed(cfg: OpenAiCompatConfig) -> Result<Self, LlmError> {
+        // This exact URL is produced by the shared runtime. Never trust a persisted
+        // address, environment proxies or redirects with a local-only prompt.
+        let port = cfg.url.strip_prefix("http://127.0.0.1:").and_then(|s| s.strip_suffix("/v1"));
+        if !port.is_some_and(|p| p.parse::<u16>().is_ok_and(|n| n > 0 && n.to_string() == p)) {
+            return Err(LlmError::NotConfigured("本機模型位址無效，請重新啟動模型".into()));
+        }
+        let http = reqwest::Client::builder().timeout(cfg.timeout).no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).build()
+            .map_err(|_| LlmError::NotConfigured("無法建立本機連線".into()))?;
+        Ok(Self { http, cfg })
+    }
+
     pub fn config(&self) -> &OpenAiCompatConfig {
         &self.cfg
     }
@@ -393,4 +406,14 @@ mod tests {
         cfg.zh_tw = true;
         assert_eq!(OpenAiCompat::new(cfg).complete(&LlmRequest::prompt("s", "u")).await.unwrap(), "{\"reason\": \"引用的資料不足\"}");
     }
+}
+
+#[test]
+fn managed_local_only_accepts_runtime_addresses() {
+    let build = |url: &str| OpenAiCompat::managed(OpenAiCompatConfig::llama_server(url, "test"));
+    assert!(build("http://127.0.0.1:12345/v1").is_ok());
+    for url in ["http://example.org:12345/v1", "http://127.0.0.1:12@example.org/v1", "http://127.0.0.1:0/v1"] {
+        assert!(build(url).is_err());
+    }
+    assert!(!OpenAiCompat::new(OpenAiCompatConfig::llama_server("http://127.0.0.1:12345/v1", "test")).managed_local());
 }

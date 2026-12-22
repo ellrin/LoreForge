@@ -36,6 +36,18 @@ static LETTER_HEAD: LazyLock<Regex> =
 static NAMED_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?i)(abstract|references|bibliography|acknowledge?ments?|appendix|appendices|declaration of competing interest|credit authorship contribution statement|data availability|funding|conflict of interest)$").unwrap()
 });
+static CJK_TOP_HEAD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([一二三四五六七八九十]{1,3})[、．.]\s*(.{2,80})$").unwrap());
+static CJK_SUB_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[（(]([一二三四五六七八九十]{1,3})[）)]|(\d{1,2}(?:\.\d{1,2}){0,2})[.、．])\s*(.{2,70})$")
+        .unwrap()
+});
+static CJK_BRACKET_HEAD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^【([^】]{2,50})】(?:[：:]\s*(.{0,60}))?$").unwrap());
+static CJK_NAMED_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(摘要|前言|緒論|研究背景|研究動機|文獻探討|研究方法|實驗設計|預期結果|討論|結論|參考文獻)$")
+        .unwrap()
+});
 static NUM_ONLY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:\d{1,2}(?:\.\d{1,2}){0,3}\.?|[IVX]{1,5}\.)$").unwrap());
 static EQ_TAG: LazyLock<Regex> =
@@ -487,6 +499,11 @@ impl Doc {
             })
             .collect();
         let numbered_doc = !self.unnumbered_headings || top_numbers.contains("I") || top_numbers.contains("1") || (top_numbers.contains("apart1") && top_numbers.contains("apart2"));
+        let cjk_doc = self
+            .pages
+            .iter()
+            .flat_map(|p| p.lines.iter())
+            .any(|l| CJK_TOP_HEAD.is_match(l.squeezed().trim()) || CJK_NAMED_HEAD.is_match(l.squeezed().trim()));
         let mut seen_abstract = false;
         let mut last_top = 0u32;
         let mut in_refs = false;
@@ -535,17 +552,59 @@ impl Doc {
                 let short = l.bbox.width() < 0.75 * (x1 - x0)
                     || block_lines == 1
                     || numbered && title_case(t) && !t.ends_with('.') && l.words.len() <= 12;
+                let cjk_candidate = cjk_doc
+                    && t.chars().count() <= 80
+                    && !t.ends_with('。')
+                    && !t.ends_with('.')
+                    && !t.ends_with('，')
+                    && (CJK_TOP_HEAD.is_match(t)
+                        || CJK_NAMED_HEAD.is_match(t)
+                        || CJK_BRACKET_HEAD.is_match(t)
+                        || (CJK_SUB_HEAD.is_match(t) && (l.height() >= 1.05 * h0 || t.chars().count() <= 45)));
                 let spaced =
                     l.words.len() >= 4 && l.words.iter().all(|w| w.text.chars().count() == 1);
-                if !spaced && (!short || l.words.len() > 14 || l.height() < 0.7 * self.h()) {
+                if !spaced && !cjk_candidate && (!short || l.words.len() > 14 || l.height() < 0.7 * self.h()) {
                     continue;
                 }
                 let hit = if let Some(c) = NAMED_HEAD.captures(t) {
+                    Some((1u8, None, c[1].to_string()))
+                } else if let Some(c) = CJK_NAMED_HEAD.captures(t) {
                     Some((1u8, None, c[1].to_string()))
                 } else if spaced && t.to_lowercase().ends_with("abstract") {
                     Some((1u8, None, "Abstract".to_string()))
                 } else if in_refs {
                     None
+                } else if cjk_doc && let Some(c) = CJK_TOP_HEAD.captures(t) {
+                    if t.ends_with('。') || t.ends_with('.') {
+                        None
+                    } else {
+                        Some((1, Some(c[1].to_string()), c[2].trim().to_string()))
+                    }
+                } else if cjk_doc && let Some(c) = CJK_BRACKET_HEAD.captures(t) {
+                    if t.ends_with('。') || t.ends_with('.') {
+                        None
+                    } else {
+                        let tail = c.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+                        let title = if tail.is_empty() {
+                            c[1].trim().to_string()
+                        } else {
+                            format!("{}：{}", c[1].trim(), tail)
+                        };
+                        Some((2, None, title))
+                    }
+                } else if cjk_doc
+                    && cjk_candidate
+                    && let Some(c) = CJK_SUB_HEAD.captures(t)
+                {
+                    let num = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_string());
+                    let title = c[3].trim().to_string();
+                    // Avoid mistaking numbered body sentences for headings unless larger or short title-like
+                    let looks_like_heading = l.height() >= 1.05 * h0 || (title.chars().count() <= 40 && !title.contains('，'));
+                    if looks_like_heading && !title.ends_with('。') && !title.ends_with('.') {
+                        Some((2, num, title))
+                    } else {
+                        None
+                    }
                 } else if let Some(c) = ROMAN_HEAD.captures(t) {
                     Some((1, Some(c[1].to_string()), c[2].trim().to_string()))
                 } else if roman_doc && let Some(c) = LETTER_HEAD.captures(t) {
@@ -615,6 +674,7 @@ impl Doc {
                 }
                 if title.to_lowercase().starts_with("reference")
                     || title.to_lowercase() == "bibliography"
+                    || title == "參考文獻"
                 {
                     in_refs = true;
                 }

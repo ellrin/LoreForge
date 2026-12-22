@@ -38,7 +38,7 @@ pub struct VarDecision {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
     /// unknown_ref | use_registered | loss_style | hardcoded_reference | finish_word |
-    /// unknown_param | unregistered_symbol | a lore-notation code
+    /// unknown_param | meaning_conflict | unregistered_symbol | a lore-notation code
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -247,8 +247,20 @@ pub fn check_graph(g: &mut Graph, notation: &Notation) -> NotationReport {
     let mut moves: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for v in std::mem::take(&mut g.vars_new) {
         if let Some(e) = notation.find_latex(&v.latex) {
-            let known = [e.meaning.as_deref(), e.meaning_en.as_deref()].into_iter().flatten().map(|m| m.trim().to_lowercase()).collect::<Vec<_>>();
+            let known = [e.meaning.as_deref(), e.meaning_en.as_deref()].into_iter().flatten().map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).collect::<Vec<_>>();
             let same = v.meaning.trim().is_empty() || known.is_empty() || known.contains(&v.meaning.trim().to_lowercase());
+            if !same {
+                let empty = Vars::from_notation(&Notation::default());
+                let node = g.nodes.iter().find(|n| n.var == v.id || [&n.label, &n.caption].iter()
+                    .any(|s| empty.unknown_refs(s).iter().any(|id| id == &v.id)));
+                rep.findings.push(Finding {
+                    code: "meaning_conflict".into(),
+                    message: format!("圖中的 {} 指「{}」，文章 @{} 登記為「{}」。請確認是否為同一個變數。", v.latex, v.meaning, e.id, known.join("／")),
+                    node: node.map(|n| n.id.clone()),
+                    severity: Some("warning".into()),
+                    suggestion: None,
+                });
+            }
             if e.id != v.id {
                 moves.insert(v.id.clone(), e.id.clone());
             }
@@ -368,6 +380,26 @@ pub fn register_new(doc_notation: &mut Notation, vars: &[VarNew]) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_symbol_with_another_meaning_points_to_the_figure_node() {
+        let mut reg = Notation::default();
+        let mut x = Entry::new("duration", Kind::Symbol);
+        x.latex = Some("t".into());
+        x.meaning = Some("時間".into());
+        x.meaning_en = Some("Time".into());
+        reg.upsert(x);
+        for (meaning, conflict) in [("temperature", true), ("時間", false), ("time", false)] {
+            let mut g = crate::dsl::parse("fig m\na: box \"Input @temp\"\n").unwrap();
+            g.vars_new.push(VarNew { id: "temp".into(), latex: "t".into(), meaning: meaning.into() });
+            let report = check_graph(&mut g, &reg);
+            let findings = report.by_code("meaning_conflict");
+            assert_eq!(!findings.is_empty(), conflict);
+            if conflict {
+                assert_eq!(findings[0].node.as_deref(), Some("a"));
+            }
+        }
+    }
 
     #[test]
     fn check_graph_flags_unregistered_math_symbols_and_skips_numeric_or_conventional() {

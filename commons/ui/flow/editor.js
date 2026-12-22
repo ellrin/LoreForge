@@ -1029,7 +1029,7 @@
     const redoB = iconBtn("redo", "重做 ⇧⌘Z", () => redo());
     const aiB = h("button", { type: "button", class: "ghost", "aria-label": "助手", "aria-pressed": "false" }, ic("spark"), h("span", { class: "lf-lbl" }, "助手"));
     const FLOW_TASKS = ["sc-flow-graph", "flow-discuss", "flow-assist", "flow-command"];
-    const modelChip = typeof window.LoreShell?.modelMenu === "function"
+    const modelChip = opts.localOnly ? h("span", { class: "lf-note" }, "僅限本機模型") : typeof window.LoreShell?.modelMenu === "function"
       ? window.LoreShell.modelMenu({
           task: "sc-flow-graph",
           label: "流程圖模型",
@@ -1047,7 +1047,7 @@
           },
         })
       : null;
-    if (modelChip) window.LoreShell.engines?.get?.(true);
+    if (modelChip && !opts.localOnly) window.LoreShell.engines?.get?.(true);
     const svgB = iconBtn("download", "下載 SVG", () => downloadSvg());
     const cancelB = h("button", { type: "button", class: "ghost" }, "取消");
     const doneB = h("button", { type: "button", class: "primary small" }, opts.target === "slide" ? "插入投影片" : opts.target === "paper" ? "存入論文" : "完成");
@@ -3086,14 +3086,14 @@
         } else {
           // Tab 3: Consistency check
           if (!findings.length) {
-            body.append(h("div", { class: "lf-icon-empty" }, "所有圖中符號與論文變數表完全一致"));
+            body.append(h("div", { class: "lf-icon-empty" }, "目前沒有偵測到符號衝突"));
           } else {
             const listEl = h("div", { class: "lf-not-list" });
             findings.forEach((f, idx) => {
               const sev = f.severity === "error" || f.severity === "err" ? "err" : "warn";
               const item = h("div", { class: `lf-not-finding ${sev}` });
               const headRow = h("div", { class: "lf-not-top" },
-                h("span", { class: `lf-qtag ${sev}` }, f.code || "檢查"),
+                h("span", { class: `lf-qtag ${sev}` }, f.code === "meaning_conflict" ? "同符號異義" : f.code || "檢查"),
                 f.node ? h("button", {
                   type: "button",
                   class: "lf-nid lf-nid-btn",

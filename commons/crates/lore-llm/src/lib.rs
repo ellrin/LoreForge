@@ -32,6 +32,7 @@ pub mod catalog;
 pub mod claude_api;
 pub mod claude_code;
 pub mod claude_models;
+pub mod codex;
 pub mod error;
 pub mod image;
 pub mod json;

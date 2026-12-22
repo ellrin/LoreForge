@@ -330,3 +330,8 @@ The PNG is the SVG preview through headless Chrome (arrowheads about 3 × the li
 draws them). **Not tested on real hardware**: opening the
 exported files in PowerPoint itself (checked here: round trip through lore-canvas, the XML, macOS
 Quick Look for geometry).
+
+`notation::check_graph` also reports `meaning_conflict` if a proposed variable has the
+same LaTeX as a registered symbol but a different nonempty description in both known
+languages. This string comparison is a review hint. A finding can point to the first
+node using the proposed id. It never rewrites the registry's meaning.

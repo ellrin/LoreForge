@@ -1088,12 +1088,12 @@ pub struct SharedLocal {
 }
 
 impl SharedLocal {
-    fn engine(&self, url: &str) -> OpenAiCompat {
+    fn engine(&self, url: &str) -> Result<OpenAiCompat, LlmError> {
         let mut c = OpenAiCompatConfig::llama_server(url.to_string(), self.model.id.clone());
         c.vision = self.vision;
         c.context = self.model.context_or_default();
         c.zh_tw = self.zh_tw;
-        OpenAiCompat::new(c)
+        OpenAiCompat::managed(c)
     }
 
     async fn ticket(&self) -> Result<Ticket, LlmError> {
@@ -1103,6 +1103,8 @@ impl SharedLocal {
 
 #[async_trait]
 impl LlmProvider for SharedLocal {
+    fn managed_local(&self) -> bool { true }
+
     fn id(&self) -> String {
         format!("llama-server:{}", self.model.id)
     }
@@ -1113,12 +1115,12 @@ impl LlmProvider for SharedLocal {
 
     async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
         let ticket = self.ticket().await?;
-        match self.engine(&ticket.url).send(req).await {
+        match self.engine(&ticket.url)?.send(req).await {
             // the server died under the request: once more (it is started again)
             Err(LlmError::Network(..)) => {
                 drop(ticket);
                 let ticket = self.ticket().await?;
-                self.engine(&ticket.url).send(req).await
+                self.engine(&ticket.url)?.send(req).await
             }
             other => other,
         }
@@ -1131,11 +1133,11 @@ impl LlmProvider for SharedLocal {
             said.store(true, Ordering::Relaxed);
             on(e)
         };
-        match self.engine(&ticket.url).stream(req, &watch).await {
+        match self.engine(&ticket.url)?.stream(req, &watch).await {
             Err(LlmError::Network(..)) if !said.load(Ordering::Relaxed) => {
                 drop(ticket);
                 let ticket = self.ticket().await?;
-                self.engine(&ticket.url).stream(req, on).await
+                self.engine(&ticket.url)?.stream(req, on).await
             }
             other => other,
         }

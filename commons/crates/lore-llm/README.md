@@ -233,3 +233,16 @@ say "改用本機模型（Claude：離線）". `claude:` tries the subscription 
 - `shared_runtime` with a real llama-server and real models (the tests use the fake
   `lore-llm-testkit` server); other platforms than macOS / Unix.
 - `temperature` / `top_p` with a real llama-server (request bodies checked against mocks).
+
+## Local-only prompt extensions and the Codex handoff
+
+`LlmProvider::managed_local()` defaults to false. Only `SharedLocal` opts in. Its completion
+and streaming clients require the runtime's literal IPv4 loopback URL and refuse proxies
+and redirects. Neither a provider label nor `needs_network = false` establishes that property.
+The application must attach private rules to a fresh request after routing each attempt.
+
+`codex::structured(dir, model, prompt, schema)` is an explicit CLI handoff, outside automatic
+routing. The caller owns a new disposable directory, supplies reviewed data and removes the
+directory afterwards. It runs the installed Codex CLI using stdin and validates the final
+JSON. This is a cloud call. The CLI sandbox and temporary directory do not guarantee
+confidentiality of submitted text. See L-Paper's `codex_record` example.

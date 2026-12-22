@@ -16,6 +16,10 @@ pub trait LlmProvider: Send + Sync {
 
     fn capabilities(&self) -> Capabilities;
 
+    /// Only the in-process manager's loopback transport may receive local-only extensions.
+    /// External OpenAI-compatible endpoints (even ones labelled "local") default to false.
+    fn managed_local(&self) -> bool { false }
+
     /// One call (single prompt or whole transcript), the reply in one piece.
     async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError>;
 
