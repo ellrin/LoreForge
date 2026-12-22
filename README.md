@@ -1,12 +1,12 @@
 <p align="center">
-  <a href="#03-the-apps"><img src="docs/assets/readme/banner.svg" alt="LoreForge: from a loose idea to a finished talk" width="100%"></a>
+  <a href="#03-the-apps"><img src="docs/assets/readme/loreforge.svg" alt="LoreForge: from a loose idea to a finished talk" width="100%"></a>
 </p>
 
 <p align="center"><b>An agentic research toolkit built on git.</b></p>
 
 <p align="center">Eleven local-first macOS apps; what you know stays in your own private git repo.</p>
 
-<p align="center"><img src="docs/assets/readme/flow.svg" alt="One research through the apps: L-Echo takes the idea, L-Chron plans it, your knowledge in L-Brain says what is missing, L-Reader and L-Course fill the gaps, L-Lab runs the experiments, L-Paper writes, L-Slide presents." width="100%"></p>
+<p align="center"><img src="docs/assets/readme/research-flow.svg" alt="One research through the apps: L-Echo takes the idea, L-Chron plans it, your knowledge in L-Brain says what is missing, L-Reader and L-Course fill the gaps, L-Lab runs the experiments, L-Paper writes, L-Slide presents." width="100%"></p>
 
 ## Three ways through it
 
