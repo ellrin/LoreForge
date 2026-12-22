@@ -4,7 +4,8 @@
 //! | route | body → answer |
 //! |---|---|
 //! | `POST /api/research/{pid}/review` | `{}` → `{ setup, url, sources, library, missing: [{ id, title }] }` |
-//! | `POST /api/research/progress` | `{ key }` → `{ research: [pid], items: [{ text, done }] }` |
+//! | `POST /api/research/{pid}/paper` | `{ name, title? }` → the research's `View` |
+//! | `POST /api/research/progress` | `{ key }` or `{ name }` → `{ research: [pid], items: [{ text, done }] }` |
 //!
 //! `review`: a filled-in 寫書 start panel (`book::setup`), format `review1`, the research's keywords,
 //! `research: pid`. Of the picked papers with a copy in L-Reader the five most cited are `sources`
@@ -17,7 +18,10 @@
 //!
 //! The job gets the research's data folder through the `At` layered on `book::routes()`.
 //!
-//! `progress`: `key` = the document's path. Its top sections (the chapters of a book, `\input`s read), in order, become the checklist of its
+//! `paper`: a paper made for the research, by its name in L-Paper, is linked (stage `paper`, `key` = the
+//! path of its main file).
+//!
+//! `progress`: `key` = the document's path, or `name` = its name in L-Paper. Its top sections (the chapters of a book, `\input`s read), in order, become the checklist of its
 //! stage (`Research::of`, the link's stage): a section is done when it has at least one paragraph of
 //! running text (its subsections count as its own) and no placeholder in it (`TODO`, `TBD`, `\\todo{`, any
 //! case, comments left out). `text` = the section's title as printed. The abstract counts (「Abstract」),
@@ -26,7 +30,7 @@
 
 use std::path::{Path, PathBuf};
 
-use axum::extract::Path as UrlPath;
+use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
@@ -46,7 +50,10 @@ type R = Result<Json<Value>, Fail>;
 const STARTS: usize = 5;
 
 pub(crate) fn routes() -> Router<Shared> {
-    Router::new().route("/api/research/{pid}/review", post(review)).route("/api/research/progress", post(progress))
+    Router::new()
+        .route("/api/research/{pid}/review", post(review))
+        .route("/api/research/{pid}/paper", post(paper))
+        .route("/api/research/progress", post(progress))
 }
 
 async fn blocking(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -93,9 +100,32 @@ fn split(papers: Vec<Lit>) -> (Vec<Start>, Vec<Start>, Vec<Value>) {
     (with, library, missing)
 }
 
-async fn progress(Extension(at): Extension<At>, Json(b): Json<Value>) -> R {
+/// The main file of the paper `name`, as a link's key.
+async fn main_of(s: &Shared, name: &str) -> Result<String, Fail> {
+    let dir = crate::paper_dir(s, name).await.map_err(|_| Fail(StatusCode::NOT_FOUND, "找不到這篇論文".into()))?;
+    Ok(pc_core::open::main_file(&dir).to_string_lossy().into_owned())
+}
+
+async fn paper(State(s): State<Shared>, Extension(at): Extension<At>, UrlPath(pid): UrlPath<String>, Json(b): Json<Value>) -> R {
+    let name = b["name"].as_str().unwrap_or_default().to_string();
+    let key = main_of(&s, &name).await?;
+    let title = b["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&name).to_string();
     blocking(move || {
-        let key = b["key"].as_str().filter(|k| !k.is_empty()).ok_or_else(|| Fail(StatusCode::BAD_REQUEST, "要有文件的路徑 key".into()))?;
+        let url = format!("lore-pc://open?path={}", encode(&key));
+        let link = Link { app: "pc".into(), key, title, stage: Stage::Paper, url, added: today().parse().unwrap_or_default() };
+        Ok(Json(serde_json::to_value(at.open()?.link(&pid, link)?).unwrap_or_default()))
+    })
+    .await
+}
+
+async fn progress(State(s): State<Shared>, Extension(at): Extension<At>, Json(b): Json<Value>) -> R {
+    let key = match (b["key"].as_str(), b["name"].as_str()) {
+        (Some(k), _) if !k.is_empty() => k.to_string(),
+        (_, Some(n)) if !n.is_empty() => main_of(&s, n).await?,
+        _ => return Err(Fail(StatusCode::BAD_REQUEST, "要有文件的路徑 key".into())),
+    };
+    blocking(move || {
+        let key = key.as_str();
         // read first: a file that is not there is an error whatever it belongs to
         let items = sections(Path::new(key))?;
         let r = at.open()?;

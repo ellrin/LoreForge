@@ -536,6 +536,7 @@ const Setup = (() => {
 
   /** First run: no workspace yet. The gear opens on the first thing to do. */
   async function maybeOpen() {
+    if (new URL(location.href).searchParams.has("research")) return; // came here for a step of a research, not to set up
     try {
       const s = await api("/api/setup/status");
       if (!s.first_run || store.get("pc.setupSeen", false)) return;

@@ -20,9 +20,10 @@ const PCNew = (() => {
     return cjk ? [cjk + words, 50, "字"] : [words, 30, "個英文單字"];
   }
 
-  async function open() {
+  /** `research`: the research it is written for (research-page.js): its name, linked, L-Lab's record brought in. */
+  async function open({ research = null } = {}) {
     $("#fileMenu").hidden = true;
-    st = { step: "authors", name: "", nameEdited: false, authorsEdited: false, template: store.get("pc.newTemplate", ""), tpls: [], people: { authors: [], affiliations: [] }, chosen: [], busy: false };
+    st = { research, step: "authors", name: "", nameEdited: false, authorsEdited: false, template: store.get("pc.newTemplate", ""), tpls: [], people: { authors: [], affiliations: [] }, chosen: [], busy: false };
     try { st.tpls = (await (window.PCTemplates?.get ? window.PCTemplates.get() : api("/api/templates"))).filter((j) => j.kind !== "book"); } catch {}
     if (st.template && !st.tpls.some((t) => t.id === st.template)) st.template = "";
     await loadPeople();
@@ -86,7 +87,7 @@ const PCNew = (() => {
   // A dated folder name (nothing else is known yet); never one that exists.
   function autoName() {
     const d = new Date();
-    const base = `paper-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+    const base = st.research?.name.replace(/[^\p{L}\p{N}._ -]/gu, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "") || `paper-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
     const taken = new Set(state.workspace?.papers ?? []);
     let name = base, n = 2;
     while (taken.has(name)) name = `${base}-${n++}`;
@@ -292,8 +293,10 @@ const PCNew = (() => {
         if (!outline.length) api(`/api/venue/t/${encodeURIComponent(template)}/make`, {}).catch(() => {});
       }
       const r = await api("/api/papers", { name: st.name.trim(), template, key_value: "", authors: st.chosen, outline, vault: true });
+      const research = st.research;
       st = null;
       $("#dlgNew").close();
+      if (research) await window.PCResearch?.made(research, r.name);
       // a new paper is not an import: open it without the import message
       state.workspace = await api("/api/workspace");
       await openPaper(r.name);
