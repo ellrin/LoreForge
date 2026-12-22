@@ -267,8 +267,9 @@ pub fn settle(shelf: &mut Shelf, district: &str) {
 
 /// Unread, unopened papers in 檔案館 that share a topic: `(topic, ids)`, for 「這段時間發生了什麼」.
 pub fn mergeable(shelf: &Shelf, district: &str) -> Vec<(String, Vec<String>)> {
+    let told: BTreeSet<&String> = shelf.papers.iter().flat_map(|p| &p.covers).collect();
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for p in shelf.papers.iter().filter(|p| p.district_id == district && p.state == State::Library && p.opened_on.is_none() && p.covers.is_empty()) {
+    for p in shelf.papers.iter().filter(|p| p.district_id == district && p.state == State::Library && p.opened_on.is_none() && p.covers.is_empty() && !told.contains(&p.id)) {
         let topic = if p.effect.concept.is_empty() { p.topic.clone().unwrap_or_default() } else { p.effect.concept.clone() };
         if !topic.is_empty() {
             by.entry(topic).or_default().push(p.id.clone());
@@ -438,6 +439,10 @@ mod tests {
         }
         assert_eq!(mergeable(&s, LAB), vec![("JEPA".to_string(), vec!["j0".into(), "j1".into(), "j2".into()])]);
         assert_eq!(ripe_topics(&s), ["JEPA"]);
+        // once one lesson tells them all, they are not offered again
+        s.papers.push(Paper { covers: vec!["j0".into(), "j1".into(), "j2".into()], ..paper("story") });
+        assert!(mergeable(&s, LAB).is_empty());
+        s.papers.pop();
         s.papers[0].opened_on = Some(d("2026-12-02"));
         s.papers[1].opened_on = Some(d("2026-12-02"));
         assert!(mergeable(&s, LAB).is_empty());

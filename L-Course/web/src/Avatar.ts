@@ -1,8 +1,11 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
+export type Dress = Partial<Record<"fabric" | "bottom" | "accent" | "jacket" | "bag" | "glasses" | "hair" | "age" | "detail" | "gender", string>> & Partial<Record<"height" | "build", number>>;
+const HAIR: Record<string, number> = { Senior: 0xb9c0c6, Bun: 0x3b2a22, Bob: 0x4a2f24, Long: 0x2c211d };
+
 /** Low-poly field uniform with separate joints for the walking cycle. Forward is +Z. */
-export function makeWalker(companion = false) {
+export function makeWalker(companion = false, dress: Dress = {}) {
   const body = new T.Group();
   const materials: T.Material[] = [],
     geometries: T.BufferGeometry[] = [];
@@ -18,10 +21,17 @@ export function makeWalker(companion = false) {
   };
   const charcoal = color(0x232631),
     fabric = color(0x333844),
+    legsMat = color(0x333844),
     boots = color(0x171c29),
     skin = color(0xc88e72);
   const trim = color(companion ? 0x89e4ea : 0xeec032),
     hair = color(companion ? 0xbce4ef : 0x181f2a);
+  if (!companion) {
+    if (dress.fabric) { fabric.color.set(dress.fabric); charcoal.color.set(dress.fabric).multiplyScalar(0.72); }
+    if (dress.bottom) legsMat.color.set(dress.bottom);
+    if (dress.accent) trim.color.set(dress.accent);
+    hair.color.setHex(HAIR[dress.age ?? ""] ?? HAIR[dress.hair ?? ""] ?? 0x181f2a);
+  }
   const white = color(0xd9e6ea),
     visor = color(0x344655);
   const ellipsoid = new T.SphereGeometry(1, 10, 8);
@@ -89,7 +99,7 @@ export function makeWalker(companion = false) {
         [0.08, 0.02],
       ],
       0.91,
-      fabric,
+      legsMat,
     );
     form(
       leg,
@@ -259,6 +269,21 @@ export function makeWalker(companion = false) {
     lock.rotation.z = Math.sin(theta) * 0.32;
     lock.rotation.x = Math.cos(theta) * -0.3;
   }
+  // What someone wears is told from far away by its outline, not by its colour alone.
+  if (!companion && (dress.jacket === "Trench" || dress.jacket === "Overcoat")) {
+    const hem = dress.jacket === "Trench" ? 0.4 : 0.56;
+    form(body, 0, 0, 0, [[0.36, hem], [0.33, hem + 0.2], [0.25, 1.06], [0.24, 1.14]], 0.78, fabric);
+    ell(body, 0, 1.1, 0.02, 0.255, 0.028, 0.19, trim);
+    for (const side of [-1, 1]) ell(body, side * 0.1, 1.6, 0.15, 0.05, 0.13, 0.03, dress.jacket === "Trench" ? trim : white);
+  }
+  if (!companion && dress.bag === "Rucksack") {
+    ell(body, 0, 1.36, -0.27, 0.19, 0.25, 0.12, trim);
+    ell(body, 0, 1.24, -0.36, 0.13, 0.1, 0.05, charcoal);
+  } else if (!companion && dress.bag === "Satchel") ell(body, 0.3, 0.98, -0.02, 0.07, 0.13, 0.17, boots);
+  if (!companion && (dress.glasses === "Round" || dress.glasses === "Square")) {
+    for (const side of [-1, 1]) ell(body, side * 0.056, 1.8, 0.142, 0.042, dress.glasses === "Round" ? 0.04 : 0.028, 0.012, visor);
+  }
+  if (!companion && dress.detail === "Beard") ell(body, 0, 1.7, 0.085, 0.1, 0.075, 0.07, hair);
   // Bake the rigid pieces of each joint into one vertex-coloured mesh.
   const cloth = new T.MeshStandardMaterial({
     vertexColors: true,
@@ -313,7 +338,8 @@ export function makeWalker(companion = false) {
   body.add(shadow);
   geometries.push(shadowGeo);
   materials.push(shadowMat);
-  body.scale.setScalar(companion ? 0.94 : 1);
+  const tall = companion ? 0.94 : (dress.height ?? 178) / 178, broad = companion ? 0.94 : tall * (dress.build ?? 100) / 100;
+  body.scale.set(broad, tall, broad);
   return {
     body,
     pose: (phase: number, moving: boolean) => {

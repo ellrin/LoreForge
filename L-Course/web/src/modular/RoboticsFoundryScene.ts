@@ -3,6 +3,8 @@ import {
   InteriorGuidance, objectiveLight, updateLabGuidance, type SceneObjectiveTarget, type SceneProximityTarget,
 } from "./CampusAtmosphere";
 import * as THREE from "three";
+import { activeLook } from "./look";
+import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 import {
@@ -683,6 +685,7 @@ export class RoboticsFoundryScene {
   private readonly camera = new THREE.PerspectiveCamera(58, 1, .08, 260);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
+  private readonly stage: Stage;
   private readonly ambient = new THREE.AmbientLight(0xffffff, 1.15);
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x334155, .95);
   private readonly key = new THREE.DirectionalLight(0xf4faff, 1.4);
@@ -723,7 +726,7 @@ export class RoboticsFoundryScene {
 
   constructor(host: HTMLElement, private callbacks: DataCenterCallbacks) {
     const renderer = this.renderer;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.stage = new Stage(renderer, this.scene, this.camera, { centre: [WIDTH / 2, DEPTH / 2], reach: 27, sun: this.key, indoor: true, open: [this.ceiling, this.back, this.south, ...this.sides] });
     renderer.domElement.style.cssText = "display:block;width:100%;height:100%;touch-action:none";
     host.appendChild(renderer.domElement);
     const generator = new THREE.PMREMGenerator(renderer);
@@ -745,7 +748,7 @@ export class RoboticsFoundryScene {
       this.camera.aspect = w / h;
       this.updateCamera();
       this.camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      this.stage.setSize(w, h);
     };
     this.resize = new ResizeObserver(fit);
     this.resize.observe(host);
@@ -805,6 +808,7 @@ export class RoboticsFoundryScene {
   }
 
   public applyTheme(dark: boolean): void {
+    this.stage.theme(dark);
     this.dark = dark;
     this.guidance.applyTheme(dark);
     this.horizon.applyTheme(dark);
@@ -880,6 +884,12 @@ export class RoboticsFoundryScene {
     bay.spec.status = status;
     bay.refresh(this.dark);
     this.placeJuniors();
+  }
+
+  /** The bay came back to life: light runs out across the floor from it. */
+  public celebrate(bayId: string): void {
+    const bay = this.bays.get(bayId);
+    if (bay) this.stage.pulse(bay.center.x, bay.center.y, activeLook().accent, 14);
   }
 
   private placeJuniors() {
@@ -1226,7 +1236,7 @@ export class RoboticsFoundryScene {
 
   public setOverlaysOpen(_open: boolean): void {
     this.updateCamera();
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   public teleportForTest(gx: number, gz: number, yaw = 0, distance = 10, pitch = .36): void {
@@ -1244,7 +1254,7 @@ export class RoboticsFoundryScene {
     this.updateActors(0, performance.now());
     this.updateCamera();
     this.updateNearbyTarget(performance.now());
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   public getDebugState() {
@@ -1283,7 +1293,7 @@ export class RoboticsFoundryScene {
     this.bays.forEach(bay => bay.machine.animate(now / 1000));
     this.updateCamera(dt);
     this.updateNearbyTarget(now);
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   };
 
   public dispose(): void {
@@ -1298,6 +1308,7 @@ export class RoboticsFoundryScene {
     this.echo.dispose();
     this.horizon.dispose();
     release(this.scene);
+    this.stage.dispose();
     this.environment.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

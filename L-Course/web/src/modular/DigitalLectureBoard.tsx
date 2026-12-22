@@ -16,6 +16,12 @@ import {
 } from "./lectureSeminars";
 import { ProfessorPortrait3D } from "./ProfessorPortrait3D";
 import { DocSchematicVisual } from "./DocSchematicVisual";
+import { openLink } from "./api";
+import { lectureKey } from "./concepts";
+import type { SourceRef } from "./lessonAdapter";
+import { PredictCard } from "./PredictCard";
+import { PREDICTIONS, type Predict } from "./predictions";
+import { TeachBack } from "./TeachBack";
 import { loreVoice } from "./voicePlayer";
 
 const STAGE_TAG_ZH: Record<string, string> = {
@@ -189,6 +195,8 @@ interface LectureCue {
   challengePassProfessorVoice?: string;
   challengeCheck?: (params: Record<string, number>) => boolean;
   suggestedPlotMode?: LivingPlotMode;
+  /** 先猜再看: asked before the next part is told. */
+  predict?: Predict;
 }
 
 interface DigitalLectureBoardProps {
@@ -201,7 +209,12 @@ interface DigitalLectureBoardProps {
   darkMode?: boolean;
   onToggleTheme?: () => void;
   onReturnToBay: () => void;
-  onCompleteCourse?: (courseId: string) => void;
+  districtId: string;
+  /** A lesson written from papers, beside the shipped ones. */
+  guest?: DocSeminarLesson | null;
+  onPredict?: (predictionId: string, closeness: number) => void;
+  onSelfCheck?: (topicId: string, covered: number, total: number) => void;
+  onCompleteCourse?: (courseId: string, lesson: DocSeminarLesson | null) => void;
   onActiveLectureChange?: (meta: {
     topicId: string;
     professorId: string;
@@ -229,11 +242,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   return typeof ctor === "function" ? (ctor as new () => BrowserSpeechRecognition) : null;
 }
 
-function answerProfessorOffline(
-  question: string,
-  courseKind: "doc" | "math",
-  heading: string,
-): string {
+function answerProfessorOffline(question: string): string {
   const lower = question.toLowerCase();
   if (lower.includes("apiserver") || lower.includes("api-server") || lower.includes("直接連工作節點")) {
     return "繞過 kube-apiserver 會失去統一驗證審計、etcd 叢集真相紀錄，以及節點異常時的自動修復能力。";
@@ -256,22 +265,14 @@ function answerProfessorOffline(
   if (lower.includes("focal") || lower.includes("gamma") || lower.includes("γ")) {
     return "調製因子 (1−p_t)ᵞ 會把模型已很有把握的背景框損失壓低百倍以上，讓訓練梯度真正集中在難分類的少量前景目標上。";
   }
-  if (courseKind === "doc") {
-    return `好問題！針對「${heading}」，重點在於把職責邊界與狀態真相收斂在單一控制點上，避免叢集規模放大後各節點各自為政。`;
-  }
-  return `好問題！回到黑板剛才聚焦的「${heading}」：每一項係數都對應明確的物理力學或統計權重，你可以觀察上方曲線的變化直接印證。`;
+  return "這題我現在答不了：要先在共用設定選一個模型。我把問題記進你的筆記了。";
 }
 
 /**
  * Synthesize domain-authentic, length-balanced adaptive quiz questions from the student's OWN asked Q&A!
  * STRICT RULE: Zero cross-domain distractors (never mention control theory in K8s!) and zero verbatim 3x copy-paste!
  */
-function buildAdaptiveQaQuiz(
-  qa: RecordedQa,
-  courseKind: "doc" | "math",
-  courseId: string,
-  idx: number,
-): SeminarQuizItem & { fromUserQa: true } {
+function buildAdaptiveQaQuiz(qa: RecordedQa, courseId: string, idx: number): (SeminarQuizItem & { fromUserQa: true }) | null {
   const lower = `${qa.question} ${qa.answer}`.toLowerCase();
 
   if (lower.includes("apiserver") || lower.includes("api-server") || lower.includes("直接連工作節點")) {
@@ -359,38 +360,7 @@ function buildAdaptiveQaQuiz(
     };
   }
 
-  const conciseAnswer = qa.answer
-    .replace(/^(切中要害|好問題|很好的[^！。]*)[！!：:]\s*/, "")
-    .match(/^[^。！？]+[。！？]/)?.[0]
-    ?.slice(0, 34) ?? "需透過核心控制點維持狀態一致與邊界清晰";
-
-  if (courseKind === "doc") {
-    return {
-      id: `qa-quiz-${courseId}-${idx}`,
-      fromUserQa: true,
-      question: `關於你的提問「${qa.question}」，哪項最符合本課的系統設計原則？`,
-      options: [
-        conciseAnswer,
-        "各節點可各自修改本地狀態，無須經過統一協調層",
-        "系統規模擴大後只需增加人工巡檢，不影響架構一致性",
-      ],
-      answer: 0,
-      explanation: "分散式架構的核心在於集中真相來源與明確職責分層，才能在多機擴展下保持可預測性與故障自癒。",
-    };
-  }
-
-  return {
-    id: `qa-quiz-${courseId}-${idx}`,
-    fromUserQa: true,
-    question: `關於你的提問「${qa.question}」，哪項最符合本課推導的物理與數學結論？`,
-    options: [
-      conciseAnswer,
-      "該係數僅影響圖表刻度顯示，不改變實際動態行為",
-      "實務上可改採純開迴路固定輸出以簡化系統",
-    ],
-    answer: 0,
-    explanation: "每項係數都對應明確的物理力學或統計約束，唯有平衡各項權重才能同時兼顧精度與穩定性。",
-  };
+  return null;
 }
 
 export function DigitalLectureBoard({
@@ -400,7 +370,11 @@ export function DigitalLectureBoard({
   returnLabel = "回到數位講堂",
   darkMode = true,
   onToggleTheme,
+  districtId,
+  guest = null,
   onReturnToBay,
+  onPredict,
+  onSelfCheck,
   onCompleteCourse,
   onActiveLectureChange,
 }: DigitalLectureBoardProps) {
@@ -426,8 +400,9 @@ export function DigitalLectureBoard({
   };
 
   const [courseKind, setCourseKind] = useState<"doc" | "math">(() => resolveKind(initialTopicId));
-  const [docLessons, setDocLessons] = useState<DocSeminarLesson[]>(BUILTIN_DOC_SEMINARS);
-  const [docId, setDocId] = useState<string>(() => resolveDocLessonId(initialTopicId, BUILTIN_DOC_SEMINARS));
+  const [shipped, setDocLessons] = useState<DocSeminarLesson[]>(BUILTIN_DOC_SEMINARS);
+  const docLessons = useMemo(() => (guest ? [...shipped, guest] : shipped), [guest, shipped]);
+  const [docId, setDocId] = useState<string>(() => resolveDocLessonId(initialTopicId, docLessons));
   const [mathId, setMathId] = useState<string>(() => {
     const found = LIVING_EQUATION_LESSONS.find((m) => m.id === initialTopicId);
     return found ? found.id : LIVING_EQUATION_LESSONS[0].id;
@@ -480,6 +455,8 @@ export function DigitalLectureBoard({
     Record<string, { keyPoints: RecordedKeyPoint[]; qaHistory: RecordedQa[]; savedPath?: string }>
   >({});
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [guessed, setGuessed] = useState<Record<string, number>>({});
+  const [teaching, setTeaching] = useState(false);
 
   const lastTopicSeqRef = useRef<number>(topicRequest?.seq ?? 0);
   const blackboardFocusRef = useRef<HTMLDivElement | null>(null);
@@ -497,7 +474,7 @@ export function DigitalLectureBoard({
         const merged = [...loaded, ...reviewPapers];
         setDocLessons(merged);
         if (initialTopicId?.startsWith("doc-") || initialTopicId?.startsWith("flow-")) {
-          setDocId(resolveDocLessonId(initialTopicId, merged));
+          setDocId((cur) => (guest && cur === guest.id ? cur : resolveDocLessonId(initialTopicId, merged)));
         }
       })
       .catch(() => {});
@@ -510,6 +487,7 @@ export function DigitalLectureBoard({
     const nextKind = resolveKind(nextTopicId);
     setCourseKind(nextKind);
     setPhase("class");
+    setTeaching(false);
     setCueIdx(0);
     setLiveAnswer(null);
     setAskOpen(false);
@@ -537,9 +515,16 @@ export function DigitalLectureBoard({
 
   // Build linear one-line-at-a-time lecture cues (each spoken sentence = 1 calm step!)
   const cues: LectureCue[] = useMemo(() => {
+    const asks = (courseKind === "doc" ? docLesson.predictions : undefined) ?? PREDICTIONS[lectureKey(courseKind === "doc" ? docLesson.id : mathLesson.id)] ?? {};
+    // the guess stays on the part before, so the answer is not on the board yet
+    const ask = (out: LectureCue[], bIdx: number) => {
+      const before = out[out.length - 1];
+      if (asks[bIdx] && before) out.push({ ...before, id: `ask-${asks[bIdx].id}`, spokenLine: "先猜猜看，猜完再往下聽。", predict: asks[bIdx], interactiveParamKey: undefined, challengePrompt: undefined, challengeCheck: undefined });
+    };
     if (courseKind === "doc") {
       const out: LectureCue[] = [];
       docLesson.beats.forEach((bt, bIdx) => {
+        ask(out, bIdx);
         const lines = splitSpokenLines(bt.professorVoice);
         const beatTakeaway = bt.takeaway || bt.causalBridge || cleanMonitorHeader(bt.monitorTitle);
         lines.forEach((spokenLine, lIdx) => {
@@ -562,6 +547,7 @@ export function DigitalLectureBoard({
 
     const out: LectureCue[] = [];
     mathSeminar.beats.forEach((bt, bIdx) => {
+      ask(out, bIdx);
       const lines = splitSpokenLines(bt.professorVoice);
       const stepIdxClamped = Math.min(mathLesson.steps.length - 1, Math.max(0, bt.focusStepIdx));
       const beatTakeaway =
@@ -609,6 +595,9 @@ export function DigitalLectureBoard({
   const safeCueIdx = Math.min(cueIdx, Math.max(0, cues.length - 1));
   const activeCue = cues[safeCueIdx] ?? cues[0];
   const isLastCue = safeCueIdx >= cues.length - 1;
+
+  const predict = activeCue?.predict;
+  const predictOpen = Boolean(predict && guessed[predict.id] === undefined);
 
   const activeCourseId = courseKind === "doc" ? docLesson.id : mathLesson.id;
   const activeCourseTitle = courseKind === "doc" ? docLesson.title : mathLesson.title;
@@ -697,12 +686,8 @@ export function DigitalLectureBoard({
         if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "BUTTON") {
           document.activeElement.blur();
         }
-        setLiveAnswer(null);
-        if (safeCueIdx < cues.length - 1) setCueIdx((i) => Math.min(cues.length - 1, i + 1));
-        else {
-          onCompleteCourse?.(activeCourseId);
-          setPhase("afterclass");
-        }
+        // a guess is made or skipped on purpose, never by the pacing key
+        if (!predictOpen) handleAdvance();
       } else if (e.code === "ArrowLeft") {
         e.preventDefault();
         setLiveAnswer(null);
@@ -713,7 +698,7 @@ export function DigitalLectureBoard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, phase, safeCueIdx, cues.length, pickerOpen, activeCourseId, onCompleteCourse]);
+  }, [visible, phase, safeCueIdx, cues.length, pickerOpen, activeCourseId, onCompleteCourse, predictOpen]);
 
   // Ask Professor (via Mic speech-to-text OR keyboard) -> also silently records into auto-notes for post-class exam!
   const submitQuestion = async (rawQ: string) => {
@@ -722,7 +707,7 @@ export function DigitalLectureBoard({
     setAskInput("");
     setLiveAnswer({ question: q, answer: "思考中…" });
 
-    let answer = answerProfessorOffline(q, courseKind, activeCue?.heading ?? activeCourseTitle);
+    let answer = answerProfessorOffline(q);
     try {
       const res = await fetch("/api/lecture/ask", {
         method: "POST",
@@ -818,7 +803,7 @@ export function DigitalLectureBoard({
     const qaGenerated: Array<SeminarQuizItem & { fromUserQa?: boolean }> = courseNotes.qaHistory
       .slice(-2)
       .reverse()
-      .map((qa, i) => buildAdaptiveQaQuiz(qa, courseKind, activeCourseId, i));
+      .flatMap((qa, i) => buildAdaptiveQaQuiz(qa, activeCourseId, i) ?? []);
     return [...qaGenerated, ...chosenBase];
   }, [courseKind, docLesson.quizzes, mathSeminar.quizzes, courseNotes.qaHistory, activeCourseId, maxVisitedBeatIdx]);
 
@@ -859,7 +844,7 @@ export function DigitalLectureBoard({
     () => Object.keys(quizAnswers).filter((id) => afterClassQuizzes.some((q) => q.id === id)).length,
     [quizAnswers, afterClassQuizzes],
   );
-  const allQuizzesAnswered = afterClassQuizzes.length > 0 && answeredQuizCount >= afterClassQuizzes.length;
+  const allQuizzesAnswered = answeredQuizCount >= afterClassQuizzes.length;
   const firstUnansweredQuizId = useMemo(
     () => afterClassQuizzes.find((q) => typeof quizAnswers[q.id] !== "number")?.id ?? null,
     [afterClassQuizzes, quizAnswers],
@@ -925,11 +910,23 @@ export function DigitalLectureBoard({
     cues.length,
   ]);
 
+  const teachPoints = (courseKind === "doc"
+    ? docLesson.keyPoints ?? docLesson.beats.map((b) => b.takeaway || b.causalBridge)
+    : mathSeminar.beats.map((b) => b.takeaway || b.heading)).filter(Boolean).slice(0, 5);
+  const listenOnce = (put: (text: string) => void) => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+    const rec = new Ctor();
+    rec.lang = "zh-TW"; rec.interimResults = false; rec.maxAlternatives = 1;
+    rec.onresult = (ev) => put(Array.from(ev.results, (r) => r[0]?.transcript ?? "").join(""));
+    rec.start();
+  };
+
   const handleAdvance = () => {
     setLiveAnswer(null);
     if (!isLastCue) setCueIdx((i) => Math.min(cues.length - 1, i + 1));
     else {
-      onCompleteCourse?.(activeCourseId);
+      onCompleteCourse?.(activeCourseId, courseKind === "doc" ? docLesson : null);
       setPhase("afterclass");
     }
   };
@@ -969,7 +966,7 @@ export function DigitalLectureBoard({
                       </button>
                     ))}
                     <div className="zen-menu-group">原典文獻與論文精讀</div>
-                    {docLessons.slice(0, 8).map((d) => (
+                    {docLessons.map((d) => (
                       <button
                         key={d.id}
                         type="button"
@@ -1021,10 +1018,7 @@ export function DigitalLectureBoard({
                 <button
                   type="button"
                   className="zen-top-btn"
-                  onClick={() => {
-                    onCompleteCourse?.(activeCourseId);
-                    setPhase("afterclass");
-                  }}
+                  onClick={() => setPhase("afterclass")}
                 >
                   課後複習
                 </button>
@@ -1054,6 +1048,8 @@ export function DigitalLectureBoard({
                   <span>黑板講義</span>
                   <span className="zen-dot-sep" aria-hidden="true">·</span>
                   <span>跟著 {activeProf.name} 逐段精讀</span>
+                  {docLesson.preprint && <span className="zen-origin-tag">預印本</span>}
+                  {docLesson.abstractOnly && <span className="zen-origin-tag">只讀到摘要</span>}
                 </div>
                 {docLesson.beats.map((bt, bIdx) => {
                   const isActiveBeat = bIdx === activeCue.beatIdx;
@@ -1109,6 +1105,7 @@ export function DigitalLectureBoard({
                           );
                         })}
                       </div>
+                      {isActiveBeat && bt.source !== undefined && <Source source={bt.source} />}
                     </article>
                   );
                 })}
@@ -1184,7 +1181,14 @@ export function DigitalLectureBoard({
           <div className="zen-right-column">
             {/* ZONE 2 (TOP-RIGHT SECONDARY GOLDEN RECTANGLE): PURE LIVING VISUAL */}
             <div className="zen-visual-zone" aria-label="輔助動態視覺">
-              {courseKind === "doc" ? (
+              {predict ? (
+                <PredictCard key={predict.id} predict={predict} answered={guessed[predict.id] !== undefined}
+                  onAnswer={(closeness) => {
+                    if (guessed[predict.id] !== undefined) return;
+                    setGuessed((g) => ({ ...g, [predict.id]: closeness }));
+                    onPredict?.(predict.id, closeness);
+                  }} />
+              ) : courseKind === "doc" ? (
                 <div className="zen-visual-canvas-box">
                   <DocSchematicVisual
                     lesson={docLesson}
@@ -1213,7 +1217,7 @@ export function DigitalLectureBoard({
               )}
 
               {/* Quiet contextual caption OR single sleek hands-on slider ONLY when professor invites it */}
-              <div className="zen-visual-footer">
+              {!predict && <div className="zen-visual-footer">
                 {courseKind === "math" && activeParamDef ? (
                   <div className="zen-single-lab">
                     <div className="zen-slider-row-head">
@@ -1262,7 +1266,7 @@ export function DigitalLectureBoard({
                     {docLesson.beats[activeCue.beatIdx]?.causalBridge || activeCue.heading}
                   </p>
                 )}
-              </div>
+              </div>}
             </div>
 
             {/* ZONE 3 (BOTTOM-RIGHT COMPACT GOLDEN SQUARE): REAL 3D PROFESSOR + 1-LINE VOICE + EXPLICIT ASK */}
@@ -1394,10 +1398,10 @@ export function DigitalLectureBoard({
                 )}
                 <button
                   type="button"
-                  className={askOpen ? "zen-top-btn" : "zen-next-btn"}
+                  className={askOpen || predictOpen ? "zen-top-btn" : "zen-next-btn"}
                   onClick={handleAdvance}
                 >
-                  {isLastCue ? "完成講課 · 課後複習 →" : "下一句（空白鍵）→"}
+                  {predictOpen ? "略過這題 →" : isLastCue ? "完成講課 · 課後複習 →" : "下一句（空白鍵）→"}
                 </button>
               </div>
             </div>
@@ -1443,11 +1447,18 @@ export function DigitalLectureBoard({
                 </div>
               )}
             </div>
-            <div className="zen-note-foot-meta">
-              已同步存檔至 Lore 筆記庫{courseNotes.savedPath ? ` · ${courseNotes.savedPath}` : ""}
-            </div>
+            {courseNotes.savedPath && <div className="zen-note-foot-meta">筆記存在 {courseNotes.savedPath}</div>}
           </div>
 
+          {teaching ? (
+          <div className="zen-afterclass-col">
+            <div className="zen-after-head"><h2>講給 Echo 聽</h2></div>
+            <TeachBack districtId={districtId} topicId={activeCourseId} title={activeCourseTitle} keyPoints={teachPoints}
+              onListen={getSpeechRecognitionCtor() ? listenOnce : undefined}
+              onSelfCheck={(covered, total) => onSelfCheck?.(activeCourseId, covered, total)}
+              onDone={() => { setTeaching(false); onReturnToBay(); }} />
+          </div>
+          ) : (
           <div className="zen-afterclass-col">
             <div className="zen-after-head">
               <h2>隨堂測驗</h2>
@@ -1535,15 +1546,26 @@ export function DigitalLectureBoard({
                   <button type="button" className="zen-top-btn" onClick={() => setPhase("class")}>
                     ← 回到黑板
                   </button>
-                  <button type="button" className="zen-next-btn" onClick={onReturnToBay}>
-                    完成課程 · {returnLabel}
+                  <button type="button" className="zen-next-btn" onClick={() => setTeaching(true)}>
+                    講給 Echo 聽 →
                   </button>
                 </>
               )}
             </div>
           </div>
+          )}
         </section>
       )}
     </main>
   );
+}
+
+/** Where a passage comes from: a click opens the paper in L-Reader (or its page). */
+function Source({ source }: { source: SourceRef | null }) {
+  if (!source) return <p className="zen-source">教授補充</p>;
+  const link = source.sha ? `lore-lr://paper/${source.sha}` : source.url;
+  const label = `出處：${source.label}${source.page ? ` · 第 ${source.page} 頁` : ""}`;
+  return link
+    ? <button type="button" className="zen-source is-link" title={source.quote} onClick={(e) => { e.stopPropagation(); void openLink(link).catch(() => { if (source.url) void openLink(source.url); }); }}>{label} ↗</button>
+    : <p className="zen-source" title={source.quote}>{label}</p>;
 }

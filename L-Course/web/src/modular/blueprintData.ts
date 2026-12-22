@@ -43,7 +43,7 @@ export const DEFAULT_DISTRICTS: DistrictOption[] = [
     accent: "#38BDF8",
     hexCoord: [-1, 0],
     buildings: [
-      { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", topic: "控制平面與工作節點架構", powerState: "alert" },
+      { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", topic: "控制平面與工作節點架構", powerState: "lit" },
       { id: "d02", stageId: "k8s-02-yaml-declarative-apply", title: "宣告工坊", topic: "宣告式 YAML 與 apply", powerState: "lit" },
       { id: "d03", stageId: "k8s-04-pod-anatomy", title: "容器機房", topic: "Pod 最小調度與共享網路", powerState: "lit" },
       { id: "d04", stageId: "k8s-07-replicaset-healing-scale", title: "自癒實驗室", topic: "ReplicaSet 自癒與擴縮", powerState: "dim" },
@@ -61,7 +61,7 @@ export const DEFAULT_DISTRICTS: DistrictOption[] = [
     accent: "#A3FF12",
     hexCoord: [1, 0],
     buildings: [
-      { id: "r01", stageId: "ray-01", title: "主節點港塔", topic: "RayCluster 與 Head 節點架構", powerState: "alert" },
+      { id: "r01", stageId: "ray-01", title: "主節點港塔", topic: "RayCluster 與 Head 節點架構", powerState: "lit" },
       { id: "r02", stageId: "ray-02", title: "物件儲存艙", topic: "Plasma 共享記憶體零拷貝", powerState: "lit" },
       { id: "r03", stageId: "ray-03", title: "自動伸縮塢", topic: "Worker 群組自動擴縮調度", powerState: "dim" },
       { id: "r04", stageId: "ray-04", title: "推論服務橋", topic: "Ray Serve 線上推論部署", powerState: "dim" },

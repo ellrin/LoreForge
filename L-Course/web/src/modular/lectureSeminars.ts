@@ -1,4 +1,6 @@
+import type { SourceRef } from "./lessonAdapter";
 import type { LivingEquationLesson } from "./livingEquationEngine";
+import type { Predict } from "./predictions";
 
 export interface SeminarQuizItem {
   id: string;
@@ -76,11 +78,13 @@ export interface DocSeminarBeat {
   monitorCode: string;
   highlightLines: number[];
   introduces: string[];
+  /** The passage it comes from; a written lesson without one says 教授補充. */
+  source?: SourceRef | null;
 }
 
 export interface DocSeminarLesson {
   id: string;
-  packId: "k8s-campaign" | "kuberay-campaign" | "review-paper";
+  packId: "k8s-campaign" | "kuberay-campaign" | "review-paper" | "frontier";
   shortTitle: string;
   title: string;
   chapterRef: string;
@@ -91,6 +95,13 @@ export interface DocSeminarLesson {
   accentHex: string;
   beats: DocSeminarBeat[];
   quizzes: SeminarQuizItem[];
+  /** Asked before the beat of that index. */
+  predictions?: Record<number, Predict>;
+  keyPoints?: string[];
+  preprint?: boolean;
+  abstractOnly?: boolean;
+  /** The papers this lesson tells, oldest first. */
+  papers?: string[];
 }
 
 export interface ProfessorProfile {
@@ -139,7 +150,11 @@ export const PROFESSOR_PROFILES: Record<string, ProfessorProfile> = {
   },
 };
 
+/** 論文寫成的課由學院自己的教授上，不借真人的名字。 */
+const HOUSE: ProfessorProfile = { id: "house", name: "駐館教授", title: "", accentHex: "#5DDEFA", initials: "館" };
+
 export function professorForName(name: string): ProfessorProfile {
+  if (name === HOUSE.name) return HOUSE;
   const lower = name.toLowerCase();
   if (lower.includes("kelsey") || lower.includes("brendan")) return PROFESSOR_PROFILES.kelsey;
   if (lower.includes("ion")) return PROFESSOR_PROFILES.ion;

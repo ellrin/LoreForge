@@ -7,6 +7,7 @@
  */
 
 import type { DistrictOption } from "./blueprintData";
+import { LAB } from "./frontier";
 import type { FacilityTemplateId } from "./facilityRegistry";
 import { DATACENTER_MISSIONS } from "./k8sMasteryData";
 import { ROBOTICS_MISSIONS } from "./roboticsMasteryData";
@@ -37,7 +38,6 @@ export interface CourseStationSpec {
   npcName: string;
   npcRole: string;
   prompt: string;
-  steps: Array<{ id: string; label: string; output: string }>;
   lectureTopicId: string;
 }
 
@@ -100,6 +100,8 @@ export interface ObjectiveProgressState {
   completedLectureIds: string[];
   completedStageIds: string[];
   talkedNpcIds: string[];
+  /** The next lit frontier station of this street: where to go once the main line is done. */
+  frontier?: { id: string; title: string } | null;
 }
 
 function classifyTemplateKey(district: DistrictOption): string {
@@ -119,47 +121,24 @@ function classifyTemplateKey(district: DistrictOption): string {
   return "custom";
 }
 
-function makeTemplateStationsFromDistrict(
-  district: DistrictOption,
-  npcName: string,
-  npcRole: string,
-  lectureTopicId: string,
-): CourseStationSpec[] {
-  const list = district.buildings.length > 0
-    ? district.buildings
-    : [{ id: "st-01", stageId: `${district.id}-01`, title: `${district.shortTitle} 核心研討`, topic: district.topicSummary, powerState: "lit" as const }];
+const HALL_STATIONS = 4;
 
-  return list.slice(0, 4).map((b, idx) => ({
+/** One station per stage of the course. */
+function makeStations(district: DistrictOption, npcName: string, npcRole: string, lectureTopicId: string): CourseStationSpec[] {
+  return district.buildings.map((b, idx) => ({
     id: `station-${idx + 1}`,
     code: String(idx + 1).padStart(2, "0"),
     title: b.title,
     stageId: b.stageId,
     npcName,
     npcRole,
-    prompt: b.topic ? `一起拆解「${b.title}」：${b.topic}` : `進入「${b.title}」核心情境練習。`,
+    prompt: b.topic || b.title,
     lectureTopicId,
-    steps: [
-      {
-        id: `${b.stageId}-s1`,
-        label: `1. 觀察核心情境與關鍵詞彙（${b.title}）`,
-        output: `已完成「${b.title}」核心詞彙與關聯結構掃描。`,
-      },
-      {
-        id: `${b.stageId}-s2`,
-        label: `2. 對照原理進行模擬演練`,
-        output: `演練結果符合「${b.topic || b.title}」的核心原則。`,
-      },
-      {
-        id: `${b.stageId}-s3`,
-        label: `3. 確認掌握並寫入學習紀錄`,
-        output: `「${b.title}」驗證通過，節點狀態已穩定點亮。`,
-      },
-    ],
   }));
 }
 
 /** Resolve any DistrictOption (built-in, cloned, or user-created) into a unified Campus CoursePlan. */
-export function resolveCoursePlan(district: DistrictOption | null): CoursePlan {
+export function resolveCoursePlan(district: DistrictOption | null, completedStageIds: string[] = []): CoursePlan {
   if (!district) {
     return resolveCoursePlan({
       id: "k8s-campaign",
@@ -171,6 +150,14 @@ export function resolveCoursePlan(district: DistrictOption | null): CoursePlan {
       accent: "#38BDF8",
       buildings: [],
     });
+  }
+
+  if (district.id === LAB) {
+    return {
+      courseInstanceId: LAB, templateKey: LAB, title: district.title, accentHex: district.accent,
+      primaryFacility: "datacenter", defaultLectureTopicId: "doc-k8s-01", defaultProfessorId: "karpathy", defaultProfessorName: "駐館教授",
+      relevantDataCenterBayIds: [], templateStations: [], mainSteps: [],
+    };
   }
 
   const key = classifyTemplateKey(district);
@@ -430,7 +417,10 @@ export function resolveCoursePlan(district: DistrictOption | null): CoursePlan {
     npcName: manifest.residentNpcName ?? templateMeta.custom.npcName,
     npcRole: manifest.residentNpcRole ?? templateMeta.custom.npcRole,
   } : templateMeta[key] ?? templateMeta.custom;
-  const stations = makeTemplateStationsFromDistrict(district, meta.npcName, meta.npcRole, meta.lectureTopicId);
+  const stations = makeStations(district, meta.npcName, meta.npcRole, meta.lectureTopicId);
+  // the hall holds four stations: show the group the learner is in
+  const at = stations.findIndex((st) => !completedStageIds.includes(st.stageId));
+  const from = Math.floor((at < 0 ? stations.length - 1 : at) / HALL_STATIONS) * HALL_STATIONS;
 
   return {
     courseInstanceId: district.id,
@@ -444,7 +434,7 @@ export function resolveCoursePlan(district: DistrictOption | null): CoursePlan {
     defaultProfessorId: meta.profId,
     defaultProfessorName: meta.npcName,
     relevantDataCenterBayIds: [],
-    templateStations: stations,
+    templateStations: stations.slice(Math.max(0, from), Math.max(0, from) + HALL_STATIONS),
     mainSteps: stations.map((st) => ({
       id: `tpl-${st.id}`,
       label: `${meta.facilityTitle} · ${st.code} ${st.title}`,
@@ -483,8 +473,7 @@ function isStepDone(
     );
   }
   if (step.stageIds && step.stageIds.length > 0) {
-    // At least the first core stage OR full non-side bay completion satisfies progression cleanly
-    return step.stageIds.some((sid) => progress.completedStageIds.includes(sid));
+    return step.stageIds.every((sid) => progress.completedStageIds.includes(sid));
   }
   return false;
 }
@@ -498,20 +487,24 @@ export function resolveObjective(
   currentView: ActiveSceneView,
   progress: ObjectiveProgressState,
 ): ResolvedObjective {
-  const plan = resolveCoursePlan(district);
+  const plan = resolveCoursePlan(district, progress.completedStageIds);
   const completedCount = plan.mainSteps.filter((st) => isStepDone(st, progress)).length;
   const totalCount = plan.mainSteps.length;
   const nextStep = plan.mainSteps.find((st) => !isStepDone(st, progress)) ?? null;
 
   if (!nextStep) {
+    const f = progress.frontier;
+    const indoors = ["lecture", "datacenter", "robotics", "template"].includes(currentView);
     return {
       courseInstanceId: plan.courseInstanceId,
       courseTitle: plan.title,
-      stepId: "all-done",
-      stepLabel: "本課程主線目標皆已完成",
+      stepId: f ? `frontier-${f.id}` : "all-done",
+      stepLabel: f ? `新發現 · ${f.title}` : "主線完成",
       targetFacility: plan.primaryFacility,
       templateKind: plan.templateKind,
-      inViewTarget: null,
+      inViewTarget: !f ? null
+        : currentView === "street" ? { kind: "facility-entrance", id: `frontier:${f.id}`, label: "新發現", actionLabel: "進去看" }
+          : indoors ? { kind: "portal", id: "south-exit", label: "返回學院大道", actionLabel: "離開" } : null,
       allMainCleared: true,
       completedCount,
       totalCount,
@@ -623,7 +616,7 @@ export function buildResolvedQuests(
   progress: ObjectiveProgressState,
   dueReviewCount: number,
 ): QuestDef[] {
-  const plan = resolveCoursePlan(district);
+  const plan = resolveCoursePlan(district, progress.completedStageIds);
   const mainQuest: QuestDef = {
     id: `q-main-${plan.courseInstanceId}`,
     districtId: plan.courseInstanceId,
@@ -670,9 +663,9 @@ export function buildResolvedQuests(
 
   sideSteps.push({
     id: "side-review",
-    label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
+    label: dueReviewCount > 0 ? `複習 ${dueReviewCount} 個概念` : "今天沒有要複習的",
     done: dueReviewCount === 0,
-    action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
+    action: { kind: "review", targetId: "review", ctaLabel: "開始複習" },
   });
 
   return [
@@ -691,4 +684,26 @@ export function buildResolvedQuests(
 
 export function templateIdForKind(kind?: TemplateRoomKind): FacilityTemplateId {
   return kind ?? "generic-seminar";
+}
+
+export type SiteState = "cleared" | "lit" | "dim" | "alert";
+
+/** What a course is made of and how far it is, for the map: only what was really done or is really due. */
+/** The halls of this course where every step is finished. */
+export function learnedHalls(district: DistrictOption | null, progress: ObjectiveProgressState): Set<string> {
+  const steps = resolveCoursePlan(district, progress.completedStageIds).mainSteps;
+  return new Set(steps.map((s) => s.facility).filter((f) => steps.every((s) => s.facility !== f || isStepDone(s, progress))));
+}
+
+export function courseSites(district: DistrictOption, progress: ObjectiveProgressState, dueBuildings: Set<string>): DistrictOption["buildings"] {
+  const plan = resolveCoursePlan(district, progress.completedStageIds);
+  let open = true;
+  return plan.mainSteps.map((step, i) => {
+    const done = isStepDone(step, progress);
+    const due = [step.bayId, step.facility === "lecture" ? "lecture" : "", `bldg-${step.stageIds?.[0]}`].some((b) => !!b && dueBuildings.has(b));
+    const powerState: SiteState = due ? "alert" : done ? "cleared" : open ? "lit" : "dim";
+    if (!done) open = false;
+    const [place, what] = step.label.split(" · ");
+    return { id: `${district.id}-${step.id}`, stageId: step.stageIds?.[0] ?? step.id, title: place, topic: plan.primaryFacility === "template" ? district.buildings[i]?.title ?? what : what ?? place, powerState };
+  });
 }

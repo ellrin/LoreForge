@@ -78,7 +78,7 @@ export function HomeBaseView({
               <h2>今日實戰與複習</h2>
               <div className="home-metrics homebase-metrics">
                 <div className="home-metric">
-                  <span className="home-metric-label">K8s 機房進度</span>
+                  <span className="home-metric-label">完成的實戰</span>
                   <strong className="home-metric-value">
                     {completedStageCount} / {totalStageCount}
                   </strong>
@@ -93,7 +93,7 @@ export function HomeBaseView({
                   進入超級運算機房
                 </button>
                 <button type="button" className="secondary-btn" onClick={onOpenReview}>
-                  開始複習與 L-Chron 排程
+                  開始複習
                 </button>
               </div>
             </section>

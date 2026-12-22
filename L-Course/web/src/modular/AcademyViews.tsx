@@ -15,7 +15,8 @@ import { COURSE_TEMPLATES, type DistrictOption } from "./blueprintData";
 import { DistrictLandmarkSkyline, HubSpireLandmark } from "./DistrictLandmarks";
 import type { TemplateRoomKind } from "./objectiveResolver";
 import { COURSE_REQUIRED_TAGS, matchFacilitiesForCourse, type FacilityTag } from "./facilityRegistry";
-import type { ChronPlanResult } from "./ReviewLorePanel";
+import type { Road } from "./useWorld";
+import type { ChronPlanResult } from "./ReviewPanel";
 
 export interface MapCameraState {
   panX: number;
@@ -29,77 +30,6 @@ const LAYOUT_LABELS: Record<LayoutPreset, string> = {
   "branching-campus": "分叉",
 };
 
-export async function createChronPlanForDistrict(
-  district: DistrictOption,
-  targetDeadline: string | null,
-): Promise<ChronPlanResult> {
-  const stagesPayload = district.buildings.map((b) => ({
-    stageId: b.stageId,
-    title: b.title,
-    concepts: [],
-  }));
-
-  try {
-    const res = await fetch("/api/lore/chron/create-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        districtId: district.id,
-        title: district.title,
-        stages: stagesPayload,
-        targetDeadline,
-        brainDomain: district.id,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.plan) {
-        return data.plan as ChronPlanResult;
-      }
-    }
-  } catch {
-    // Offline / static preview fallback below
-  }
-
-  const today = new Date();
-  let totalDays = 0;
-  if (targetDeadline) {
-    const dl = new Date(`${targetDeadline}T00:00:00`);
-    totalDays = Math.max(stagesPayload.length, Math.round((dl.getTime() - today.getTime()) / 86400000));
-  }
-  const reviewBuf =
-    targetDeadline && totalDays >= stagesPayload.length + 2 ? Math.max(1, Math.round(totalDays * 0.15)) : 0;
-  const usable = Math.max(1, totalDays - reviewBuf);
-  const schedule = stagesPayload.map((st, idx) => {
-    let suggestedDate: string | null = null;
-    if (targetDeadline) {
-      const step = Math.max(1, Math.round(((idx + 1) / stagesPayload.length) * usable));
-      const d = new Date(today);
-      d.setDate(d.getDate() + step);
-      suggestedDate = d.toISOString().slice(0, 10);
-    }
-    return {
-      title: `${String(idx + 1).padStart(2, "0")}. ${st.title}`,
-      suggestedDate,
-      kind: "stage",
-    };
-  });
-  if (targetDeadline) {
-    schedule.push({
-      title: "總複習與裸考實戰檢核",
-      suggestedDate: targetDeadline,
-      kind: "review",
-    });
-  }
-  return {
-    projectName: `${district.title} 學習計畫`,
-    hasDeadline: Boolean(targetDeadline),
-    targetDeadline,
-    milestoneCount: schedule.length + 1,
-    schedule,
-  };
-}
-
 interface HomeViewProps {
   darkMode: boolean;
   districts: DistrictOption[];
@@ -107,7 +37,8 @@ interface HomeViewProps {
   dueReviewCount: number;
   clearedDistrictCount: number;
   onEnterMap: () => void;
-  onContinueDistrict: (id: string) => void;
+  nextStep: string | null;
+  onContinue: () => void;
   onOpenReview?: () => void;
   onToggleTheme: () => void;
 }
@@ -119,7 +50,8 @@ export function HomeView({
   dueReviewCount,
   clearedDistrictCount,
   onEnterMap,
-  onContinueDistrict,
+  nextStep,
+  onContinue,
   onOpenReview,
   onToggleTheme,
 }: HomeViewProps) {
@@ -238,19 +170,14 @@ export function HomeView({
         <h1 className="home-title">數位學院</h1>
 
         <div className="home-cta-row">
-          <button type="button" className="primary-btn home-primary-btn" onClick={onEnterMap}>
+          {activeDistrict && (
+            <button type="button" className="primary-btn home-primary-btn" onClick={onContinue}>繼續今天的學習</button>
+          )}
+          <button type="button" className={activeDistrict ? "secondary-btn home-secondary-btn" : "primary-btn home-primary-btn"} onClick={onEnterMap}>
             進入學院地圖
           </button>
-          {activeDistrict && (
-            <button
-              type="button"
-              className="secondary-btn home-secondary-btn"
-              onClick={() => onContinueDistrict(activeDistrict.id)}
-            >
-              繼續探索 · {activeDistrict.title}
-            </button>
-          )}
         </div>
+        {activeDistrict && nextStep && <p className="home-next">{activeDistrict.title} · {nextStep}</p>}
 
         <div className="home-metrics-glass lore-reticle-panel" aria-label="學習現況">
           <div className="home-metric">
@@ -282,6 +209,8 @@ interface WorldMapViewProps {
   darkMode: boolean;
   districts: DistrictOption[];
   selectedDistrictId: string;
+  /** Courses that share a card in L-Brain. */
+  roads: Road[];
   chronPlanByDistrict: Record<string, ChronPlanResult | null>;
   clearedByDistrict: Record<string, boolean>;
   statusBanner: string | null;
@@ -294,6 +223,7 @@ interface WorldMapViewProps {
   onSelectDistrict: (id: string) => void;
   onEnterDistrict: (district: DistrictOption) => void;
   onOpenCreate: (targetHex?: HexCoord) => void;
+  onRequestLook: (district: DistrictOption) => void;
   onRequestDelete: (district: DistrictOption) => void;
   onToggleTheme: () => void;
 }
@@ -306,6 +236,7 @@ export function WorldMapView({
   darkMode,
   districts,
   selectedDistrictId,
+  roads,
   chronPlanByDistrict,
   clearedByDistrict,
   statusBanner,
@@ -318,6 +249,7 @@ export function WorldMapView({
   onSelectDistrict,
   onEnterDistrict,
   onOpenCreate,
+  onRequestLook,
   onRequestDelete,
   onToggleTheme,
 }: WorldMapViewProps) {
@@ -568,7 +500,7 @@ export function WorldMapView({
 
         <div className="map-head-right">
           <button type="button" className="hud-btn hud-btn-quiet" onClick={() => onOpenCreate()}>
-            + 新增特區
+            ＋ 新增
           </button>
           <button
             type="button"
@@ -671,6 +603,22 @@ export function WorldMapView({
                 })}
               </g>
 
+              {/* 同一張 L-Brain 卡在兩門課都出現：一條路 */}
+              <g fill="none" strokeLinecap="round">
+                {roads.map((road) => {
+                  const a = districts.find((d) => d.id === road.from)?.hexCoord;
+                  const b = districts.find((d) => d.id === road.to)?.hexCoord;
+                  if (!a || !b) return null;
+                  const [x1, y1] = hexToPixel(a), [x2, y2] = hexToPixel(b);
+                  const mx = (x1 + x2) / 2 - (y2 - y1) * 0.18, my = (y1 + y2) / 2 + (x2 - x1) * 0.18;
+                  return (
+                    <path key={`road-${road.from}-${road.to}`} d={`M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`} stroke="var(--accent-text)" strokeWidth="3" strokeOpacity="0.8">
+                      <title>{road.terms.join("、")}</title>
+                    </path>
+                  );
+                })}
+              </g>
+
               {/* Tier 1: Central Academy Core Spire (0,0) — Clearly identified landmark, click resets full overview! */}
               <g
                 className="map-hub-node"
@@ -715,7 +663,7 @@ export function WorldMapView({
                       className="map-sector-node map-sector-frontier"
                       role="button"
                       tabIndex={0}
-                      aria-label="新增特區"
+                      aria-label="新增"
                       onMouseEnter={() => setHoveredFrontierKey(key)}
                       onMouseLeave={() => setHoveredFrontierKey((cur) => (cur === key ? null : cur))}
                       onFocus={() => setHoveredFrontierKey(key)}
@@ -751,7 +699,7 @@ export function WorldMapView({
                         </text>
                         {isHovered && (
                           <text x="0" y="16" textAnchor="middle" className="map-frontier-hover-label">
-                            新增特區
+                            新增
                           </text>
                         )}
                       </g>
@@ -1013,6 +961,16 @@ export function WorldMapView({
                         <button
                           type="button"
                           role="menuitem"
+                          onClick={() => {
+                            setManageMenuOpen(false);
+                            onRequestLook(selectedDistrict);
+                          }}
+                        >
+                          換個樣子
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
                           className="inspector-menu-danger"
                           onClick={() => {
                             setManageMenuOpen(false);
@@ -1117,9 +1075,9 @@ export function WorldMapView({
           ) : (
             <div className="inspector-empty">
               <h2>尚未建立課程特區</h2>
-              <p>點擊地圖上虛線地塊，即可建立第一座學習特區並同步 L-Chron 學習排程。</p>
+              
               <button type="button" className="primary-btn" onClick={() => onOpenCreate()}>
-                + 新增特區
+                ＋ 新增
               </button>
             </div>
           )}
@@ -1460,10 +1418,10 @@ export function EchoCompanionModal({
 }: EchoCompanionModalProps) {
   const tip = buildingTitle
     ? stageCleared
-      ? `「${buildingTitle}」已排查完成，可以前往下一棟建築，或順手複習今日紅警概念。`
+      ? `「${buildingTitle}」已排查完成，可以前往下一棟建築。`
       : talkedToMentor
         ? `觀念釐清好了，直接點中央的全息操作台把指令依序驗證完成。`
-        : `導師就在操作台旁，可以直接點他討論本館核心架構，或點讀兩側機櫃。`
+        : `導師就在操作台旁，可以直接點他討論，或點兩側機櫃。`
     : `前方是${primaryBuildingName}，走進去就能找導師開始本區排查。`;
 
   return (
@@ -1490,7 +1448,7 @@ export function EchoCompanionModal({
             </button>
           )}
           <button type="button" className="secondary-btn" onClick={onOpenReview}>
-            {dueReviewCount > 0 ? `今日紅警複習（${dueReviewCount} 題）` : "學習分析與複習"}
+            {dueReviewCount > 0 ? `複習 ${dueReviewCount} 個概念` : "學習分析"}
           </button>
         </div>
       </section>

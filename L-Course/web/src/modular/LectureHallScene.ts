@@ -1,5 +1,6 @@
 import { createCampusHorizon, InteriorGuidance, release, type SceneObjectiveTarget, type SceneProximityTarget } from "./CampusAtmosphere";
 import * as THREE from "three";
+import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
@@ -721,6 +722,7 @@ export class LectureHallScene {
   private readonly horizon = createCampusHorizon({ originOffset: [0, 9.2] });
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
+  private readonly stage: Stage;
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x716151);
   private readonly key = new THREE.DirectionalLight(0xffefda);
   private readonly fill = new THREE.DirectionalLight(0xc1ddff);
@@ -773,7 +775,7 @@ export class LectureHallScene {
 
   constructor(host: HTMLElement, private callbacks: LectureHallCallbacks) {
     const renderer = this.renderer;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.stage = new Stage(renderer, this.scene, this.camera, { centre: [0, 0], reach: 16, sun: this.key, indoor: true, open: [this.roof, this.south, ...this.sides] });
     renderer.domElement.style.cssText = "display:block;width:100%;height:100%;touch-action:none";
     host.appendChild(renderer.domElement);
     const generator = new THREE.PMREMGenerator(renderer);
@@ -816,7 +818,7 @@ export class LectureHallScene {
       this.camera.aspect = w / h;
       this.camera.fov = radToDeg(2 * Math.atan(Math.tan(degToRad(46.5 / 2)) * Math.max(1, 1.55 / this.camera.aspect)));
       this.camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      this.stage.setSize(w, h);
       this.updateCamera();
     };
     this.resize = new ResizeObserver(fit);
@@ -842,6 +844,7 @@ export class LectureHallScene {
   }
 
   public applyTheme(dark: boolean): void {
+    this.stage.theme(dark);
     this.horizon.applyTheme(dark);
     this.f.theme(dark);
     this.guidance.applyTheme(dark);
@@ -853,8 +856,6 @@ export class LectureHallScene {
     this.key.intensity = dark ? 1.34 : 1.68;
     this.fill.intensity = dark ? .78 : .94;
     this.stageLight.intensity = dark ? 22 : 14;
-    this.renderer.toneMapping = dark ? THREE.NoToneMapping : THREE.LinearToneMapping;
-    this.renderer.toneMappingExposure = dark ? 1 : .82;
   }
 
   public setInputEnabled(enabled: boolean): void {
@@ -1172,7 +1173,7 @@ export class LectureHallScene {
     const p = this.curve[Math.round((.5 - .5 * Math.cos(t * .87)) * (this.curve.length - 1))];
     this.probe.position.set(p.x / 200 - 4.8, 2.05 - p.y / 200, .018);
     this.updateCamera();
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
     this.raf = requestAnimationFrame(this.frame);
   };
 
@@ -1205,6 +1206,7 @@ export class LectureHallScene {
     this.actors.forEach(actor => actor.undress());
     this.horizon.dispose();
     release(this.scene);
+    this.stage.dispose();
     this.environment.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
