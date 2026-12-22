@@ -65,9 +65,9 @@ impl EngineChoice {
     }
 }
 
-/// `claude:<alias>`, `local:<catalog id>` or `agy:<model id>`, the id not empty.
+/// `claude:<alias>`, `local:<catalog id>`, `agy:<model id>`, `codex:<model>` or `key:<model>`.
 fn named_model(m: &str) -> bool {
-    ["claude:", "local:", "agy:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
+    ["claude:", "local:", "agy:", "codex:", "key:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
 }
 
 /// `[engine]` in config.toml: an OpenAI-compatible server someone else runs

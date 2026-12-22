@@ -126,9 +126,10 @@ impl EngineKind {
         }
     }
 
-    /// The kind of a model ref (`claude…:` and `agy:` = cloud, anything else local).
+    /// The kind of a model ref (`claude…:`, `agy:`, `codex:` and `key:` = cloud, anything else local).
     pub fn of(model_ref: &str) -> EngineKind {
-        if model_ref.trim_start().starts_with("claude") || model_ref.trim_start().starts_with("agy:") { EngineKind::Claude } else { EngineKind::Local }
+        let r = model_ref.trim_start();
+        if r.starts_with("claude") || ["agy:", "codex:", "key:"].iter().any(|p| r.starts_with(p)) { EngineKind::Claude } else { EngineKind::Local }
     }
 }
 
@@ -145,7 +146,13 @@ pub struct Alternative {
 
 impl Alternative {
     pub fn new(engine: EngineKind, model_ref: impl Into<String>) -> Alternative {
-        Alternative { engine, label: engine.switch_label().into(), model_ref: model_ref.into() }
+        let model_ref = model_ref.into();
+        let label = match model_ref.split(':').next() {
+            Some("codex") => "改用 Codex",
+            Some("key") => "改用自備金鑰",
+            _ => engine.switch_label(),
+        };
+        Alternative { engine, label: label.into(), model_ref }
     }
 }
 
@@ -158,6 +165,11 @@ pub struct EngineSettings {
     pub claude_model: Option<String>,
     /// `agy:selected` means this Google model (`None` = the first one `agy models` lists).
     pub google_model: Option<String>,
+    /// `codex:selected` means this model (`None` = the CLI's own default).
+    pub codex_model: Option<String>,
+    /// The own-key service `key:` refs ask, and the model `key:selected` means.
+    pub key_url: Option<String>,
+    pub key_model: Option<String>,
     pub routes: BTreeMap<TaskClass, RouteMode>,
     /// Task id → mode; wins over the task's class.
     pub overrides: BTreeMap<String, RouteMode>,
@@ -185,9 +197,30 @@ pub const TIERS: [(&str, &str); 4] = [
 /// Every valid `[tiers]` key accepted in `private/shared/engine.toml`.
 pub const ALL_TIER_KEYS: [&str; 7] = ["fast", "balanced", "strong", "deep", "fallback-fast", "fallback-balanced", "fallback-strong"];
 
-/// `claude:<alias|id>`, `local:<catalog id>` or `agy:<model id>` with a name: a model, not a route.
+/// `claude:<alias|id>`, `local:<catalog id>`, `agy:<model id>`, `codex:<model>` or `key:<model>` with a name: a model, not a route.
 pub fn is_model_ref(s: &str) -> bool {
-    ["claude:", "claude-api:", "claude-code:", "local:", "agy:"].iter().any(|p| s.trim().strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
+    ["claude:", "claude-api:", "claude-code:", "local:", "agy:", "codex:", "key:"].iter().any(|p| s.trim().strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
+}
+
+/// Whether the engine of an `agy:`, `codex:` or `key:` ref can be asked on this machine now;
+/// `None` for a Claude or a local model (the app's own checks know those).
+pub async fn outside_ready(model_ref: &str) -> Option<bool> {
+    match model_ref.trim().split(':').next()? {
+        "agy" => Some(crate::agy::binary().is_some()),
+        "codex" => Some(match crate::codex::binary(None) {
+            None => false,
+            Some(bin) => match crate::codex::cached_sign_in(&bin) {
+                Some((ok, true)) => ok,
+                _ => crate::codex::check_sign_in(&bin).await,
+            },
+        }),
+        "key" => {
+            let Some(url) = installed().and_then(|s| s.key_url) else { return Some(false) };
+            let saved = || crate::own_key::read(&crate::own_key::store()).is_some();
+            Some(crate::own_key::is_loopback(&url) || tokio::task::spawn_blocking(saved).await.unwrap_or(false))
+        }
+        _ => None,
+    }
 }
 
 impl EngineSettings {
@@ -207,6 +240,9 @@ impl EngineSettings {
             },
             claude_model: model.map(str::trim).filter(|m| !m.is_empty()).map(String::from),
             google_model: None,
+            codex_model: None,
+            key_url: None,
+            key_model: None,
             routes: routes.into_iter().filter_map(|(c, m)| Some((TaskClass::parse(c)?, RouteMode::parse(m)?))).collect(),
             overrides: ov.iter().filter(|(_, m)| !is_model_ref(m)).filter_map(|(t, m)| Some((t.clone(), RouteMode::parse(m)?))).collect(),
             models: ov.iter().filter(|(_, m)| is_model_ref(m)).map(|(t, m)| (t.clone(), m.trim().to_string())).collect(),
@@ -219,6 +255,33 @@ impl EngineSettings {
     pub fn with_google_model(mut self, model: Option<&str>) -> EngineSettings {
         self.google_model = model.map(str::trim).filter(|m| !m.is_empty()).map(String::from);
         self
+    }
+
+    /// With the Codex choice and the own-key service (empty = unset).
+    pub fn with_codex_and_key(mut self, codex_model: Option<&str>, key_url: Option<&str>, key_model: Option<&str>) -> EngineSettings {
+        let clean = |v: Option<&str>| v.map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+        self.codex_model = clean(codex_model);
+        self.key_url = clean(key_url);
+        self.key_model = clean(key_model);
+        self
+    }
+
+    /// The engine all four main tiers point to (`claude`, `agy`, `codex`, `key`, `local`);
+    /// `None` when they are mixed or not all set (automatic).
+    pub fn main_engine(&self) -> Option<&'static str> {
+        let engine = |tier: &str| {
+            let kind = self.tiers.get(tier)?.split(':').next()?;
+            match kind {
+                "claude" | "claude-api" | "claude-code" => Some("claude"),
+                "agy" => Some("agy"),
+                "codex" => Some("codex"),
+                "key" => Some("key"),
+                "local" => Some("local"),
+                _ => None,
+            }
+        };
+        let first = engine(TIERS[0].0)?;
+        TIERS.iter().all(|(t, _)| engine(t) == Some(first)).then_some(first)
     }
 
     /// With the models named per purpose (deprecated).

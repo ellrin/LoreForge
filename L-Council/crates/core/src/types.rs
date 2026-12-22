@@ -119,30 +119,34 @@ impl Cloud {
     fn default_effort() -> String {
         "medium".into()
     }
-    /// The model as lore-llm names it (`claude:sonnet`, or `agy:gemini-2.5-pro` when prefixed).
+    /// The engines named by a prefix: Claude, Antigravity, Codex, the author's own key.
+    const ENGINES: [&'static str; 4] = ["claude:", "agy:", "codex:", "key:"];
+    /// The model as lore-llm names it (`claude:sonnet` for a bare name).
     pub fn model_ref(&self) -> String {
         let m = self.model.trim();
-        if m.starts_with("claude:") || m.starts_with("agy:") {
+        if Self::ENGINES.iter().any(|p| m.starts_with(p)) {
             m.to_string()
         } else {
             format!("claude:{m}")
         }
     }
-    /// True when this choice routes through Antigravity (`agy:<id>`).
-    pub fn is_agy(&self) -> bool {
-        self.model.trim().starts_with("agy:")
+    /// True when this choice is another service than Claude (`agy:`, `codex:`, `key:`).
+    pub fn not_claude(&self) -> bool {
+        Self::ENGINES[1..].iter().any(|p| self.model.trim().starts_with(p))
     }
-    /// A model name (bare Claude alias/id, or `claude:<id>` / `agy:<id>`) and one of the three efforts.
+    /// A model name (a bare Claude alias/id, or one with its engine's prefix) and one of the three efforts.
+    /// An own-key service names models as it likes (`vendor/model:tag`).
     pub fn valid(&self) -> bool {
         let m = self.model.trim();
-        let name = if let Some(rest) = m.strip_prefix("claude:").or_else(|| m.strip_prefix("agy:")) {
+        let own = m.starts_with("key:");
+        let name = if let Some(rest) = Self::ENGINES.iter().find_map(|p| m.strip_prefix(p)) {
             rest
         } else if m.contains(':') {
             return false;
         } else {
             m
         };
-        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) && Self::EFFORTS.contains(&self.effort.as_str())
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_') || own && matches!(c, '/' | ':' | '@')) && Self::EFFORTS.contains(&self.effort.as_str())
     }
 }
 

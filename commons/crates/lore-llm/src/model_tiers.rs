@@ -30,6 +30,9 @@ const BUNDLED: &str = include_str!("../model_tiers.toml");
 struct TierFile {
     #[serde(default)]
     tiers: BTreeMap<String, String>,
+    /// The bundled file's tier → Claude alias, for "Claude runs everything".
+    #[serde(default)]
+    claude: BTreeMap<String, String>,
 }
 
 fn parse_toml(s: &str) -> Result<BTreeMap<String, String>, String> {
@@ -51,6 +54,11 @@ pub fn bundled() -> BTreeMap<String, String> {
     CACHE
         .get_or_init(|| parse_toml(BUNDLED).expect("bundled model_tiers.toml is valid"))
         .clone()
+}
+
+/// Every tier on Claude (the bundled `[claude]` table).
+pub fn claude() -> BTreeMap<String, String> {
+    toml::from_str::<TierFile>(BUNDLED).expect("bundled model_tiers.toml is valid").claude
 }
 
 /// Platform-standard user config directory (matches `dirs::config_dir()`).

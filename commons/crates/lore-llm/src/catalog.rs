@@ -161,6 +161,8 @@ impl Catalog {
                     .unwrap_or_else(|| m.to_string());
                 Some(if name.is_empty() || m == "selected" { "Claude".into() } else { format!("Claude {name}") })
             }
+            "codex" => Some(if m.is_empty() || m == "selected" || m == "default" { "Codex".into() } else { format!("Codex {m}") }),
+            "key" => Some(if m.is_empty() || m == "selected" { "自備金鑰".into() } else { format!("自備 {m}") }),
             _ => None,
         }
     }
@@ -253,6 +255,8 @@ mod tests {
         assert_eq!(c.engine_name("claude:selected").as_deref(), Some("Claude"));
         assert_eq!(c.engine_name("local:current").as_deref(), Some("本機"));
         assert_eq!(c.engine_name("mock:x"), None);
+        assert_eq!(c.engine_name("codex:default").as_deref(), Some("Codex"));
+        assert_eq!(c.engine_name("key:m-1").as_deref(), Some("自備 m-1"));
     }
 
     #[test]

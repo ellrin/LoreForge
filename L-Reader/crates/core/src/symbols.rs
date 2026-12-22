@@ -1788,7 +1788,7 @@ pub struct SymbolFile {
 }
 
 pub const GRADES: [&str; 5] = ["certain", "defined", "inferred", "conflict", "unresolved"];
-pub const RESOLVERS: [&str; 5] = ["program", "local", "claude", "agy", "author"];
+pub const RESOLVERS: [&str; 7] = ["program", "local", "claude", "agy", "codex", "key", "author"];
 
 fn sentence_at(p: &PageText, at: usize) -> String {
     let (s, e) = sentences(&p.text).into_iter().find(|(s, e)| *s <= at && at < *e).unwrap_or((at, at));

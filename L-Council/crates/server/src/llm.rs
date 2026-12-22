@@ -132,6 +132,13 @@ impl Ask {
         self.cloud = Some(c.clone());
         self
     }
+    /// Whether the seat's model is another service than Claude, and that service is on this machine.
+    async fn outside(&self) -> bool {
+        match self.cloud.as_ref().filter(|c| c.not_claude()) {
+            Some(c) => lore_llm::shared::outside_ready(&c.model_ref()).await == Some(true),
+            None => false,
+        }
+    }
     /// A picture a model can look at. `false` (and nothing added) for a kind no engine takes,
     /// such as a PDF: the caller says so in its warnings.
     pub fn picture(&mut self, p: &Picture) -> bool {
@@ -154,11 +161,14 @@ impl Ask {
         }
         req
     }
-    /// How the router is asked: when the author explicitly picked an `agy:` model, use `only` so
-    /// it never silently falls back to Claude; otherwise prefer the seat's model.
-    fn route(&self) -> RouteOptions {
+    /// How the router is asked: a seat's Antigravity, Codex or own-key model never silently becomes
+    /// Claude (`only`); a Claude model is preferred. A seat still on the default of a service this
+    /// machine does not have (`outside` = false) takes the task's own order: the meeting runs on
+    /// whatever engine is set up.
+    fn route(&self, outside: bool) -> RouteOptions {
         match &self.cloud {
-            Some(c) if c.valid() && c.is_agy() => RouteOptions::only(c.model_ref()),
+            Some(c) if c.valid() && c.not_claude() && !outside => RouteOptions::default(),
+            Some(c) if c.valid() && c.not_claude() => RouteOptions::only(c.model_ref()),
             Some(c) if c.valid() => RouteOptions::prefer(c.model_ref()),
             _ => RouteOptions::default(),
         }
@@ -637,11 +647,11 @@ impl Models {
             }
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
-                let opts = ask.route();
-                let is_agy = ask.cloud.as_ref().is_some_and(|c| c.is_agy());
-                // the cloud (Claude) is paused: still allow seats explicitly switched to `agy:...`
+                let outside = ask.outside().await;
+                let opts = ask.route(outside);
+                // the cloud (Claude) is paused: still allow seats explicitly switched to another service
                 if cloud_task(task_id)
-                    && !is_agy
+                    && !outside
                     && let Some(msg) = self.pause_message()
                 {
                     return match router.provider_for_with(task_id, &RouteOptions::prefer("local:current")).await {
@@ -708,7 +718,7 @@ impl Models {
             }
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
-                let route = router.provider_for_with(task_id, &ask.route()).await.map_err(|e| Error::Unavailable(e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string()))?;
+                let route = router.provider_for_with(task_id, &ask.route(ask.outside().await)).await.map_err(|e| Error::Unavailable(e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string()))?;
                 if route.model.needs_network() {
                     return Ok(false);
                 }
@@ -780,12 +790,18 @@ mod tests {
         let cloud = lc_core::Cloud { model: "opus".into(), effort: "medium".into() };
         let ask = Ask::new("s", "u").cloud(&cloud);
         assert_eq!(ask.request().effort.as_deref(), Some("medium"));
-        assert_eq!(ask.route().override_ref.as_deref(), Some("claude:opus"));
-        assert!(!ask.route().strict, "the task's own models are still tried after it");
+        assert_eq!(ask.route(false).override_ref.as_deref(), Some("claude:opus"));
+        assert!(!ask.route(false).strict, "the task's own models are still tried after it");
         // no choice: the task decides; a name that is no model name is not sent on
-        assert_eq!((Ask::new("s", "u").request().effort, Ask::new("s", "u").route().override_ref), (None, None));
+        assert_eq!((Ask::new("s", "u").request().effort, Ask::new("s", "u").route(false).override_ref), (None, None));
         let odd = lc_core::Cloud { model: "son net:x".into(), effort: "high".into() };
-        assert_eq!(Ask::new("s", "u").cloud(&odd).route().override_ref, None);
+        assert_eq!(Ask::new("s", "u").cloud(&odd).route(false).override_ref, None);
+        // a seat on another service: that service only; without it on this machine, the task's own order
+        for model in ["agy:gemini-4-hydrogen-medium", "codex:m-1", "key:vendor/m-1:free"] {
+            let ask = Ask::new("s", "u").cloud(&lc_core::Cloud { model: model.into(), effort: "medium".into() });
+            assert_eq!((ask.route(true).override_ref.as_deref(), ask.route(true).strict), (Some(model), true));
+            assert_eq!(ask.route(false).override_ref, None, "{model}");
+        }
         // the default is the author's: AGY Gemini 4 Hydrogen (Medium), medium effort
         let d = lc_core::Cloud::default();
         assert_eq!((d.model_ref().as_str(), d.effort.as_str(), d.valid()), ("agy:gemini-4-hydrogen-medium", "medium", true));

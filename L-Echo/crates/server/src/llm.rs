@@ -54,10 +54,10 @@ fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// A model that runs off this machine (Claude, or Google through `agy`): it never gets the names
+/// A model that runs off this machine (Claude, Google through `agy`, Codex, the own-key service): it never gets the names
 /// of files a cloud model may not read (`shelfctx`); such a turn goes to the local model.
 pub fn is_cloud(m: &lore_llm::ModelRef) -> bool {
-    matches!(m, lore_llm::ModelRef::Claude { .. } | lore_llm::ModelRef::Agy(_))
+    m.needs_network()
 }
 
 impl Llm {
@@ -147,7 +147,7 @@ impl Llm {
             Some("claude") => (RouteOptions::only("claude:selected"), true),
             // a named model: Claude, a local one, or Google through `agy` (only a task with
             // `agy = true` in tasks.toml takes that one: the chat does, lore-llm refuses the rest)
-            Some(m) if ["claude:", "local:", "agy:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty())) => (RouteOptions::only(m), true),
+            Some(m) if ["claude:", "local:", "agy:", "codex:", "key:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty())) => (RouteOptions::only(m), true),
             _ => (RouteOptions::default(), false),
         };
         let r = match &self.fake {
@@ -223,7 +223,7 @@ mod tests {
     fn google_is_a_cloud_model_for_the_files_rule() {
         // regression guard: Google counted as "not Claude, so local" would get the names of
         // files a cloud model may not read (IDs, contracts…)
-        for (r, cloud) in [("agy:m-1", true), ("claude:sonnet", true), ("claude-code:opus", true), ("local:qwen3.5-9b-q8", false), ("mock:x", false)] {
+        for (r, cloud) in [("agy:m-1", true), ("claude:sonnet", true), ("claude-code:opus", true), ("codex:selected", true), ("key:m-1", true), ("local:qwen3.5-9b-q8", false), ("mock:x", false)] {
             assert_eq!(is_cloud(&lore_llm::ModelRef::parse(r).unwrap()), cloud, "{r}");
         }
     }

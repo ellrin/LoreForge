@@ -1181,9 +1181,7 @@ pub(crate) fn model_ref(m: Option<&str>) -> Result<Option<String>, Resp> {
         Some("local") => Ok(Some("local:current".into())),
         Some(a @ ("haiku" | "sonnet" | "opus")) => Ok(Some(format!("claude:{a}"))),
         Some(full)
-            if ["claude:", "claude-api:", "claude-code:", "local:", "agy:"]
-                .iter()
-                .any(|p| full.strip_prefix(p).is_some_and(|id| !id.trim().is_empty())) =>
+            if lore_llm::shared::is_model_ref(full) =>
         {
             Ok(Some(full.to_string()))
         }
@@ -4479,6 +4477,7 @@ mod tests {
         assert_eq!(model_ref(chosen.model.as_deref()).unwrap().as_deref(), Some("agy:example"));
         assert_eq!(chosen.ids, ["check-1"]);
         assert!(model_ref(Some("agy:")).is_err());
+        assert_eq!(model_ref(Some("key:vendor/m-1")).unwrap().as_deref(), Some("key:vendor/m-1"));
     }
 
     #[test]

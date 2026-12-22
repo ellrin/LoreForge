@@ -15,3 +15,13 @@ deep = "agy:gemini-4-neon-medium"
 fallback-fast = "claude:haiku"
 fallback-balanced = "claude:sonnet"
 fallback-strong = "claude:opus"
+
+# 模型設定按「主要引擎 = Claude」時寫進 engine.toml [tiers] 的內容（用模型目錄的別名）
+[claude]
+fast = "claude:haiku"
+balanced = "claude:sonnet"
+strong = "claude:opus"
+deep = "claude:opus"
+fallback-fast = "claude:haiku"
+fallback-balanced = "claude:sonnet"
+fallback-strong = "claude:opus"

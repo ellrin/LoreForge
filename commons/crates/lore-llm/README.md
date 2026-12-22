@@ -22,7 +22,7 @@ lore-llm = { path = "../commons/crates/lore-llm" }   # default feature: zhtw (Op
 | `catalog` | `Catalog` (one schema for all apps; bundled `catalog.json`), `Model`, `CloudModel`, aliases (`sonnet` → id), `resolve_local` (exact id or prefix), `plan`, `gpu_usable`, `recommend(&Machine)` |
 | `local` | `LOCAL_LLM_HOME` layout (`<home>/gguf/<owner>/<repo>/<file>`, `<home>/runtimes/llama.cpp/…/llama-server`): `home`, `find_model`, `find_mmproj`, `find_runtime`, `installed`, `missing`, `server_args`, `start`; `Layout` (`shared(home)` or `new(gguf_dir, runtime_dir)` for an app's own folders; same `find_*`/`installed`/`missing` as methods); `DEFAULT_IDLE_MINUTES`. Starting and stopping the server is `shared_runtime`'s |
 | `shared_runtime` | one llama-server per machine, shared by every app in-process (docs/local-models.md): `SharedRuntime::{new(app, dir, Timing), process(app), shutdown_process()}`, `acquire(&layout, &model, Priority) -> Ticket` (url; dropping it records the use), `snapshot() -> Snapshot { registry, status, can_release }`, `check_idle(idle)`, `watch_idle(source)`, `release()` (the 釋放 button; `Err("X 正在用")`), `shutdown()` (quit); `Registry`/`Server`/`Lease`/`Want` = `<cache>/LoreForge/local-model.json` under `flock` on `local-model.lock`; `Timing` (min residency 60 s, hold 120 s, promotion 120 s, idle tick 30 s); `Priority::{Interactive, Background}` + `for_class`; `LocalStatus` + `.text(&catalog)` (the words every app shows), `app_label`; `SharedLocal` (the router's provider); `current_model` (`local:current` incl. the vision swap) |
-| `router` | `TaskTable` (tasks.toml + `[override]`), `ModelRef` (`claude:`, `claude-api:`, `claude-code:`, `local:`, `mock:`), `Router::provider_for(task) -> Route`, `Router::provider_for_with(task, &RouteOptions { override_ref, strict, priority })` (`RouteOptions::only(ref)` / `::prefer(ref)`, `.with_priority(p)`), `candidates_with`, `RouteError::{UnknownTask, NeedsNetwork, Unavailable}` + `.reason()`, `ProviderFactory` (also for `Arc<F>`, `&F`, `Arc<dyn ProviderFactory>`), `StandardFactory` (`selected_claude`, `claude_model`, `local_layout`, `current_local`), `LocalAccess` (`Default`, `layout`, `external`, `shared`, `default_model`, `vision_model`, `.current(&catalog)` = the external server), `LOCAL_CURRENT`, `CLAUDE_SELECTED`, `MockFactory`, `probe_online` |
+| `router` | `TaskTable` (tasks.toml + `[override]`), `ModelRef` (`claude:`, `claude-api:`, `claude-code:`, `local:`, `agy:`, `codex:`, `key:`, `mock:`), `Router::provider_for(task) -> Route`, `Router::provider_for_with(task, &RouteOptions { override_ref, strict, priority })` (`RouteOptions::only(ref)` / `::prefer(ref)`, `.with_priority(p)`), `candidates_with`, `RouteError::{UnknownTask, NeedsNetwork, Unavailable}` + `.reason()`, `ProviderFactory` (also for `Arc<F>`, `&F`, `Arc<dyn ProviderFactory>`), `StandardFactory` (`selected_claude`, `claude_model`, `local_layout`, `current_local`), `LocalAccess` (`Default`, `layout`, `external`, `shared`, `default_model`, `vision_model`, `.current(&catalog)` = the external server), `LOCAL_CURRENT`, `CLAUDE_SELECTED`, `MockFactory`, `probe_online` |
 | `secrets` | re-export of the `lore-secrets` crate (keyring only; apps that only store keys depend on it directly): `KeyStore::anthropic(service, app_dir)` with `get(explicit, &Account)` / `save`; `Account::{Single, User(Who), Nobody}`; `KeySource`; `mask`; `KEYS_PAGE` |
 | `zhtw` | `to_taiwan`, the shared Taiwan-usage conversion (in-process, no model, no network): Simplified → Traditional only where a character can be Simplified, read in its context; Taiwan's words by longest match where words of the sentence begin and end (jieba); Taiwan's forms. `from_home(home)`: the user's switch (`chinese = "taiwan"` in `private/shared/profile.toml`) and own wording (`private/shared/zhtw-words.txt`); an app sets `zh_tw` from it. Dictionaries: OpenCC's in `opencc/`, the entries for everybody in `zhtw-words.txt`. `Clauses` for a reply that comes in pieces (held to the end of a clause) |
 
@@ -240,6 +240,21 @@ say "改用本機模型（Claude：離線）". `claude:` tries the subscription 
 and streaming clients require the runtime's literal IPv4 loopback URL and refuse proxies
 and redirects. Neither a provider label nor `needs_network = false` establishes that property.
 The application must attach private rules to a fresh request after routing each attempt.
+
+## Codex and the user's own key
+
+- `codex:<model>` / `codex:selected` ([`codex`]): the Codex CLI on the user's ChatGPT sign-in, one run per call in an
+  empty folder, read-only sandbox, tools and web search off, cleaned environment. `selected` = `engine.toml`
+  `[codex] model`, else no `--model`. JSON schemas the service's strict mode cannot take go into the prompt. No web
+  search, no pictures. `LORE_CODEX_BIN` overrides discovery. **Not tested on the real CLI** (fake script only).
+- `key:<model>` / `key:selected` ([`own_key`]): any OpenAI-compatible service, `engine.toml` `[key] url`, `model`;
+  the secret only in the keychain (service `LoreForge`, account `own-key`). `https`, or `http` on this machine
+  (which may need no key). Declared: vision yes, web no, 128k. A refused `max_tokens` / `temperature` /
+  `response_format` is retried without it. Tested against loopback mocks only.
+- Both are cloud (`needs_network`) and need no per-task opt-in; picture tasks stay with `agy`.
+- When all four main `[tiers]` point to one of them, steps that name `claude:…` outright try it first, Claude behind
+  it (local-only steps stay local).
+- `StandardFactory` serves both with no app wiring; the key's URL comes from the installed shared settings.
 
 `codex::structured(dir, model, prompt, schema)` is an explicit CLI handoff, outside automatic
 routing. The caller owns a new disposable directory, supplies reviewed data and removes the

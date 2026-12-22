@@ -15,6 +15,13 @@
 //! [google]                           # the Google model (Antigravity CLI `agy models` id) `agy:selected` means
 //! model = "some-model-id"
 //!
+//! [codex]                            # the model `codex:selected` means (none = the CLI's own)
+//! model = "some-model-id"
+//!
+//! [key]                              # the author's own OpenAI-compatible service (`key:selected`);
+//! url = "https://host/v1"            # the secret is in the keychain only
+//! model = "some-model-id"
+//!
 //! [route]                            # per task class: auto | cloud | local
 //! create = "auto"                    # 創作與審稿
 //! tidy = "auto"                      # 整理與格式
@@ -82,6 +89,23 @@ pub struct GoogleChoice {
     pub model: Option<String>,
 }
 
+/// `[codex]` of [`FILE`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CodexChoice {
+    /// `None` = let the CLI use its own default.
+    pub model: Option<String>,
+}
+
+/// `[key]` of [`FILE`]: the author's own OpenAI-compatible service (never the key).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct KeyChoice {
+    /// Base URL, e.g. ending in `/v1`.
+    pub url: Option<String>,
+    pub model: Option<String>,
+}
+
 /// Everything in [`FILE`], checked: unknown values are dropped (with a note on stderr).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineSettings {
@@ -89,6 +113,10 @@ pub struct EngineSettings {
     pub claude: ClaudeChoice,
     /// The Google model `agy:selected` means.
     pub google: GoogleChoice,
+    /// The Codex model `codex:selected` means.
+    pub codex: CodexChoice,
+    /// The own-key service `key:selected` asks.
+    pub key: KeyChoice,
     /// Class → route; a missing class is `auto`.
     pub route: BTreeMap<String, String>,
     /// Task id → route, or a named model (`auto` is never kept: it means "follow the class").
@@ -105,6 +133,8 @@ struct EngineFile {
     engine: SharedEngine,
     claude: ClaudeChoice,
     google: GoogleChoice,
+    codex: CodexChoice,
+    key: KeyChoice,
     route: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     purpose: BTreeMap<String, String>,
@@ -165,6 +195,8 @@ impl Home {
             engine,
             claude: ClaudeChoice { via, model: clean(f.claude.model) },
             google: GoogleChoice { model: clean(f.google.model) },
+            codex: CodexChoice { model: clean(f.codex.model) },
+            key: KeyChoice { url: clean(f.key.url), model: clean(f.key.model) },
             route: routes(f.route, "route", Some(&CLASSES)),
             overrides,
             purpose: f.purpose.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| PURPOSES.contains(&k.as_str()) && named_model(v)).collect(),
@@ -266,6 +298,31 @@ impl Home {
         self.edit_engine_file(|t| set_in(t, "google", "model", v))
     }
 
+    /// `[codex] model` (`None` or empty removes it).
+    pub fn set_codex_model(&self, model: Option<&str>) -> std::io::Result<()> {
+        let v = model.map(str::trim).filter(|m| !m.is_empty());
+        self.edit_engine_file(|t| set_in(t, "codex", "model", v))
+    }
+
+    /// `[key] url` and/or `model`: `None` leaves a value as it is, `Some("")` removes it.
+    pub fn set_key_service(&self, url: Option<&str>, model: Option<&str>) -> std::io::Result<()> {
+        self.edit_engine_file(|t| {
+            for (k, v) in [("url", url), ("model", model)] {
+                if let Some(v) = v.map(str::trim) {
+                    set_in(t, "key", k, Some(v).filter(|v| !v.is_empty()));
+                }
+            }
+        })
+    }
+
+    /// Many `[tiers]` lines in one write; `None` removes a line. Nothing is written when one is bad.
+    pub fn set_tiers(&self, lines: &[(&str, Option<String>)]) -> std::io::Result<()> {
+        if let Some((tier, model)) = lines.iter().find(|(t, m)| !TIERS.contains(t) || m.as_deref().is_some_and(|m| !named_model(m))) {
+            return Err(std::io::Error::other(format!("unknown tier or model: {tier} = {model:?}")));
+        }
+        self.edit_engine_file(|t| lines.iter().for_each(|(tier, m)| set_in(t, "tiers", tier, m.as_deref())))
+    }
+
     /// `[route] <class> = <route>` (one of [`CLASSES`] and of [`ROUTES`]).
     pub fn set_route(&self, class: &str, route: &str) -> std::io::Result<()> {
         if !CLASSES.contains(&class) || !ROUTES.contains(&route) {
@@ -346,6 +403,29 @@ mod tests {
         assert!(h.set_tier("bogus", Some("claude:opus")).is_err() && h.set_tier("fast", Some("cloud")).is_err());
         h.set_tier("balanced", None).unwrap();
         assert!(h.engine_settings().tiers.get("balanced").is_none());
+    }
+
+    #[test]
+    fn codex_and_key_round_trip_and_keep_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let h = Home::at(d.path());
+        h.set_claude(Some("api"), None).unwrap();
+        h.set_codex_model(Some(" c-1 ")).unwrap();
+        h.set_key_service(Some("https://example.test/v1"), Some("k-1")).unwrap();
+        let s = h.engine_settings();
+        assert_eq!(s.codex.model.as_deref(), Some("c-1"));
+        assert_eq!(s.key, KeyChoice { url: Some("https://example.test/v1".into()), model: Some("k-1".into()) });
+        assert_eq!(s.claude.via.as_deref(), Some("api"));
+        h.set_key_service(None, Some("")).unwrap();
+        h.set_codex_model(None).unwrap();
+        let s = h.engine_settings();
+        assert_eq!((s.codex.model, s.key.model, s.key.url.as_deref()), (None, None, Some("https://example.test/v1")));
+        h.set_tiers(&[("fast", Some("codex:selected".into())), ("deep", Some("key:selected".into()))]).unwrap();
+        assert_eq!(h.engine_settings().tiers.len(), 2);
+        assert!(h.set_tiers(&[("fast", None), ("bogus", None)]).is_err());
+        assert_eq!(h.engine_settings().tiers.len(), 2, "a bad line writes nothing");
+        h.set_tiers(&[("fast", None), ("deep", None)]).unwrap();
+        assert!(h.engine_settings().tiers.is_empty());
     }
 
     #[test]

@@ -282,6 +282,15 @@ details.set-steps[open] > summary.set-label { margin-bottom: 6px; }
 .set-row .yes { color: var(--ok); }
 .set-row .no { color: var(--faint); }
 .set-empty { color: var(--faint); font-size: 13px; }
+.set-val { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.set-val > .v { font-size: 13px; }
+.set-val > .v.mono { font: 12px var(--mono); }
+.set-note { margin: 0; color: var(--muted); font-size: 12.5px; }
+.lore-form label.field { display: grid; gap: 6px; margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+.lore-form label.field .set-input { width: 100%; box-sizing: border-box; }
+.set-err { margin: 0; color: var(--err); font-size: 13px; min-height: 1.4em; }
+.set-cmd { display: flex; align-items: center; gap: 10px; }
+.set-cmd code { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); font: 12.5px var(--mono); overflow-x: auto; white-space: nowrap; }
 .set-input { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text); font-size: 13px; padding: 6px 10px; outline: none; min-width: 0; }
 .set-input:focus { border-color: var(--accent-text); }
 select.set-input { padding: 5px 8px; }

@@ -44,6 +44,8 @@ pub const LOCAL_CURRENT: &str = "current";
 pub const CLAUDE_SELECTED: &str = "selected";
 /// `agy:selected`: the Google model 模型 settings picked (else the first one `agy models` lists).
 pub const AGY_SELECTED: &str = crate::agy::SELECTED;
+/// `codex:selected` (the pick, else the CLI's own default) and `key:selected` (the pick).
+pub const SELECTED: &str = "selected";
 /// Context assumed for a selected Claude model that is not in the catalog.
 const UNKNOWN_CLOUD_CONTEXT: u32 = 200_000;
 
@@ -68,6 +70,10 @@ pub enum ModelRef {
     Mock(String),
     /// Google through the Antigravity CLI; only for tasks with `agy = true`.
     Agy(String),
+    /// OpenAI through the Codex CLI on the author's ChatGPT sign-in.
+    Codex(String),
+    /// The author's own OpenAI-compatible service and key ([`crate::own_key`]).
+    Key(String),
 }
 
 impl ModelRef {
@@ -85,13 +91,15 @@ impl ModelRef {
             "local" => ModelRef::Local(name),
             "mock" => ModelRef::Mock(name),
             "agy" => ModelRef::Agy(name),
+            "codex" => ModelRef::Codex(name),
+            "key" => ModelRef::Key(name),
             other => return Err(format!("不認得的模型種類「{other}」")),
         })
     }
 
     /// Cloud models need the internet; local ones and mocks do not.
     pub fn needs_network(&self) -> bool {
-        matches!(self, ModelRef::Claude { .. } | ModelRef::Agy(_))
+        matches!(self, ModelRef::Claude { .. } | ModelRef::Agy(_) | ModelRef::Codex(_) | ModelRef::Key(_))
     }
 }
 
@@ -104,6 +112,8 @@ impl fmt::Display for ModelRef {
             ModelRef::Local(m) => write!(f, "local:{m}"),
             ModelRef::Mock(m) => write!(f, "mock:{m}"),
             ModelRef::Agy(m) => write!(f, "agy:{m}"),
+            ModelRef::Codex(m) => write!(f, "codex:{m}"),
+            ModelRef::Key(m) => write!(f, "key:{m}"),
         }
     }
 }
@@ -188,11 +198,11 @@ impl TaskSpec {
     }
 
     /// May this named model answer the step at all? An Antigravity model needs the task's
-    /// leave (`agy = true`).
+    /// leave (`agy = true`); a picture task takes nothing else.
     pub fn takes(&self, model_ref: &str) -> bool {
         let resolved = crate::model_tiers::resolve(model_ref).unwrap_or_else(|_| model_ref.trim().to_string());
         let agy = resolved.trim_start().starts_with("agy:");
-        !agy || self.agy
+        if agy { self.agy } else { !self.image }
     }
 }
 
@@ -512,6 +522,14 @@ fn rewrite(r: &str, s: &EngineSettings, spec: Option<&TaskSpec>) -> String {
             Some(g) => ModelRef::Agy(g.clone()).to_string(),
             None => r,
         },
+        Ok(ModelRef::Codex(m)) if m == SELECTED => match &s.codex_model {
+            Some(c) => ModelRef::Codex(c.clone()).to_string(),
+            None => r,
+        },
+        Ok(ModelRef::Key(m)) if m == SELECTED => match &s.key_model {
+            Some(k) => ModelRef::Key(k.clone()).to_string(),
+            None => r,
+        },
         _ => r,
     }
 }
@@ -533,6 +551,22 @@ fn push(out: &mut Vec<String>, r: String) {
 ///   class ([`TaskClass::auto_order`]); `cloud` / `local` keep only that kind.
 pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOptions, settings: Option<&EngineSettings>) -> Plan {
     let rw = |r: &str| settings.map_or_else(|| resolve_ref(r, None, Some(spec)), |s| rewrite(r, s, Some(spec)));
+    // Codex or the own key as the main engine also goes first where a step names Claude
+    // outright (Claude stays behind it, for what that engine cannot do)
+    let main = settings.and_then(|s| s.main_engine()).filter(|m| matches!(*m, "codex" | "key") && !spec.image);
+    let order = |out: &mut Vec<String>, head: &[String], r: String| {
+        if let Some(m) = main
+            && r.starts_with("claude")
+        {
+            let first = rw(&format!("{m}:{SELECTED}"));
+            if !head.contains(&first) {
+                push(out, first);
+            }
+        }
+        if !head.contains(&r) {
+            push(out, r);
+        }
+    };
     // every ref the task could use, for the alternative
     let mut pool: Vec<String> = Vec::new();
     for r in [saved.clone(), Some(spec.default.clone()), spec.fallback.clone(), Some(format!("claude:{CLAUDE_SELECTED}")), Some(format!("local:{LOCAL_CURRENT}"))]
@@ -564,10 +598,7 @@ pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOpti
     }
     let mut rest = Vec::new();
     for r in [Some(spec.default.clone()), spec.fallback.clone()].into_iter().flatten() {
-        let r = rw(&r);
-        if !head.contains(&r) {
-            push(&mut rest, r);
-        }
+        order(&mut rest, &head, rw(&r));
     }
     let Some(s) = settings else {
         head.extend(rest);
@@ -577,10 +608,7 @@ pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOpti
     if spec.class.is_some() || mode != RouteMode::Auto {
         for (k, fill) in [(EngineKind::Claude, format!("claude:{CLAUDE_SELECTED}")), (EngineKind::Local, format!("local:{LOCAL_CURRENT}"))] {
             if !head.iter().chain(&rest).any(|r| EngineKind::of(r) == k) {
-                let r = rw(&fill);
-                if !head.contains(&r) {
-                    push(&mut rest, r);
-                }
+                order(&mut rest, &head, rw(&fill));
             }
         }
     }
@@ -891,11 +919,18 @@ pub struct StandardFactory {
     /// wins before this is read ([`crate::shared::EngineSettings::google_model`]).
     /// Where the stored `agy models` list is (tests); `None` = [`crate::agy::default_path`].
     pub agy_models_file: Option<std::path::PathBuf>,
+    /// An explicit `codex` binary (tests); `None` = [`crate::codex::binary`].
+    pub codex_bin: Option<std::path::PathBuf>,
+    /// Where the own-key secret is read (the keychain; tests isolate it).
+    pub own_key: lore_secrets::KeyStore,
+    /// The own-key service and model (tests); `None` = the installed shared settings'.
+    pub key_url: Option<String>,
+    pub key_model: Option<String>,
 }
 
 impl StandardFactory {
     pub fn new(catalog: Catalog) -> StandardFactory {
-        StandardFactory { catalog, prefer_subscription: true, api: None, subscription: None, local: None, selected_claude: None, agy_bin: None, agy_models_file: None }
+        StandardFactory { catalog, prefer_subscription: true, api: None, subscription: None, local: None, selected_claude: None, agy_bin: None, agy_models_file: None, codex_bin: None, own_key: crate::own_key::store(), key_url: None, key_model: None }
     }
 
     /// The Claude model `claude:<model>` means: `selected` → the settings'
@@ -1023,6 +1058,45 @@ impl StandardFactory {
         Ok(Arc::new(p))
     }
 
+    /// Chinese replies of the other cloud engines follow the app's Taiwan-usage choice too.
+    fn zh_tw(&self) -> bool {
+        self.local.as_ref().is_some_and(|l| l.zh_tw)
+    }
+
+    /// Codex CLI on the author's sign-in: installed, able, signed in.
+    async fn codex(&self, model: &str, task: &TaskSpec) -> Result<Arc<dyn LlmProvider>, String> {
+        let bin = crate::codex::binary(self.codex_bin.as_deref()).ok_or("找不到 Codex CLI")?;
+        let model = Some(model.to_string()).filter(|m| m != SELECTED);
+        let mut p = crate::codex::Codex::new(bin.clone(), model);
+        p.zh_tw = self.zh_tw();
+        if let Some(short) = p.capabilities().shortfall(&task.needs) {
+            return Err(format!("Codex {short}"));
+        }
+        if !crate::codex::signed_in(&bin).await {
+            return Err("Codex 尚未登入".into());
+        }
+        Ok(Arc::new(p))
+    }
+
+    /// The author's own service: its URL from the shared settings, the key from the keychain.
+    async fn keyed(&self, model: &str, task: &TaskSpec) -> Result<Arc<dyn LlmProvider>, String> {
+        let shared = shared::installed().unwrap_or_default();
+        let url = self.key_url.clone().or(shared.key_url).ok_or("還沒設定自備金鑰的服務網址")?;
+        let url = crate::own_key::check_url(&url)?;
+        let model = if model == SELECTED { self.key_model.clone().or(shared.key_model).ok_or("還沒選模型")? } else { model.to_string() };
+        // a keychain read can wait on a password prompt: off the async threads
+        let store = self.own_key.clone();
+        let key = tokio::task::spawn_blocking(move || crate::own_key::read(&store)).await.ok().flatten();
+        if key.is_none() && !crate::own_key::is_loopback(&url) {
+            return Err("還沒有輸入自備金鑰".into());
+        }
+        let p = crate::own_key::provider(&url, &model, key, self.zh_tw());
+        if let Some(short) = p.capabilities().shortfall(&task.needs) {
+            return Err(format!("自備金鑰的模型{short}"));
+        }
+        Ok(Arc::new(p))
+    }
+
     async fn local(&self, r: &str, task: &TaskSpec) -> Result<Arc<dyn LlmProvider>, String> {
         let la = self.local.as_ref().ok_or("沒有設定本機模型")?;
         if r == LOCAL_CURRENT && (la.external.is_some() || la.shared.is_none()) {
@@ -1084,6 +1158,8 @@ impl ProviderFactory for StandardFactory {
             ModelRef::Local(r) => self.local(r, task).await,
             ModelRef::Mock(_) => Err("mock 只在測試裡使用".into()),
             ModelRef::Agy(m) => self.agy(m, task),
+            ModelRef::Codex(m) => self.codex(m, task).await,
+            ModelRef::Key(m) => self.keyed(m, task).await,
         }
     }
 
@@ -1116,6 +1192,8 @@ impl ProviderFactory for StandardFactory {
             }
             ModelRef::Mock(_) => Err("mock 只在測試裡使用".into()),
             ModelRef::Agy(m) => self.agy(m, task).map(|_| ()),
+            ModelRef::Codex(m) => self.codex(m, task).await.map(|_| ()),
+            ModelRef::Key(m) => self.keyed(m, task).await.map(|_| ()),
         }
     }
 }
@@ -1268,6 +1346,7 @@ max_tokens = 9000
                     ModelRef::Claude { model, .. } => assert!(cat.cloud_model(&model).is_some(), "{id}: {r}"),
                     ModelRef::Agy(m) => assert!(!m.trim().is_empty() && spec.agy, "{id}: {r}"),
                     ModelRef::Mock(_) => panic!("no mocks in the sample"),
+                    ModelRef::Codex(_) | ModelRef::Key(_) => panic!("the sample names no personal engine"),
                 }
             }
         }
@@ -1640,5 +1719,116 @@ write = "tier:strong"
         assert!(r.set_override("plain", Some("tier:fast")).is_err());
         r.set_override("write", Some("tier:fast")).unwrap();
         assert_eq!(r.override_for("write").as_deref(), Some("agy:gemini-4-hydrogen-low"));
+    }
+
+    // ── codex and the own key ───────────────────────────
+
+    const PERSONAL: &str = r#"
+[task.plain]
+default = "claude:haiku"
+fallback = "local:current"
+
+[task.tiered]
+agy = true
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+class = "create"
+
+[task.web]
+default = "claude:sonnet"
+needs = { web = true }
+
+[task.draw]
+default = "tier:balanced"
+image = true
+
+[task.private]
+default = "local:current"
+"#;
+
+    /// What `PUT { main }` leaves in the shared settings.
+    fn everything_on(main: &str) -> EngineSettings {
+        let tiers: BTreeMap<String, String> = crate::shared::ALL_TIER_KEYS.iter().map(|t| (t.to_string(), format!("{main}:selected"))).collect();
+        EngineSettings::default().with_tiers(&tiers)
+    }
+
+    fn candidates(task: &str, s: &EngineSettings, opts: &RouteOptions) -> Vec<String> {
+        let t = TaskTable::parse(PERSONAL).unwrap();
+        plan(task, &t.task[task], None, opts, Some(s)).candidates
+    }
+
+    #[test]
+    fn codex_and_key_refs_are_cloud_and_selected_follows_the_settings() {
+        for r in ["codex:m-1", "codex:selected", "key:m-2", "key:selected"] {
+            let m = ModelRef::parse(r).unwrap();
+            assert_eq!(m.to_string(), r);
+            assert!(m.needs_network(), "{r}");
+            assert_eq!(EngineKind::of(r), EngineKind::Claude, "a cloud ref: {r}");
+            assert!(crate::shared::is_model_ref(r));
+        }
+        let s = everything_on("codex").with_codex_and_key(Some("m-1"), Some("https://x.test/v1"), Some("m-2"));
+        assert_eq!(rewrite("codex:selected", &s, None), "codex:m-1");
+        assert_eq!(rewrite("key:selected", &s, None), "key:m-2");
+        assert_eq!(rewrite("codex:selected", &EngineSettings::default(), None), "codex:selected");
+        assert_eq!(crate::shared::Alternative::new(EngineKind::Claude, "codex:selected").label, "改用 Codex");
+    }
+
+    #[test]
+    fn a_main_engine_runs_the_steps_that_name_claude_too_and_leaves_private_and_picture_steps() {
+        for main in ["codex", "key"] {
+            let s = everything_on(main);
+            let me = format!("{main}:selected");
+            assert_eq!(s.main_engine(), Some(main));
+            let auto = RouteOptions::default();
+            assert_eq!(candidates("tiered", &s, &auto), [me.clone(), "local:current".into()]);
+            assert_eq!(candidates("plain", &s, &auto), [me.clone(), "claude:haiku".into(), "local:current".into()]);
+            assert_eq!(candidates("web", &s, &auto), [me.clone(), "claude:sonnet".into()]);
+            assert_eq!(candidates("private", &s, &auto), ["local:current"], "a local-only step stays local");
+            assert!(candidates("draw", &s, &auto)[0].starts_with("agy:"), "pictures stay with Antigravity");
+            assert_eq!(candidates("plain", &s, &RouteOptions::only("claude:haiku")), ["claude:haiku"], "a named model: no other");
+        }
+        let mut mixed = everything_on("codex");
+        mixed.tiers.insert("deep".into(), "claude:opus".into());
+        assert_eq!(mixed.main_engine(), None);
+        assert_eq!(candidates("plain", &mixed, &RouteOptions::default()), ["claude:haiku", "local:current"]);
+    }
+
+    /// Built as the apps' `llm.rs` build it (L-Reader, L-Echo): `StandardFactory::new`, their
+    /// Claude and local parts, and nothing about codex or the key.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_apps_factory_serves_codex_and_the_key_without_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("codex");
+        std::fs::write(&bin, "#!/bin/sh\ntrue\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut f = StandardFactory::new(Catalog::bundled());
+        f.subscription = Some(SubscriptionAccess { cli: Cli { bin: Some(d.path().join("no-claude")), config_dir: None }, cache: Arc::new(Cache::default()), allow_web: true, temp_prefix: "t".into() });
+        f.local = Some(LocalAccess::default());
+        f.codex_bin = Some(bin);
+        f.own_key.use_keychain = false;
+        f.own_key.app_dir = Some(d.path().join("keys"));
+        let s = everything_on("codex");
+        let r = Router::new(TaskTable::parse(PERSONAL).unwrap(), f).with_settings(s);
+        let route = r.provider_for("tiered").await.unwrap();
+        assert_eq!((route.model.to_string().as_str(), route.provider.id().as_str()), ("codex:selected", "codex:default"));
+        // no web search: the reason in Chinese, then Claude's own
+        let e = r.provider_for("web").await.unwrap_err().to_string();
+        assert!(e.contains("Codex 不支援網路搜尋") && e.contains("找不到 Claude Code"), "{e}");
+
+        let mut f = r.factory;
+        let task = TaskTable::parse(PERSONAL).unwrap().task["plain"].clone();
+        let key = |m: &str| ModelRef::Key(m.into());
+        assert_eq!(f.make(&key("m-1"), &task).await.err().unwrap(), "還沒設定自備金鑰的服務網址");
+        f.key_url = Some("https://x.test/v1".into());
+        assert_eq!(f.make(&key("selected"), &task).await.err().unwrap(), "還沒選模型");
+        assert_eq!(f.make(&key("m-1"), &task).await.err().unwrap(), "還沒有輸入自備金鑰");
+        f.own_key.save("sk-test-000", &lore_secrets::Account::Single).unwrap();
+        assert_eq!(f.make(&key("m-1"), &task).await.unwrap().id(), "key:m-1");
+        // a server on this machine may need no key
+        f.own_key.save("", &lore_secrets::Account::Single).unwrap();
+        f.key_url = Some("http://127.0.0.1:9/v1".into());
+        assert!(f.make(&key("m-1"), &task).await.is_ok());
     }
 }

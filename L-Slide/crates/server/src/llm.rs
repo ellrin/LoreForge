@@ -141,6 +141,8 @@ impl Llm {
             // 論文報告: the start panel's model. A Claude model answers every step; an Antigravity
             // model (text only) answers the steps whose task takes it (`agy = true`: the outline,
             // its 建議 and 預想選項), the steps that look at pictures keep their own order
+            // Codex or the own key first, the step's own order behind it (a step with pictures needs that)
+            Some(m) if m.starts_with("codex:") || m.starts_with("key:") => RouteOptions::prefer(m),
             Some(m) if deck_model(m) => {
                 if m.starts_with("claude:") || self.tasks.task.get(task).is_some_and(|t| t.agy) { RouteOptions::only(m) } else { RouteOptions::default() }
             }
@@ -194,9 +196,9 @@ pub fn page_edit_engine(engine: Option<&str>) -> Result<Option<&str>, String> {
     }
 }
 
-/// The model a 論文報告 job may name: `claude:<alias>` or `agy:<model id>` (never a local one).
+/// The model a 論文報告 job may name: `claude:`, `agy:`, `codex:` or `key:` with a name (never a local one).
 pub fn deck_model(m: &str) -> bool {
-    ["claude:", "agy:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
+    ["claude:", "agy:", "codex:", "key:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
 }
 
 /// What a job keeps of a request's `engine`: `local` / `claude` (the one-click alternative) or
@@ -207,7 +209,7 @@ pub fn deck_engine(e: Option<String>) -> Option<String> {
 
 /// `claude:<alias>`, `local:<catalog id>` or `agy:<model id>`, the id not empty.
 fn named_model(m: &str) -> bool {
-    ["claude:", "local:", "agy:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
+    ["claude:", "local:", "agy:", "codex:", "key:"].iter().any(|p| m.strip_prefix(p).is_some_and(|id| !id.trim().is_empty()))
 }
 
 fn first_line(s: &str) -> String {
@@ -234,6 +236,10 @@ fn unavailable(e: &RouteError) -> String {
 pub fn engine_label(id: &str) -> &'static str {
     if id.starts_with("claude") {
         "Claude"
+    } else if id.starts_with("codex:") {
+        "Codex"
+    } else if id.starts_with("key:") {
+        "自備金鑰"
     } else if id.starts_with("mock") {
         "mock"
     } else {
@@ -305,6 +311,7 @@ mod tests {
         assert_eq!(id(llm.route("sc-read-equation", Some("claude:haiku")).await.unwrap()), "mock:haiku");
         assert!(llm.route(TASK_PAPER_DECK, Some("agy:m-2")).await.is_err(), "a named model that is not there is an error, never another model");
         assert_eq!(deck_engine(Some("agy:m-1".into())).as_deref(), Some("agy:m-1"));
+        assert_eq!(deck_engine(Some("codex:m-1".into())).as_deref(), Some("codex:m-1"));
         assert_eq!(deck_engine(Some("local:x".into())), None);
     }
 

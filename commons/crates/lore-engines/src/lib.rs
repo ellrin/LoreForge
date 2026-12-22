@@ -36,6 +36,18 @@
 //!   null), `claude.can_list` (an API key exists). The refresh button and the daily refresh cover both
 //!   lists; `claude.error` beside `google.error`; one failing never hides the other. A listed id is
 //!   a valid `PUT` model and routes as `claude:<id>`.
+//! - `codex` = `{ installed, ready, model, models: [{id,label}] }`: the Codex CLI on the user's
+//!   ChatGPT sign-in (`ready` = signed in, a kept `codex login status` answer: GET never waits;
+//!   `models` = the list the CLI keeps). `PUT { codex: { model } }` ("" = the CLI's default).
+//! - `key` = `{ url, model, has_key, ready, models, error? }`: the user's own OpenAI-compatible
+//!   service; `models` = its `GET /models`, kept in the cache folder. `PUT { key: { url, model } }`.
+//! - `main` = the engine all four main tiers point to (`claude` `agy` `codex` `key` `local`),
+//!   null when mixed or automatic. `PUT { main }` writes every `[tiers]` key (`auto` removes
+//!   them); an engine that is not ready → 400, nothing written.
+//! - `POST /api/engines/key { engine: "claude"|"key", key, url? }`: the models are listed once
+//!   with the key, then it goes to the keychain (empty = remove); refused → 400, nothing saved.
+//! - `POST /api/engines/login { engine: "claude"|"agy"|"codex" }`: the CLI's own sign-in in a
+//!   terminal window (macOS) → `{ command }`; not installed → 400 `{ error, install? }`.
 //! - `GET /api/links/ports` → `{ "sc": 51234, … }`: the desktop apps running now (lore-home `ports`).
 //! - `POST /api/links/open { url, background? }` (`background`: `open -g -a <App>` without the link, the app stays behind) → hands a `lore-(pc|sc|lr|kb)://` or
 //!   `http://127.0.0.1…` URL to the OS opener (204); anything else → 400.
@@ -45,6 +57,9 @@
 //! the file as the process's routing ([`lore_llm::shared::install`]): every lore-llm
 //! router of the app then follows the class routes and overrides, read on each call.
 
+mod connect;
+pub use connect::{Refused, Terminal, os_terminal};
+
 use axum::extract::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -53,6 +68,8 @@ use lore_home::Home;
 use lore_llm::catalog::Catalog;
 use lore_llm::agy::{self, CliLister, ModelLister, Stored};
 use lore_llm::claude_code::{Cache, Cli};
+use lore_llm::codex;
+use lore_llm::own_key::{self, HttpKeyLister, KeyLister};
 use lore_llm::claude_models::{self, ClaudeLister, HttpLister};
 use lore_llm::local::Layout;
 use lore_llm::secrets::{Account, SharedKeys};
@@ -115,6 +132,20 @@ pub struct Engines {
     pub claude_file: Option<std::path::PathBuf>,
     claude_busy: Arc<std::sync::atomic::AtomicBool>,
     claude_tried: Arc<std::sync::atomic::AtomicU64>,
+    /// The `codex` binary (`None` = search) and the model list it keeps.
+    pub codex_bin: Option<std::path::PathBuf>,
+    pub codex_models_file: Option<std::path::PathBuf>,
+    codex_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// Where the own key is kept, the service's `GET /models` and its last answer.
+    pub own_key: lore_llm::secrets::KeyStore,
+    pub key_lister: Arc<dyn KeyLister>,
+    pub key_file: Option<std::path::PathBuf>,
+    key_busy: Arc<std::sync::atomic::AtomicBool>,
+    key_tried: Arc<std::sync::atomic::AtomicU64>,
+    key_error: Arc<std::sync::Mutex<Option<String>>>,
+    /// The `agy` binary for its sign-in (`None` = search) and the terminal sign-ins open in.
+    pub agy_bin: Option<std::path::PathBuf>,
+    pub terminal: Terminal,
 }
 
 /// A listing is refreshed by itself when older than this (a day).
@@ -186,6 +217,17 @@ impl Engines {
             claude_file: claude_models::default_path(),
             claude_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             claude_tried: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            codex_bin: None,
+            codex_models_file: codex::models_file(),
+            codex_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            own_key: own_key::store(),
+            key_lister: Arc::new(HttpKeyLister),
+            key_file: own_key::default_path(),
+            key_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            key_tried: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            key_error: Arc::new(std::sync::Mutex::new(None)),
+            agy_bin: None,
+            terminal: Arc::new(connect::os_terminal),
         }
     }
 
@@ -390,6 +432,7 @@ impl Engines {
         let selected = agy::resolve_selected(self.home.engine_settings().google.model.as_deref(), Some(&s)).ok();
         let mut out = json!({
             "selected": selected,
+            "installed": installed,
             "available": installed && !s.models.is_empty(),
             "models": s.models,
             "checked": (s.checked > 0).then_some(s.checked),
@@ -460,6 +503,13 @@ impl Engines {
         self.agy_lister = Arc::new(NoAgy);
         self.agy_file = None;
         self.claude_file = None;
+        let nowhere = |name: &str| Some(std::env::temp_dir().join(name));
+        self.codex_bin = nowhere("lore-engines-no-codex");
+        self.codex_models_file = None;
+        self.agy_bin = nowhere("lore-engines-no-agy");
+        self.own_key.use_keychain = false;
+        self.key_file = None;
+        self.terminal = Arc::new(|_, _| Err("isolated".into()));
         self.opener = Arc::new(|_| Err("isolated".into()));
         self.starter = Arc::new(|_| Err("isolated".into()));
         self
@@ -684,6 +734,9 @@ impl Engines {
             })
             .collect();
         json!({
+            "codex": self.codex_state(&s),
+            "key": self.key_state(&s).await,
+            "main": s.main_engine(),
             "local": self.local().await,
             "claude": self.claude(&s).await,
             "google": self.google().await,
@@ -765,6 +818,45 @@ impl Engines {
                 }
                 google = Some(m);
             }
+        }
+        // codex and the own-key service: the model picks and the URL ("" clears)
+        let mut codex_model = None;
+        if let Some(c) = obj.get("codex").filter(|v| !v.is_null())
+            && let Some(v) = c.get("model").filter(|v| !v.is_null())
+        {
+            let m = str_of(v, "Codex 模型")?;
+            if !m.is_empty() && !codex::valid_model(&m) {
+                return Err("Codex 模型名稱格式不對".into());
+            }
+            codex_model = Some(m);
+        }
+        let (mut key_url, mut key_model) = (None, None);
+        if let Some(k) = obj.get("key").filter(|v| !v.is_null()) {
+            if let Some(v) = k.get("url").filter(|v| !v.is_null()) {
+                let u = str_of(v, "服務網址")?;
+                key_url = Some(if u.is_empty() { u } else { own_key::check_url(&u)? });
+            }
+            if let Some(v) = k.get("model").filter(|v| !v.is_null()) {
+                let m = str_of(v, "模型")?;
+                if m.len() > 200 || m.chars().any(char::is_control) {
+                    return Err("模型名稱格式不對".into());
+                }
+                key_model = Some(m);
+            }
+        }
+        let mut main = None;
+        if let Some(v) = obj.get("main").filter(|v| !v.is_null()) {
+            let m = str_of(v, "引擎")?;
+            Engines::main_choice(&m)?;
+            if m != "auto" {
+                let s = self.settings();
+                let next = |new: &Option<String>, old: Option<String>| new.clone().or(old).filter(|v| !v.is_empty());
+                let via = claude.as_ref().and_then(|(via, _): &(Option<String>, Option<String>)| via.clone());
+                if let Some(why) = self.not_ready(&m, next(&key_url, s.key_url), next(&key_model, s.key_model), pick.as_deref(), via.as_deref()).await {
+                    return Err(why);
+                }
+            }
+            main = Some(m);
         }
         // routes
         let mut routes = Vec::new();
@@ -865,6 +957,25 @@ impl Engines {
         for (p, m) in purposes {
             self.home.set_purpose(&p, m.as_deref()).map_err(io)?;
         }
+        if let Some(m) = codex_model {
+            self.home.set_codex_model(Some(&m)).map_err(io)?;
+        }
+        if key_url.is_some() || key_model.is_some() {
+            // a key belongs to the service it was typed for: another host never gets it
+            if let Some(url) = &key_url
+                && let Some(old) = self.settings().key_url
+                && !own_key::same_service(&old, url)
+            {
+                let store = self.own_key.clone();
+                tokio::task::spawn_blocking(move || store.save("", &Account::Single)).await.map_err(|_| "舊的金鑰沒有清掉")?.map_err(|e| format!("舊的金鑰沒有清掉：{e}"))?;
+            }
+            self.home.set_key_service(key_url.as_deref(), key_model.as_deref()).map_err(io)?;
+            *self.key_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.key_tried.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(m) = main {
+            self.home.set_tiers(&Engines::main_lines(&m)).map_err(io)?;
+        }
         Ok(())
     }
 }
@@ -913,10 +1024,11 @@ pub fn set_idle_minutes(home: &Home, minutes: u64) -> std::io::Result<()> {
 /// `private/shared/engine.toml` as lore-llm's routing settings.
 pub fn settings_of(home: &Home) -> EngineSettings {
     let s = home.engine_settings();
-    EngineSettings::from_strings(s.claude.via.as_deref(), s.claude.model.as_deref(), &s.route, &s.overrides)
+    let routing = EngineSettings::from_strings(s.claude.via.as_deref(), s.claude.model.as_deref(), &s.route, &s.overrides)
         .with_tiers(&s.tiers)
         .with_purposes(&s.purpose)
-        .with_google_model(s.google.model.as_deref())
+        .with_google_model(s.google.model.as_deref());
+    connect::with_personal(routing, &s)
 }
 
 /// Make every lore-llm router of this process follow `home`'s shared file.
@@ -929,6 +1041,14 @@ fn bad(msg: impl Into<String>) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg.into() }))).into_response()
 }
 
+fn refused(r: Refused) -> Response {
+    let mut v = json!({ "error": r.error });
+    if let Some(i) = r.install {
+        v["install"] = i.into();
+    }
+    (StatusCode::BAD_REQUEST, Json(v)).into_response()
+}
+
 /// The routes, for any app state `S`. Also [`install`]s the shared file as the routing.
 pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
     if e.install_routing {
@@ -938,7 +1058,9 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
         // the server's URL is runtime data now: an old `[engine] url` goes
         let _ = e.home.forget_engine_url();
     }
+    e.probe_codex(); // so the first GET can already say whether Codex is signed in
     let e = Arc::new(e);
+    let (k, l) = (e.clone(), e.clone());
     let (g, p, o, r, q) = (e.clone(), e.clone(), e.clone(), e.clone(), e);
     axum::Router::new()
         .route(
@@ -965,8 +1087,11 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
             post(move || {
                 let e = r.clone();
                 async move {
-                    let (g, c) = tokio::join!(e.refresh_google(), e.refresh_claude());
+                    let (g, c, k) = tokio::join!(e.refresh_google(), e.refresh_claude(), e.refresh_key());
                     let mut body = e.state().await;
+                    if let Err(m) = k {
+                        body["key"]["error"] = Value::from(m);
+                    }
                     if let Err(m) = g {
                         body["google"]["error"] = Value::from(m);
                     }
@@ -974,6 +1099,33 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
                         body["claude"]["error"] = Value::from(m);
                     }
                     Json(body)
+                }
+            }),
+        )
+        .route(
+            "/api/engines/key",
+            post(move |body: Option<Json<Value>>| {
+                let e = k.clone();
+                async move {
+                    // the body holds a secret: it is never echoed or logged
+                    let Some(Json(body)) = body else { return bad("要送 JSON 物件") };
+                    match e.set_key(&body).await {
+                        Ok(()) => Json(e.state().await).into_response(),
+                        Err(x) => refused(x),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/engines/login",
+            post(move |body: Option<Json<Value>>| {
+                let e = l.clone();
+                async move {
+                    let Some(Json(body)) = body else { return bad("要送 JSON 物件") };
+                    match e.login(&body).await {
+                        Ok(v) => Json(v).into_response(),
+                        Err(x) => refused(x),
+                    }
                 }
             }),
         )

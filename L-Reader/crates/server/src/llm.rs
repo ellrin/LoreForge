@@ -304,7 +304,7 @@ pub fn model_ref(choice: Option<&str>) -> Result<Option<String>, String> {
         Some("cloud") => Ok(Some("claude:selected".into())),
         Some(a @ ("haiku" | "sonnet" | "opus")) => Ok(Some(format!("claude:{a}"))),
         Some(full)
-            if ["claude:", "local:", "agy:"]
+            if ["claude:", "local:", "agy:", "codex:", "key:"]
                 .iter()
                 .any(|p| full.strip_prefix(p).is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))) =>
         {

@@ -54,7 +54,7 @@ async fn get_follows_the_contract() {
     let ids: Vec<&str> = c["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["opus", "sonnet", "haiku", "fable"]);
     assert_eq!(c["models"][0]["label"], "Opus");
-    assert_eq!(v["google"], json!({ "selected": null, "available": false, "models": [], "checked": null, "new": [], "reconnecting": false }), "no CLI, no list");
+    assert_eq!(v["google"], json!({ "selected": null, "installed": false, "available": false, "models": [], "checked": null, "new": [], "reconnecting": false }), "no CLI, no list");
     assert_eq!(
         v["classes"],
         json!([
@@ -668,4 +668,201 @@ async fn google_refresh_failure_exposes_reconnecting_and_recovers() {
     assert_eq!(v["google"]["reconnecting"], false);
     assert!(v["google"]["error"].is_null());
     assert_eq!(v["google"]["selected"], "m-9");
+}
+
+// ── codex, the own key, main, sign-in ───────────────────
+
+/// A stand-in CLI: `login status` succeeds when `signed-in` is beside it. Nothing else runs.
+#[cfg(unix)]
+fn fake_cli(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("cli");
+    std::fs::write(&bin, format!("#!/bin/sh\ntest -f '{}/signed-in'\n", dir.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    bin
+}
+
+/// An OpenAI-compatible service whose `/models` takes the key `good-key` only.
+async fn fake_service() -> String {
+    let app = axum::Router::new().route(
+        "/v1/models",
+        get(|h: axum::http::HeaderMap| async move {
+            match h.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer good-key") => (StatusCode::OK, Json(json!({ "data": [{ "id": "m-a" }, { "id": "m-b" }] }))),
+                _ => (StatusCode::UNAUTHORIZED, Json(json!({ "error": { "message": "no" } }))),
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}/v1")
+}
+
+/// Isolated, with its own-key "keychain" and caches in the temp folder.
+fn personal(d: &std::path::Path) -> Engines {
+    let mut e = engines(d);
+    e.own_key.app_dir = Some(d.join("keys"));
+    e.keys.main.app_dir = Some(d.join("claude-keys"));
+    e.key_file = Some(d.join("cache/key-models.json"));
+    e
+}
+
+fn saved(d: &std::path::Path) -> String {
+    std::fs::read_to_string(d.join("private/shared/engine.toml")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn get_and_put_cover_codex_key_and_main() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let mut e = personal(d.path());
+    let models = d.path().join("models_cache.json");
+    std::fs::write(&models, r#"{"models":[{"slug":"c-1","display_name":"C One","visibility":"list"}]}"#).unwrap();
+    e.codex_bin = Some(fake_cli(d.path()));
+    e.codex_models_file = Some(models);
+    let app: axum::Router = router(e);
+    let (_, v) = call(&app, "GET", "/api/engines", None).await;
+    assert_eq!((v["codex"]["installed"].as_bool(), v["codex"]["ready"].as_bool()), (Some(true), Some(false)), "{v}");
+    assert_eq!(v["codex"]["models"], json!([{ "id": "c-1", "label": "C One" }]));
+    assert_eq!(v["key"], json!({ "url": null, "model": null, "has_key": false, "ready": false, "models": [] }));
+    assert!(v["main"].is_null());
+
+    // not ready: one line, nothing written (not even the rest of the body)
+    for (main, why) in [("codex", "Codex 還沒登入"), ("key", "請先填自備金鑰的服務網址"), ("claude", "Claude 還沒登入，也沒有 API key"), ("agy", "找不到 Antigravity CLI（agy）"), ("local", "本機模型還沒下載好"), ("x", "不認得的引擎「x」")] {
+        let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "main": main, "codex": { "model": "c-1" } }))).await;
+        assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some(why)));
+    }
+    assert_eq!(saved(d.path()), "");
+
+    std::fs::write(d.path().join("signed-in"), "").unwrap();
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "main": "codex", "codex": { "model": "c-1" } }))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["main"].as_str(), v["codex"]["model"].as_str(), v["codex"]["ready"].as_bool()), (Some("codex"), Some("c-1"), Some(true)));
+    let h = Home::at(d.path()).engine_settings();
+    assert_eq!(h.tiers.len(), shared::ALL_TIER_KEYS.len());
+    assert!(h.tiers.values().all(|m| m == "codex:selected"));
+    assert_eq!(settings_of(&Home::at(d.path())).codex_model.as_deref(), Some("c-1"), "routing reads the pick");
+
+    // a server on this machine needs no key, but a model
+    let url = "http://127.0.0.1:9/v1";
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "key": { "url": url }, "main": "key" }))).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("還沒選模型")));
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "key": { "url": url, "model": "m-a" }, "main": "key" }))).await;
+    assert_eq!((st, v["main"].as_str(), v["key"]["ready"].as_bool()), (StatusCode::OK, Some("key"), Some(true)), "{v}");
+    let (st, _) = call(&app, "PUT", "/api/engines", Some(json!({ "key": { "url": "http://example.test/v1" } }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (_, v) = call(&app, "PUT", "/api/engines", Some(json!({ "main": "auto", "codex": { "model": "" } }))).await;
+    assert!(v["main"].is_null() && v["codex"]["model"].is_null(), "{v}");
+    assert!(Home::at(d.path()).engine_settings().tiers.is_empty());
+    shared::uninstall();
+}
+
+#[test]
+fn main_writes_the_catalog_aliases_for_claude_and_the_bundled_tiers_for_agy() {
+    let claude: std::collections::BTreeMap<_, _> = Engines::main_lines("claude").into_iter().collect();
+    assert_eq!(claude.len(), shared::ALL_TIER_KEYS.len());
+    for (tier, alias) in [("fast", "haiku"), ("balanced", "sonnet"), ("strong", "opus"), ("deep", "opus")] {
+        assert_eq!(claude[tier].as_deref(), Some(format!("claude:{alias}").as_str()));
+        assert!(Catalog::bundled().cloud.aliases.contains_key(alias));
+    }
+    let bundled = lore_llm::model_tiers::bundled();
+    assert!(Engines::main_lines("agy").into_iter().all(|(t, m)| m.as_ref() == bundled.get(t)));
+    assert!(Engines::main_lines("local").into_iter().all(|(_, m)| m.as_deref() == Some("local:current")));
+    assert!(Engines::main_lines("auto").into_iter().all(|(_, m)| m.is_none()));
+}
+
+#[tokio::test]
+async fn a_key_is_checked_once_then_kept_outside_the_settings() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let url = fake_service().await;
+    let mut e = personal(d.path());
+    e.key_lister = Arc::new(HttpKeyLister);
+    let app: axum::Router = router(e);
+
+    let (st, v) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "key", "key": "wrong-key", "url": url }))).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("服務不接受這把金鑰")));
+    assert_eq!(saved(d.path()), "");
+    assert!(!d.path().join("keys/credentials.toml").exists());
+
+    let (st, v) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "key", "key": "good-key", "url": url }))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["key"]["url"].as_str(), v["key"]["has_key"].as_bool()), (Some(url.as_str()), Some(true)));
+    assert_eq!(v["key"]["models"], json!([{ "id": "m-a", "label": "m-a" }, { "id": "m-b", "label": "m-b" }]));
+    assert!(!saved(d.path()).contains("good-key") && !v.to_string().contains("good-key"));
+
+    // the key stays for another path of its service and is gone before another one is asked
+    let has_key = |v: &Value| v["key"]["has_key"].as_bool();
+    let (_, v) = call(&app, "PUT", "/api/engines", Some(json!({ "key": { "url": format!("{url}/x") } }))).await;
+    assert_eq!(has_key(&v), Some(true), "{v}");
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "key": { "url": "https://example.test/v1" } }))).await;
+    assert_eq!((st, has_key(&v)), (StatusCode::OK, Some(false)), "{v}");
+    let (_, v) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "key", "key": "good-key", "url": url }))).await;
+    assert_eq!(has_key(&v), Some(true), "{v}");
+
+    // empty = remove
+    let (_, v) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "key", "key": "" }))).await;
+    assert_eq!(v["key"]["has_key"], false, "{v}");
+
+    // Claude's key is checked with its own listing
+    let listed = Arc::new(FixedClaude);
+    let mut e = personal(d.path());
+    e.claude_lister = listed;
+    let app: axum::Router = router(e);
+    let (st, v) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "claude", "key": "bad" }))).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Claude 模型清單失敗（401）：•••")));
+    let (st, v) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "claude", "key": "sk-ant-test" }))).await;
+    assert_eq!((st, v["claude"]["vias"]["api"].as_bool()), (StatusCode::OK, Some(true)), "{v}");
+    let (st, _) = call(&app, "POST", "/api/engines/key", Some(json!({ "engine": "agy", "key": "x" }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    shared::uninstall();
+}
+
+struct FixedClaude;
+
+#[async_trait::async_trait]
+impl lore_llm::claude_models::ClaudeLister for FixedClaude {
+    async fn list(&self, key: &str) -> Result<Vec<agy::ModelInfo>, String> {
+        if key == "bad" {
+            return Err(format!("Claude 模型清單失敗（401）：{key}\nmore"));
+        }
+        Ok(vec![agy::ModelInfo { id: "m-new".into(), label: "New".into() }])
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sign_in_opens_a_terminal_or_says_how_to_install() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let app: axum::Router = router(personal(d.path()));
+    for (engine, install) in [("claude", Some("npm install -g @anthropic-ai/claude-code")), ("codex", Some("npm install -g @openai/codex")), ("agy", None)] {
+        let (st, v) = call(&app, "POST", "/api/engines/login", Some(json!({ "engine": engine }))).await;
+        assert_eq!((st, v["install"].as_str()), (StatusCode::BAD_REQUEST, install), "{v}");
+        assert!(v["error"].as_str().unwrap().starts_with("還沒安裝"));
+    }
+
+    let opened: Arc<Mutex<Vec<(String, String)>>> = Default::default();
+    let mut e = personal(d.path());
+    let bin = fake_cli(d.path());
+    e.cli = Cli { bin: Some(bin.clone()), config_dir: None };
+    e.codex_bin = Some(bin.clone());
+    e.agy_bin = Some(bin.clone());
+    let seen = opened.clone();
+    e.terminal = Arc::new(move |engine, line| {
+        seen.lock().unwrap().push((engine.into(), line.into()));
+        Ok(())
+    });
+    let app: axum::Router = router(e);
+    for (engine, command) in [("claude", "claude auth login --claudeai"), ("codex", "codex login"), ("agy", "agy login")] {
+        let (st, v) = call(&app, "POST", "/api/engines/login", Some(json!({ "engine": engine }))).await;
+        assert_eq!((st, v), (StatusCode::OK, json!({ "command": command })));
+    }
+    let lines = opened.lock().unwrap().clone();
+    assert_eq!(lines[1], ("codex".to_string(), format!("'{}' login", bin.display())));
+    assert_eq!(lines.len(), 3);
+    shared::uninstall();
 }

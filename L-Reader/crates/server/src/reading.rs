@@ -751,6 +751,10 @@ fn normalize_eq_number(raw: Option<String>) -> Option<String> {
 fn engine_resolver(engine: &str) -> &'static str {
     if engine.starts_with("agy:") {
         "agy"
+    } else if engine.starts_with("codex:") {
+        "codex"
+    } else if engine.starts_with("key:") {
+        "key"
     } else if engine.starts_with("claude") {
         "claude"
     } else {

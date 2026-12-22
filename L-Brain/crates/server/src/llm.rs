@@ -237,6 +237,10 @@ fn unavailable(e: &RouteError) -> String {
 pub fn engine_label(id: &str) -> String {
     if id.starts_with("claude") {
         "Claude".into()
+    } else if id.starts_with("codex:") {
+        "Codex".into()
+    } else if id.starts_with("key:") {
+        "自備金鑰".into()
     } else if id.starts_with("mock") {
         "mock".into()
     } else {

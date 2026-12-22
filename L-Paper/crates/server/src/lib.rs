@@ -849,12 +849,22 @@ async fn resolve_engine(s: &Shared, choice: Option<EngineChoice>) -> Option<Engi
 /// for this call; without one the task's order (local, then Claude) applies.
 /// "no engine" when nothing is set up.
 async fn writing_complete(s: &Shared, task: &str, choice: Option<EngineChoice>, prompt: &Prompt, extra: Option<&str>, schema: Option<serde_json::Value>) -> Result<String, String> {
-    resolve_engine(s, choice).await.ok_or("no engine")?;
+    if !has_writing_engine(s, choice).await {
+        return Err("no engine".into());
+    }
     s.llm.complete(task, choice, prompt, extra, schema).await
 }
 
 async fn has_writing_engine(s: &Shared, choice: Option<EngineChoice>) -> bool {
-    resolve_engine(s, choice).await.is_some()
+    if resolve_engine(s, choice).await.is_some() {
+        return true;
+    }
+    // everything runs on Codex or the author's own key (設定 → 模型): neither Claude nor a local model needed
+    let main = (choice.is_none() && !cfg!(test) && !engines_isolated()).then(|| lore_llm::shared::installed()?.main_engine()).flatten();
+    match main {
+        Some(m @ ("codex" | "key")) => lore_llm::shared::outside_ready(m).await == Some(true),
+        _ => false,
+    }
 }
 
 async fn has_writing_engine_for(s: &Shared, choice: Option<EngineChoice>, model_ref: Option<&str>) -> bool {
@@ -862,8 +872,8 @@ async fn has_writing_engine_for(s: &Shared, choice: Option<EngineChoice>, model_
         if s.llm.mock.is_some() {
             return true;
         }
-        if m.starts_with("agy:") {
-            return lore_llm::agy::binary().is_some();
+        if let Some(ready) = lore_llm::shared::outside_ready(m).await {
+            return ready;
         }
         if m.starts_with("local:") {
             return s.llm.ready(EngineChoice::Local).await;

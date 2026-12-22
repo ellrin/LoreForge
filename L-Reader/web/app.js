@@ -55,7 +55,7 @@ const isKnown = (n) => n.state === "known" || (n.state === "new" && n.used);
 const nounState = (n) => (n.state === "new" ? (n.used ? "記得" : n.red ? "要學" : "沒卡") : NOUN_STATE[n.state] ?? n.state);
 const STATE_TIP = { learning: "學習中", stale: "學習中（久未複習）", none: "學習中（還沒有紀錄）", known: "記得" };
 const GRADE = { certain: ["✅", "確定"], defined: ["🟢", "有定義"], inferred: ["🟡", "推測"], conflict: ["🔴", "衝突"], unresolved: ["⚪", "查不到"] };
-const RESOLVER = { program: "規則", local: "地端", claude: "Claude", agy: "Gemini", author: "作者" };
+const RESOLVER = { program: "規則", local: "地端", claude: "Claude", agy: "Gemini", codex: "Codex", key: "自備金鑰", author: "作者" };
 const GRADE_ORDER = { conflict: 0, inferred: 1, defined: 2, certain: 3, unresolved: 4 };
 const ROLE = { background: "背景", gap: "缺口", method: "方法", result: "結果", discussion: "討論", other: "其他" };
 const SECTION_KIND = { front: "標題與作者", abstract: "摘要", intro: "引言／相關研究", method: "方法", result: "結果", discussion: "討論", other: "其他" };

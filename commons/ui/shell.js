@@ -287,6 +287,14 @@
       document.dispatchEvent(new CustomEvent("lore-engines", { detail: this.data }));
       return this.data;
     },
+    /** POST /api/engines/<path>: `key` answers the GET body, `login` the command to type. */
+    async post(path, body) {
+      const r = await fetch(`/api/engines/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const v = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(v.error ?? `${r.status}`), { install: v.install });
+      if (v.claude) { this.data = v; document.dispatchEvent(new CustomEvent("lore-engines", { detail: v })); }
+      return v;
+    },
     /** 更新模型清單: lists the models again now (POST /api/engines/refresh → the GET body); a list
      *  that could not be read throws its one line, the other lists are kept as they came. */
     async refresh() {
@@ -295,7 +303,7 @@
       if (!r.ok || !v) throw new Error(v?.error ?? `${r.status}`);
       this.data = v;
       document.dispatchEvent(new CustomEvent("lore-engines", { detail: v }));
-      const err = [v.google?.error, v.claude?.error].filter(Boolean).join("；");
+      const err = [v.google?.error, v.claude?.error, v.key?.error].filter(Boolean).join("；");
       if (err) throw new Error(err);
       return v;
     },
@@ -380,11 +388,67 @@
     const cls = (d.classes ?? []).find((c) => c.id === t?.class);
     const mode = d.overrides?.[task] && d.overrides[task] !== "auto" ? d.overrides[task] : cls?.route ?? "auto";
     const L = d.local ?? {}, C = d.claude ?? {};
+    // everything runs on one other engine (主要用), unless this task has a choice of its own
+    if (mode === "auto" && ["codex", "key"].includes(d.main) && d[d.main]?.ready) return { mode, kind: d.main, label: ENGINE_NAME[d.main] };
     const have = { local: L.state && L.state !== "missing", claude: C.state === "ready" };
     const name = { local: `本機 ${L.label ?? L.model ?? ""}`.trim(), claude: `Claude ${(C.models ?? []).find((m) => m.id === C.model)?.label ?? C.model ?? ""}`.trim() };
     const order = mode === "cloud" ? ["claude"] : mode === "local" ? ["local"] : cls?.auto ?? ["claude", "local"];
     const kind = mode === "auto" ? order.find((k) => have[k]) : order[0];
     return { mode, kind: kind ?? null, label: kind ? name[kind] : "" };
+  }
+  const ENGINE_NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity", key: "自備金鑰", local: "本機" };
+  const engineReady = (d) => ({
+    claude: d.claude?.state === "ready", codex: !!d.codex?.ready, agy: !!d.google?.available && !!d.google?.models?.length, key: !!d.key?.ready, local: d.local?.state === "ready" || !!d.local?.models?.length,
+  });
+  /** A command to copy, in a window: `lines` = [[what, command], …]. */
+  const showCommand = (title, lines) => form({
+    title, actions: [{ label: "好", primary: true }],
+    build: (b) => b.append(...lines.map(([what, cmd]) => h("label", { class: "field" }, h("span", {}, what), h("div", { class: "set-cmd" }, h("code", {}, cmd),
+      h("button", { type: "button", class: "btn small", onclick: () => navigator.clipboard.writeText(cmd).then(() => toast("已複製")) }, icon("copy"), "複製"))))),
+  });
+  /** 登入: the CLI's own sign-in, in a terminal window; the tab follows by itself when it is done. */
+  async function signIn(engine, redraw) {
+    try {
+      const { command } = await engines.post("login", { engine });
+      toast(`在打開的終端機完成登入。沒有打開的話，自己輸入 ${command}`, { ms: 12000 });
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const d = await engines.get(true);
+        if (d && engineReady(d)[engine]) { toast(`${ENGINE_NAME[engine]} 已連上`); break; }
+        if (!document.querySelector("dialog.lore-settings[open]")) return;
+      }
+      redraw();
+    } catch (e) {
+      if (e.install) showCommand(e.message, [["在終端機貼上這行，裝好再按一次登入", e.install]]);
+      else toast(e.message, { err: true });
+    }
+  }
+  // services that speak the same interface, offered while typing
+  const SERVICES = [["https://api.openai.com/v1", "OpenAI"], ["https://openrouter.ai/api/v1", "OpenRouter"], ["https://generativelanguage.googleapis.com/v1beta/openai", "Google AI Studio"], ["http://127.0.0.1:1234/v1", "LM Studio"], ["http://127.0.0.1:11434/v1", "Ollama"]];
+  /** 金鑰: typed once, checked, kept in the system's keychain (never shown again). */
+  function askKey(engine, d, redraw) {
+    const own = engine === "key", id = "lore-services";
+    const url = h("input", { class: "set-input", list: id, value: d.key?.url ?? "", placeholder: "https://…/v1", spellcheck: "false", autocomplete: "off" });
+    const key = h("input", { class: "set-input", type: "password", autocomplete: "off", placeholder: (own ? d.key?.has_key : d.claude?.vias?.api) ? "已存好，要換再填" : "" });
+    const err = h("p", { class: "set-err", role: "alert" });
+    return form({
+      title: own ? "自備金鑰" : "Claude API 金鑰",
+      build: (b) => b.append(...[
+        own && h("label", { class: "field" }, h("span", {}, "服務網址"), url, h("datalist", { id }, ...SERVICES.map(([u, n]) => h("option", { value: u }, n)))),
+        h("label", { class: "field" }, h("span", {}, "金鑰"), key),
+        h("p", { class: "set-note" }, "只存在這台電腦的鑰匙圈"), err].filter(Boolean)),
+      actions: [{ label: "取消" }, { label: "連上", primary: true, run: async (dlg) => {
+        const go = dlg.querySelector(".btn.primary");
+        err.textContent = ""; go.disabled = true;
+        try {
+          const k = key.value.trim(), u = url.value.trim();
+          if (own && !k) await engines.put({ key: { url: u } }).then(() => engines.refresh());
+          else if (k) await engines.post("key", { engine, key: k, ...(own && { url: u }) });
+          else { err.textContent = "請貼上金鑰"; return false; }
+          redraw();
+        } catch (e) { err.textContent = e.message; return false; } finally { go.disabled = false; }
+      } }],
+    });
   }
   async function buildModels(el) {
     el.textContent = "";
@@ -398,16 +462,46 @@
       el.append(sec);
       return;
     }
-    const conn = h("div", { class: "set-sec" }, h("div", { class: "set-label" }, "連線"));
-    const row = (k, ...v) => h("div", { class: "set-row" }, h("span", { class: "k" }, k), ...v);
-    const L = d.local ?? {}, C = d.claude ?? {};
-    const lv = h("span", { class: "v mono" }, L.label ?? L.model ?? "—");
-    const lsel = L.models?.length > 1 ? h("select", { class: "set-input", "aria-label": "本機模型" }, ...L.models.map((m) => h("option", { value: m.id, selected: m.id === L.model }, m.label ?? m.id))) : null;
-    if (lsel) lsel.onchange = () => engines.put({ local: { model: lsel.value } }).then(() => buildModels(el)).catch((e) => toast(e.message, { err: true }));
-    const statusChip = h("span", { class: "chip" + (L.state === "ready" ? " ok" : "") + (localBusy(L) ? " busy" : ""), "aria-live": "polite" }, formatLocalStatus(L.status) || (STATE[L.state] ?? "—"));
-    conn.append(row("本機", lsel ?? lv, statusChip, vision(!!L.vision),
-      S.opts?.modelSetup ? h("button", { type: "button", class: "btn small", onclick: () => S.opts.modelSetup("local") }, L.state === "ready" ? "切換…" : "下載…") : null));
-    if (L.idle_minutes != null) {
+    const row = (k, ...v) => h("div", { class: "set-row" }, h("span", { class: "k" }, k), ...v.filter(Boolean));
+    const redraw = () => { if (el.isConnected && el.dataset.tab === "model") buildModels(el).then(() => paintIcons(el)); };
+    const act = (label, run) => h("button", { type: "button", class: "btn small", onclick: run }, label);
+    const chipOf = (ok, text) => h("span", { class: "chip" + (ok ? " ok" : "") }, text);
+    const L = d.local ?? {}, C = d.claude ?? {}, X = d.codex, K = d.key;
+    const ready = engineReady(d), usable = Object.keys(ENGINE_NAME).filter((k) => ready[k] && (k !== "agy" || d.google));
+    const conn = h("div", { class: "set-sec" }, h("div", { class: "set-label" }, usable.length ? "連線" : "連上一個就能用"));
+    // 主要用: every step on one engine (`main`); 自動 = each step's own order
+    if ("main" in d && usable.length) conn.append(row("主要用", seg([["auto", "自動"], ...usable.map((k) => [k, ENGINE_NAME[k]])], d.main ?? "auto", (v) => engines.put({ main: v }).then(redraw), "主要用")));
+    const line = (k, vals, ...acts) => conn.append(row(k, h("div", { class: "set-val" }, ...vals.filter(Boolean)), ...acts));
+    // Claude: the subscription (its CLI) or an API key
+    const csel = ready.claude && (C.models?.length ? h("select", { class: "set-input", "aria-label": "Claude 模型" }, ...C.models.map((m) => h("option", { value: m.id, selected: m.id === C.model }, m.label ?? m.id))) : h("span", { class: "v mono" }, C.model ?? "—"));
+    if (csel?.tagName === "SELECT") csel.onchange = () => engines.put({ claude: { model: csel.value } }).catch((e) => toast(e.message, { err: true }));
+    const vias = Object.entries(C.vias ?? {}).filter(([, ok]) => ok).map(([v]) => [v, v === "subscription" ? "訂閱" : "金鑰"]);
+    line("Claude", [csel, vias.length > 1 ? seg(vias, C.via, (v) => engines.put({ claude: { via: v } }), "連線方式") : chipOf(ready.claude, ready.claude ? (C.via === "api" ? "金鑰" : "訂閱") : STATE[C.state] ?? "—"), ready.claude && vision(!!C.vision, C.via === "subscription" ? "訂閱不能傳圖" : "需要金鑰")],
+      ...(S.opts?.modelSetup ? [act(ready.claude ? "更換…" : "登入…", () => S.opts.modelSetup("claude"))] : [act(C.vias?.api ? "更換金鑰…" : "用金鑰…", () => askKey("claude", d, redraw)), !C.vias?.subscription && act("登入…", () => signIn("claude", redraw))]));
+    if (X) {
+      const xsel = X.ready && X.models?.length ? h("select", { class: "set-input", "aria-label": "Codex 模型", onchange: () => engines.put({ codex: { model: xsel.value } }).catch((e) => toast(e.message, { err: true })) }, h("option", { value: "", selected: !X.model }, "Codex 預設"), ...X.models.map((m) => h("option", { value: m.id, selected: m.id === X.model }, m.label ?? m.id))) : null;
+      line("Codex", [xsel, chipOf(X.ready, X.ready ? "訂閱" : X.installed ? "未登入" : "未安裝")], !X.ready && act("登入…", () => signIn("codex", redraw)));
+    }
+    // the lists that are read from outside (the Antigravity CLI's models, Claude's with a key): when, and again now
+    const G = d.google ?? {};
+    if (G.available || G.checked) {
+      const n = googleRows(G.models).size;
+      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked))], !n && act("登入…", () => signIn("agy", redraw)), refreshButton(redraw, "ico small"));
+    } else if (K) line("Antigravity", [chipOf(false, G.installed ? "未登入" : "未安裝")], G.installed && act("登入…", () => signIn("agy", redraw)));
+    if (K) {
+      const host = (() => { try { return new URL(K.url).host; } catch { return ""; } })();
+      // hundreds of models at some services: typed, with the list as suggestions
+      const pick = h("input", { class: "set-input", list: "lore-key-models", value: K.model ?? "", placeholder: "選模型", "aria-label": "自備金鑰的模型", spellcheck: "false", autocomplete: "off" });
+      pick.onchange = () => engines.put({ key: { model: pick.value.trim() } }).then(redraw).catch((e) => toast(e.message, { err: true }));
+      line("自備金鑰", [K.url && pick, K.url && h("datalist", { id: "lore-key-models" }, ...(K.models ?? []).map((m) => h("option", { value: m.id }, m.label ?? m.id))),
+        chipOf(K.ready, K.url ? host : "未連線"), K.error && h("span", { class: "chip err", title: K.error }, "錯誤")], act(K.url ? "更換…" : "連上…", () => askKey("key", d, redraw)));
+    }
+    const missing = L.state === "missing" || !L.state;
+    const lsel = L.models?.length > 1 ? h("select", { class: "set-input", "aria-label": "本機模型" }, ...L.models.map((m) => h("option", { value: m.id, selected: m.id === L.model }, m.label ?? m.id))) : !missing && h("span", { class: "v mono" }, L.label ?? L.model ?? "—");
+    if (lsel?.tagName === "SELECT") lsel.onchange = () => engines.put({ local: { model: lsel.value } }).then(redraw).catch((e) => toast(e.message, { err: true }));
+    line("本機", [lsel, h("span", { class: "chip" + (L.state === "ready" ? " ok" : "") + (localBusy(L) ? " busy" : ""), "aria-live": "polite" }, formatLocalStatus(L.status) || (STATE[L.state] ?? "—")), !missing && vision(!!L.vision)],
+      S.opts?.modelSetup ? act(L.state === "ready" ? "切換…" : "下載…", () => S.opts.modelSetup("local")) : missing && act("到 L-Paper 下載", () => LoreLinks.open("pc")));
+    if (L.idle_minutes != null && !missing) {
       // memory: release after N idle minutes (0 = never); 釋放 only where the model runs
       const idle = h("input", { type: "number", class: "set-input", min: 0, max: 1440, step: 1, value: L.idle_minutes, "aria-label": "閒置釋放（分）", style: "width:5em" });
       idle.onchange = () => {
@@ -416,27 +510,16 @@
         engines.put({ local: { idle_minutes: n } }).catch((e) => { idle.value = L.idle_minutes; toast(e.message, { err: true }); });
       };
       const rel = L.can_release || L.release_blocked ? h("button", { type: "button", class: "btn small", disabled: !!L.release_blocked || (L.state !== "ready" && L.state !== "starting"), title: L.release_blocked ? formatLocalStatus(L.release_blocked) : null }, "釋放") : null;
-      if (rel) rel.onclick = () => engines.put({ local: { release: true } }).then(() => buildModels(el)).catch((e) => toast(e.message, { err: true }));
-      conn.append(row("閒置釋放", idle, h("span", { class: "v" }, "分"), rel));
-    }
-    const csel = C.models?.length ? h("select", { class: "set-input", "aria-label": "Claude 模型" }, ...C.models.map((m) => h("option", { value: m.id, selected: m.id === C.model }, m.label ?? m.id))) : h("span", { class: "v mono" }, C.model ?? "—");
-    if (csel.tagName === "SELECT") csel.onchange = () => engines.put({ claude: { model: csel.value } }).catch((e) => toast(e.message, { err: true }));
-    const vias = Object.entries(C.vias ?? {}).filter(([, ok]) => ok).map(([v]) => [v, v === "subscription" ? "訂閱" : "金鑰"]);
-    conn.append(row("Claude", csel, vias.length > 1 ? seg(vias, C.via, (v) => engines.put({ claude: { via: v } }), "連線方式") : h("span", { class: "chip" + (C.state === "ready" ? " ok" : "") }, C.state === "ready" ? (C.via === "api" ? "金鑰" : "訂閱") : STATE[C.state] ?? "—"), vision(!!C.vision, C.via === "subscription" ? "訂閱不能傳圖" : "需要金鑰"),
-      S.opts?.modelSetup ? h("button", { type: "button", class: "btn small", onclick: () => S.opts.modelSetup("claude") }, C.state === "ready" ? "更換…" : "登入…") : null));
-    // the lists that are read from outside (the Antigravity CLI's models, Claude's with a key): when, and again now
-    const G = d.google ?? {};
-    if (G.available || G.checked) {
-      const n = googleRows(G.models).size;
-      const rf = refreshButton(() => { if (el.isConnected && el.dataset.tab === "model") buildModels(el).then(() => paintIcons(el)); }, "ico small");
-      conn.append(row("Antigravity", h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked ? h("span", { class: "chip" }, ago(G.checked)) : null, rf));
+      if (rel) rel.onclick = () => engines.put({ local: { release: true } }).then(redraw).catch((e) => toast(e.message, { err: true }));
+      line("閒置釋放", [idle, h("span", { class: "v" }, "分")], rel);
     }
     const short = (r) => {
-      const m = /^(claude(?:-api|-code)?|local|agy):(.+)$/.exec(r ?? "");
+      const m = /^(claude(?:-api|-code)?|local|agy|codex|key):(.+)$/.exec(r ?? "");
       if (!m) return r ?? "";
       const id = m[2];
       const hit = m[1].startsWith("claude") ? (d.claude?.models ?? []).find((x) => x.id === id || x.alias === id)
         : m[1] === "local" ? (d.local?.models ?? []).find((x) => x.id === id)
+        : m[1] === "codex" || m[1] === "key" ? { label: refLabel(r, d) }
         : (d.google?.models ?? []).find((x) => x.id === id);
       return hit?.label ?? (id === "selected" ? "Claude" : id === "current" ? "本機" : id);
     };
@@ -449,7 +532,9 @@
       const defHint = tr.model ? `預設：${short(tr.default)}` : `目前預設：${short(tr.default)}`;
       tierSec.append(row(tr.label, chip, h("span", { class: "v no", title: "未覆寫時採用的內建預設模型" }, defHint)));
     }
-    el.append(conn, tierSec);
+    el.append(conn);
+    if (!usable.length) return; // nothing to choose from yet
+    if (d.tiers?.length) el.append(tierSec);
     // 各步驟: each task of this app with its own optional override. 自動 = follows its tier (or task default).
     const T = (d.tasks ?? []).filter((t) => t.default);
     if (T.length && typeof modelMenu === "function") {
@@ -571,7 +656,8 @@
   /** 「Sonnet」 / 「Gemma 4 12B」 / 「Gemini 4 Neon (High)」 for a model ref (claude:<alias>, local:<id>, agy:<id>). */
   function refLabel(ref, d = engines.data) {
     const i = ref.indexOf(":"), kind = ref.slice(0, i), id = ref.slice(i + 1);
-    const list = kind === "claude" ? d?.claude?.models : kind === "local" ? d?.local?.models : kind === "agy" ? d?.google?.models : null;
+    if ((kind === "codex" || kind === "key") && id === "selected") return d?.[kind]?.model ? refLabel(`${kind}:${d[kind].model}`, d) : ENGINE_NAME[kind];
+    const list = { claude: d?.claude, local: d?.local, agy: d?.google, codex: d?.codex, key: d?.key }[kind]?.models;
     return (list ?? []).find((m) => m.id === id)?.label ?? id;
   }
   /** The chip's words for a model ref: the label, an Antigravity one as its row and button (「Gemini 4 Neon · 高」). */
@@ -601,7 +687,7 @@
       if (!name || !d) return null;
       const s = String(name).trim();
       if (!s) return null;
-      if (/^(claude|local|agy):/.test(s)) return s;
+      if (/^(claude|local|agy|codex|key):/.test(s)) return s;
       for (const m of d.claude?.models ?? []) {
         const lbl = m.label ?? m.id;
         if (s === m.id || s === lbl || s === `Claude ${lbl}`) return `claude:${m.id}`;
@@ -696,6 +782,7 @@
     // (nothing is new the very first time, nor a whole kind the menu shows for the first time);
     // without one, a model the latest refresh newly brought (`new`) still counts.
     const kind = (k) => { const ks = o.kinds?.(); return !ks || ks.includes(k); };
+    const beside = (d) => (kind("claude") && !o.claudeOnly ? [["codex", d.codex?.ready ? (d.codex.models?.length ? d.codex.models : [{ id: "selected", label: "預設" }]) : []], ["key", d.key?.ready ? [{ id: d.key.model, label: refLabel(`key:${d.key.model}`, d) }] : []]] : []).filter(([, x]) => x.length);
     const refsOf = (d) => [...(kind("claude") ? d.claude?.models ?? [] : []).map((x) => `claude:${x.id}`), ...(kind("local") ? d.local?.models ?? [] : []).map((x) => `local:${x.id}`), ...(kind("agy") && o.google?.() && d.google?.available ? d.google.models ?? [] : []).filter((x) => !/^claude/i.test(x.id)).map((x) => `agy:${x.id}`)];
     function freshOf(d, seen) {
       if (!seen.length) return [];
@@ -741,6 +828,8 @@
       m.replaceChildren(h("div", { class: "mtop" }, auto, again));
       const C = kind("claude") ? d.claude?.models ?? [] : [];
       if (C.length) m.append(h("div", { class: "menu-sep", role: "separator" }), h("div", { class: "menu-head" }, "CLAUDE"), h("div", { class: "mrow full" }, seg("Claude", C.map((x) => [`claude:${x.id}`, x.label ?? x.id]))));
+      // Codex and the own key stand beside Claude, once they are connected
+      for (const [k, items] of beside(d)) m.append(h("div", { class: "menu-head" }, k === "codex" ? "CODEX" : "自備金鑰"), h("div", { class: "mrow full" }, seg(ENGINE_NAME[k], items.map((x) => [`${k}:${x.id}`, x.label ?? x.id]))));
       // what the Antigravity CLI offers (Google's models and the others it lists): a row per model
       const rows = kind("agy") && o.google?.() && d.google?.available ? googleRows(d.google.models) : new Map();
       if (rows.size) m.append(h("div", { class: "menu-head" }, "ANTIGRAVITY"));

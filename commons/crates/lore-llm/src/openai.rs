@@ -67,6 +67,8 @@ impl OpenAiCompatConfig {
 pub struct OpenAiCompat {
     http: reqwest::Client,
     cfg: OpenAiCompatConfig,
+    /// Somebody's hosted service with the user's key ([`OpenAiCompat::hosted`]).
+    hosted: bool,
 }
 
 /// JELearner / L-Paper names.
@@ -91,7 +93,15 @@ fn message_json(m: &Message) -> Value {
 impl OpenAiCompat {
     pub fn new(cfg: OpenAiCompatConfig) -> OpenAiCompat {
         let http = reqwest::Client::builder().timeout(cfg.timeout).build().expect("http client");
-        OpenAiCompat { http, cfg }
+        OpenAiCompat { http, cfg, hosted: false }
+    }
+
+    /// The user's own service and key: id `key:<model>`, no redirects (the key goes to that
+    /// URL only), errors in Chinese with the key removed, and a request the service refuses
+    /// for one parameter is sent again without it.
+    pub fn hosted(cfg: OpenAiCompatConfig) -> OpenAiCompat {
+        let http = reqwest::Client::builder().timeout(cfg.timeout).redirect(reqwest::redirect::Policy::none()).build().expect("http client");
+        OpenAiCompat { http, cfg, hosted: true }
     }
 
     pub(crate) fn managed(cfg: OpenAiCompatConfig) -> Result<Self, LlmError> {
@@ -104,7 +114,7 @@ impl OpenAiCompat {
         let http = reqwest::Client::builder().timeout(cfg.timeout).no_proxy()
             .redirect(reqwest::redirect::Policy::none()).build()
             .map_err(|_| LlmError::NotConfigured("無法建立本機連線".into()))?;
-        Ok(Self { http, cfg })
+        Ok(Self { http, cfg, hosted: false })
     }
 
     /// A private second reader. Never pass the manuscript to a proxy or
@@ -121,7 +131,7 @@ impl OpenAiCompat {
             .timeout(timeout)
             .build()
             .map_err(|_| "無法初始化本機連線".to_owned())?;
-        Ok(Self { http, cfg })
+        Ok(Self { http, cfg, hosted: false })
     }
 
     pub fn config(&self) -> &OpenAiCompatConfig {
@@ -157,21 +167,31 @@ impl OpenAiCompat {
     }
 
     async fn post(&self, body: &Value) -> Result<reqwest::Response, LlmError> {
-        let mut rb = self.http.post(format!("{}/chat/completions", self.cfg.url.trim_end_matches('/'))).json(body);
-        if let Some(k) = &self.cfg.api_key {
-            rb = rb.bearer_auth(k);
+        let mut body = body.clone();
+        // at most one retry per adjustable parameter
+        for _ in 0..4 {
+            let mut rb = self.http.post(format!("{}/chat/completions", self.cfg.url.trim_end_matches('/'))).json(&body);
+            if let Some(k) = &self.cfg.api_key {
+                rb = rb.bearer_auth(k);
+            }
+            for (k, v) in &self.cfg.headers {
+                rb = rb.header(k.as_str(), v.as_str());
+            }
+            let resp = rb.send().await.map_err(|e| LlmError::Network(self.cfg.label.clone(), e.without_url().to_string()))?;
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+            let v: Value = resp.json().await.unwrap_or_default();
+            // OpenAI's shape, or a list holding it (Gemini's compatible endpoint)
+            let msg = v["error"]["message"].as_str().or_else(|| v[0]["error"]["message"].as_str()).unwrap_or("").to_string();
+            if self.hosted && status.as_u16() == 400 && adapt(&mut body, &msg) {
+                continue;
+            }
+            let msg = if self.hosted { hosted_error(status.as_u16(), &msg, self.cfg.api_key.as_deref()) } else { msg };
+            return Err(LlmError::Api(self.cfg.label.clone(), status.as_u16(), msg));
         }
-        for (k, v) in &self.cfg.headers {
-            rb = rb.header(k.as_str(), v.as_str());
-        }
-        let resp = rb.send().await.map_err(|e| LlmError::Network(self.cfg.label.clone(), e.to_string()))?;
-        let status = resp.status();
-        if status.is_success() {
-            return Ok(resp);
-        }
-        let v: Value = resp.json().await.unwrap_or_default();
-        let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
-        Err(LlmError::Api(self.cfg.label.clone(), status.as_u16(), msg))
+        Err(LlmError::Api(self.cfg.label.clone(), 400, "服務不接受這個請求".into()))
     }
 
     fn polish(&self, text: String) -> String {
@@ -218,9 +238,53 @@ impl Relay {
     }
 }
 
+/// A hosted service that refuses one parameter: change the body so it can be sent again.
+fn adapt(body: &mut Value, msg: &str) -> bool {
+    let Some(b) = body.as_object_mut() else { return false };
+    if msg.contains("max_completion_tokens") && b.contains_key("max_tokens") {
+        let n = b.remove("max_tokens").unwrap_or_default();
+        b.insert("max_completion_tokens".into(), n);
+        return true;
+    }
+    for p in ["temperature", "top_p"] {
+        if msg.contains(p) && b.remove(p).is_some() {
+            return true;
+        }
+    }
+    // no schema mode: ask for the JSON in words (the caller validates the reply anyway)
+    if (msg.contains("response_format") || msg.contains("json_schema"))
+        && let Some(f) = b.remove("response_format")
+    {
+        let ask = format!("\n\nReply with exactly one JSON value matching this JSON Schema, and nothing else:\n{}", f["json_schema"]["schema"]);
+        if let Some(system) = b.get_mut("messages").and_then(|m| m.get_mut(0)) {
+            let text = system["content"].as_str().unwrap_or("").to_string() + &ask;
+            system["content"] = json!(text);
+        }
+        return true;
+    }
+    false
+}
+
+/// What a hosted service's failure says to the user; never the key.
+fn hosted_error(status: u16, msg: &str, key: Option<&str>) -> String {
+    match status {
+        401 | 403 => "服務不接受這把金鑰".into(),
+        402 | 429 => "用量或額度已到上限，請稍後再試".into(),
+        404 => "找不到這個模型或服務網址".into(),
+        _ => {
+            let line = msg.lines().next().unwrap_or("");
+            let line = key.filter(|k| !k.is_empty()).map_or_else(|| line.to_string(), |k| line.replace(k, "•••"));
+            line.chars().take(200).collect()
+        }
+    }
+}
+
 #[async_trait]
 impl LlmProvider for OpenAiCompat {
     fn id(&self) -> String {
+        if self.hosted {
+            return format!("key:{}", self.cfg.model);
+        }
         format!("{}:{}", self.cfg.label, self.cfg.model)
     }
 
