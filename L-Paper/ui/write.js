@@ -1040,7 +1040,7 @@ const PCWrite = (() => {
       // Review, Table-Fix, Todos, Notation
       { group: "審閱與檢查", icon: "comment", label: "新增審閱註解", kw: "comment review 註解 審閱", disabled: !hasPaper || !window.PCReview, run: () => PCReview.comment() },
       { group: "審閱與檢查", icon: "comment", label: "貼上審稿意見", kw: "reviewer letter revision 審稿意見 改稿 修稿", disabled: !hasPaper || !window.PCRevisionWizard, run: () => PCRevisionWizard.open() },
-      { group: "審閱與檢查", icon: "upload", label: "匯入新實驗結果（多檔評估）", kw: "intake import results markdown csv 實驗結果 匯入 補值 數據圖", disabled: !hasPaper || !window.PCResultIntake, run: () => PCResultIntake.open() },
+      { group: "審閱與檢查", icon: "upload", label: "加入新實驗紀錄（增量骨架提案）", kw: "intake import results markdown csv 實驗結果 匯入 補值 數據圖 骨架", disabled: !hasPaper || !window.PCResultIntake, run: () => PCResultIntake.open() },
       { group: "審閱與檢查", icon: "pen", label: inReview ? "切換回寫作模式" : "切換至追蹤修訂模式", kw: "review mode track changes 修訂 寫作 模式", disabled: !hasPaper || !window.PCReview, run: () => PCReview.setMode(inReview ? "write" : "review") },
       { group: "審閱與檢查", icon: "spark", label: "表格一鍵修正排版", kw: "table fix format 表格 一鍵修正 排版", disabled: !hasPaper || !window.PCTable?.runFixActive, run: () => PCTable.runFixActive() },
       { group: "審閱與檢查", icon: "cards", label: "開啟實驗待補清單", kw: "todos experiment 待補 實驗 清單", disabled: !hasPaper || !window.PCTodos, run: () => PCTodos.open() },

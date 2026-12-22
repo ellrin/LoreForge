@@ -7,7 +7,51 @@
 
 use super::session::{Experiment, ResultTable, Session};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Author's explicit resolution for a specific numeric conflict `(entity, metric)`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ConflictResolution {
+    /// `"use_new"` | `"keep_old"` | `"keep_both"`
+    pub mode: String,
+    /// Exact chosen value when `mode == "use_new"` (prevents a second file from overwriting the author's choice!).
+    #[serde(default)]
+    pub chosen_value: String,
+    /// Optional source filename associated with `chosen_value`.
+    #[serde(default)]
+    pub chosen_file: String,
+}
+
+/// Stable key identifying a specific numeric conflict `(entity, metric)`.
+pub fn conflict_key(entity: &str, metric: &str) -> String {
+    format!("{}::{}", norm_key(entity), norm_key(metric))
+}
+
+/// Deterministic content hash of a `ResultTable` (caption + normalized headers + rows)
+/// so figure specs resolve exact table IDs across analysis & apply regardless of merge order.
+pub fn table_content_hash(t: &ResultTable) -> String {
+    let mut buf = String::new();
+    buf.push_str(&norm_key(&t.caption));
+    buf.push('\0');
+    for c in &t.columns {
+        buf.push_str(&norm_key(c));
+        buf.push('|');
+    }
+    buf.push('\0');
+    for r in &t.rows {
+        for cell in r {
+            buf.push_str(cell.trim());
+            buf.push('|');
+        }
+        buf.push('\n');
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in buf.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
 
 /// A concrete numeric discrepancy between an existing session observation and an incoming record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -547,6 +591,18 @@ pub fn merge_record_delta(
     new_tables: Vec<ResultTable>,
     source_file: &str,
 ) -> DeltaMergeReport {
+    merge_record_delta_resolved(sess, new_experiments, new_tables, source_file, &BTreeMap::new())
+}
+
+/// Incrementally merge new experiments and tables into `sess`, applying explicit author
+/// conflict resolutions (`conflict_key(entity, metric) -> ConflictResolution`).
+pub fn merge_record_delta_resolved(
+    sess: &mut Session,
+    new_experiments: Vec<Experiment>,
+    new_tables: Vec<ResultTable>,
+    source_file: &str,
+    resolutions: &BTreeMap<String, ConflictResolution>,
+) -> DeltaMergeReport {
     let mut report = DeltaMergeReport::default();
     let mut filled_cells: BTreeSet<(String, usize, usize)> = BTreeSet::new();
 
@@ -580,13 +636,37 @@ pub fn merge_record_delta(
                                 *ov = nv;
                                 changed = true;
                             } else if numbers_disagree(ov, &nv) {
-                                report.conflicts.push(RecordConflict {
-                                    entity: ex.id.clone(),
-                                    metric: nk,
-                                    old_value: ov.clone(),
-                                    new_value: nv,
-                                    source_file: source_file.to_string(),
-                                });
+                                let ck = conflict_key(&ex.id, &nk);
+                                match resolutions.get(&ck) {
+                                    Some(res) if res.mode == "use_new" => {
+                                        let pick = if !res.chosen_value.is_empty() {
+                                            res.chosen_value.clone()
+                                        } else {
+                                            nv
+                                        };
+                                        if *ov != pick {
+                                            *ov = pick;
+                                            changed = true;
+                                        }
+                                    }
+                                    Some(res) if res.mode == "keep_old" => {}
+                                    Some(res) if res.mode == "keep_both" => {
+                                        let note_val = format!("(新版 {source_file}: {nv})");
+                                        if !ov.contains(&note_val) {
+                                            *ov = format!("{ov} {note_val}");
+                                            changed = true;
+                                        }
+                                    }
+                                    _ => {
+                                        report.conflicts.push(RecordConflict {
+                                            entity: ex.id.clone(),
+                                            metric: nk,
+                                            old_value: ov.clone(),
+                                            new_value: nv,
+                                            source_file: source_file.to_string(),
+                                        });
+                                    }
+                                }
                             }
                         } else if !is_placeholder_cell(&nv) {
                             // Brand-new metric on the same experiment: always merge cleanly!
@@ -605,13 +685,34 @@ pub fn merge_record_delta(
                 } else {
                     // Unstructured text results: only flag conflict if both have numbers and no metric labels
                     if numbers_disagree(&ex.result, &inc.result) {
-                        report.conflicts.push(RecordConflict {
-                            entity: ex.id.clone(),
-                            metric: ex.title.clone(),
-                            old_value: ex.result.clone(),
-                            new_value: inc.result.clone(),
-                            source_file: source_file.to_string(),
-                        });
+                        let ck = conflict_key(&ex.id, &ex.title);
+                        match resolutions.get(&ck) {
+                            Some(res) if res.mode == "use_new" => {
+                                ex.result = if !res.chosen_value.is_empty() {
+                                    res.chosen_value.clone()
+                                } else {
+                                    inc.result.clone()
+                                };
+                                report.updated_experiments.push(ex.id.clone());
+                            }
+                            Some(res) if res.mode == "keep_old" => {}
+                            Some(res) if res.mode == "keep_both" => {
+                                let frag = format!("新版 {}: {}", source_file, inc.result.trim());
+                                if !ex.result.contains(&frag) {
+                                    ex.result = format!("{}（{frag}）", ex.result.trim());
+                                    report.updated_experiments.push(ex.id.clone());
+                                }
+                            }
+                            _ => {
+                                report.conflicts.push(RecordConflict {
+                                    entity: ex.id.clone(),
+                                    metric: ex.title.clone(),
+                                    old_value: ex.result.clone(),
+                                    new_value: inc.result.clone(),
+                                    source_file: source_file.to_string(),
+                                });
+                            }
+                        }
                     } else if !ex.result.contains(inc.result.trim()) {
                         ex.result = format!("{}; {}", ex.result.trim(), inc.result.trim());
                         report.updated_experiments.push(ex.id.clone());
@@ -666,6 +767,7 @@ pub fn merge_record_delta(
                 shared_key_names
             };
 
+            let mut both_notes: Vec<String> = Vec::new();
             for inc_row in &inc.rows {
                 let inc_rkey = composite_row_key(&inc.columns, inc_row, &key_names);
                 let row_display = inc_row
@@ -693,19 +795,43 @@ pub fn merge_record_delta(
                         let Some(ex_ci) = ex.columns.iter().position(|c| norm_key(c) == cn) else {
                             continue;
                         };
-                        let old_val = &ex_row[ex_ci];
-                        if is_placeholder_cell(old_val) && !is_placeholder_cell(inc_val) {
+                        let old_val = ex_row[ex_ci].clone();
+                        if is_placeholder_cell(&old_val) && !is_placeholder_cell(inc_val) {
                             ex_row[ex_ci] = inc_val.clone();
                             filled_cells.insert((ex.id.clone(), ri, ex_ci));
                             changed = true;
-                        } else if numbers_disagree(old_val, inc_val) {
-                            report.conflicts.push(RecordConflict {
-                                entity: format!("{} ({})", ex.id, row_display.trim()),
-                                metric: col_name.clone(),
-                                old_value: old_val.clone(),
-                                new_value: inc_val.clone(),
-                                source_file: source_file.to_string(),
-                            });
+                        } else if numbers_disagree(&old_val, inc_val) {
+                            let entity = format!("{} ({})", ex.id, row_display.trim());
+                            let ck = conflict_key(&entity, col_name);
+                            match resolutions.get(&ck) {
+                                Some(res) if res.mode == "use_new" => {
+                                    let pick = if !res.chosen_value.is_empty() {
+                                        res.chosen_value.clone()
+                                    } else {
+                                        inc_val.clone()
+                                    };
+                                    if ex_row[ex_ci] != pick {
+                                        ex_row[ex_ci] = pick;
+                                        changed = true;
+                                    }
+                                }
+                                Some(res) if res.mode == "keep_old" => {}
+                                Some(res) if res.mode == "keep_both" => {
+                                    both_notes.push(format!(
+                                        "並存紀錄：{entity} {col_name} 原值 {old_val}／新版 {inc_val}（{source_file}）"
+                                    ));
+                                    changed = true;
+                                }
+                                _ => {
+                                    report.conflicts.push(RecordConflict {
+                                        entity,
+                                        metric: col_name.clone(),
+                                        old_value: old_val,
+                                        new_value: inc_val.clone(),
+                                        source_file: source_file.to_string(),
+                                    });
+                                }
+                            }
                         }
                     }
                 } else {
@@ -719,6 +845,14 @@ pub fn merge_record_delta(
                     }
                     ex.rows.push(aligned);
                     changed = true;
+                }
+            }
+            for bn in both_notes {
+                if !ex.note.contains(&bn) {
+                    if !ex.note.is_empty() {
+                        ex.note.push_str("；");
+                    }
+                    ex.note.push_str(&bn);
                 }
             }
             if changed {
@@ -918,5 +1052,81 @@ mod tests {
         assert!(dup.is_none());
         let b = save_record_if_new_in(dir.path(), &records, "exp2.md", b"AUC: 0.89").unwrap();
         assert!(b.is_some());
+    }
+
+    #[test]
+    fn conflict_resolutions_produce_three_distinct_data_outcomes() {
+        let make_base = || {
+            let mut s = Session::default();
+            s.tables.push(ResultTable {
+                id: "R1".into(),
+                caption: "Main".into(),
+                columns: vec!["Method".into(), "F1".into()],
+                rows: vec![vec!["Baseline".into(), "0.78".into()]],
+                ..Default::default()
+            });
+            s
+        };
+        let inc = ResultTable {
+            id: String::new(),
+            caption: "Main".into(),
+            columns: vec!["Method".into(), "F1".into()],
+            rows: vec![vec!["Baseline".into(), "0.80".into()]],
+            ..Default::default()
+        };
+        let ck = conflict_key("R1 (Baseline)", "F1");
+
+        // 1. use_new with explicit chosen_value -> overwrites with 0.80 AND a second file 0.82 cannot overwrite 0.80!
+        let mut s_new = make_base();
+        let mut r_new = BTreeMap::new();
+        r_new.insert(
+            ck.clone(),
+            ConflictResolution {
+                mode: "use_new".into(),
+                chosen_value: "0.80".into(),
+                chosen_file: "v2.md".into(),
+            },
+        );
+        let inc_b = ResultTable {
+            id: String::new(),
+            caption: "Main".into(),
+            columns: vec!["Method".into(), "F1".into()],
+            rows: vec![vec!["Baseline".into(), "0.82".into()]],
+            ..Default::default()
+        };
+        let rep1 = merge_record_delta_resolved(&mut s_new, vec![], vec![inc.clone()], "v2.md", &r_new);
+        let rep1b = merge_record_delta_resolved(&mut s_new, vec![], vec![inc_b], "v3.md", &r_new);
+        assert!(rep1.conflicts.is_empty() && rep1b.conflicts.is_empty());
+        assert_eq!(s_new.tables[0].rows[0][1], "0.80");
+
+        // 2. keep_old -> keeps 0.78, no note added
+        let mut s_old = make_base();
+        let mut r_old = BTreeMap::new();
+        r_old.insert(
+            ck.clone(),
+            ConflictResolution {
+                mode: "keep_old".into(),
+                ..Default::default()
+            },
+        );
+        let rep2 = merge_record_delta_resolved(&mut s_old, vec![], vec![inc.clone()], "v2.md", &r_old);
+        assert!(rep2.conflicts.is_empty());
+        assert_eq!(s_old.tables[0].rows[0][1], "0.78");
+        assert!(s_old.tables[0].note.is_empty());
+
+        // 3. keep_both -> keeps 0.78 AND records both values in table note
+        let mut s_both = make_base();
+        let mut r_both = BTreeMap::new();
+        r_both.insert(
+            ck,
+            ConflictResolution {
+                mode: "keep_both".into(),
+                ..Default::default()
+            },
+        );
+        let rep3 = merge_record_delta_resolved(&mut s_both, vec![], vec![inc], "v2.md", &r_both);
+        assert!(rep3.conflicts.is_empty());
+        assert_eq!(s_both.tables[0].rows[0][1], "0.78");
+        assert!(s_both.tables[0].note.contains("0.78") && s_both.tables[0].note.contains("0.80"));
     }
 }

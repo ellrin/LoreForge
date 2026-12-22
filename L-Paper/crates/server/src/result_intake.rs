@@ -1,72 +1,63 @@
-//! Multi-File Incremental Experiment Intake & 3-Route Assessment (`匯入新結果`):
+//! Incremental new-experiment integration via persistent `SkeletonDelta` (`draft/delta.json`).
 //!
-//! 1. `POST /api/papers/{name}/intake/assess` (`pc-record-impact`, `tier:deep`):
-//!    - Strictly read-only: NEVER mutates `.tex` or `draft/session.json`.
-//!    - Deduplicates uploaded `.md`/`.txt`/`.csv`/`.tsv`/`.json` files via `content_hash`.
-//!    - Deterministically extracts tables & runs a dry-run Delta Merge to surface exact post-merge
-//!      `R*` table IDs, numeric conflicts, and missing-value fills without silently overwriting.
-//!    - Maps affected `.tex` paragraphs to existing `para_id`s when a skeleton exists.
-//!    - Computes `FloatBalance` and server-verifies `plot_candidates` readiness against `dry_sess`.
-//!
-//! 2. `POST /api/papers/{name}/intake/execute`:
-//!    - Serialized per paper via an async mutex (`paper_lock`).
-//!    - Mandatory paper snapshot (`snapshots::create_snapshot_in`) + draft archive snapshot
-//!      (`session::snapshot_in`) BEFORE any mutation — aborts cleanly if either fails!
-//!    - Never truncates target paragraphs sent for replacement (`sent_coords` whitelist + verbatim
-//!      re-read conflict check after LLM/plot awaits so concurrent author edits are never overwritten).
-//!    - Rejects blocking `lore-notation` violations and non-whitelisted ops/coords.
-//!    - Inserts `dfig::placeholder` for checked awaiting/failed plots so `\ref{fig:...}` never
-//!      resolves to `??`, and skips duplicate labels already present in `.tex`.
-//!    - Adjusts Track Changes indices accurately across insertions and uses unique batch change IDs.
+//! Guarantees:
+//! - `POST /intake/propose` is 100% READ-ONLY on `draft/session.json` and all `.tex` files.
+//! - Shares `crate::draft::LOCK` and `crate::draft::skeleton::hold(dir, "job")` with skeleton routes.
+//! - Granular `PointPatch` edits preserve untouched steps' `id`, `detail`, `floats`, `sources`, `from`.
+//! - Every numeric conflict generates its own question whose 3 options (`use_new`, `keep_old`, `keep_both`)
+//!   drive genuinely distinct merge outcomes on `apply`.
+//! - `POST /intake/apply` checks idempotency (`applied_delta_ids`), checks target drift (`find_stale_targets`),
+//!   verifies every untouched paragraph's hash before saving, archives `delta.json` immediately after saving
+//!   `session.json`, and spawns selective paragraph rewrite directly on the server.
 
 use axum::{
     extract::{Path as AxPath, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use pc_core::{
-    compose::Prompt,
     draft::{
-        figures::{
-            self as dfig, DataNeed, FigurePlan, FloatReadiness, PlannedFloat,
-            Status as FloatStatus, MOTIVES,
+        delta::{
+            self, DeltaFloatSpec, DeltaOp, DeltaOption, DeltaQuestion, FactUse, PointPatch,
+            RawIntakeFile, SeamWarning, SkeletonDelta,
         },
-        intake::{extract_numbers, extract_structured_tables, merge_record_delta, RecordConflict},
+        figures::{DataNeed, FigurePlan, FloatReadiness, PlannedFloat, Status as FloatStatus},
+        intake::{
+            conflict_key, extract_numbers, extract_structured_tables, merge_record_delta_resolved,
+            table_content_hash, ConflictResolution, RecordConflict,
+        },
         session::{
             content_hash, draft_dir, save_record_if_new_in, snapshot_in, Experiment, ResultTable,
             Session,
         },
-        skeleton::{self, inventory, Block, Para, Section as SkSection, Skeleton, State as ParaState},
+        skeleton::{
+            self, inventory, Block, Para, Point, Section as SkSection, Skeleton,
+            State as ParaState, Thread,
+        },
     },
+    compose::Prompt,
     meta, open,
     paper::Section as PaperSection,
-    review::{self, Change},
-    todos, venue_blueprints,
+    review, todos, venueprofile,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{draft::autofloats, guard, llm, notation, paper_dir, snapshots, Shared};
+use crate::{draft::autofloats, llm, paper_dir, snapshots, Shared};
 
 pub(crate) fn routes() -> Router<Shared> {
     Router::new()
-        .route("/api/papers/{name}/intake/assess", post(intake_assess))
-        .route("/api/papers/{name}/intake/execute", post(intake_execute))
-}
-
-fn paper_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
-    g.entry(dir.to_path_buf())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+        .route("/api/papers/{name}/intake/delta", get(get_delta))
+        .route("/api/papers/{name}/intake/propose", post(post_propose))
+        .route("/api/papers/{name}/intake/decide", post(post_decide))
+        .route("/api/papers/{name}/intake/apply", post(post_apply))
+        .route("/api/papers/{name}/intake/discard", post(post_discard))
+        .route("/api/papers/{name}/draft/skeleton/distill", post(post_distill))
 }
 
 fn load_session_strict(droot: &Path) -> Result<Session, String> {
@@ -77,490 +68,393 @@ fn load_session_strict(droot: &Path) -> Result<Session, String> {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct IntakeFile {
-    pub filename: String,
-    pub content: String,
-}
-
 #[derive(Debug, Deserialize)]
-pub struct AssessReq {
+pub struct ProposeReq {
     #[serde(default)]
-    pub files: Vec<IntakeFile>,
+    pub files: Vec<RawIntakeFile>,
     #[serde(default)]
     pub note: String,
     #[serde(default = "default_true")]
     pub prefer_plots: bool,
     #[serde(default)]
     pub engine: Option<String>,
+    #[serde(default)]
+    pub force_include_existing: bool,
+    /// When a pending `delta.json` already exists, explicit caller consent is required to replace it.
+    #[serde(default)]
+    pub replace_existing: bool,
+    /// When replacing a pending `delta.json`, carry over its unarchived `raw_files` into this new proposal.
+    #[serde(default)]
+    pub merge_existing_files: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DecideReq {
+    #[serde(default)]
+    pub op_id: Option<String>,
+    /// `"accepted"` | `"rejected"` | `"pending"`
+    #[serde(default)]
+    pub decision: Option<String>,
+    /// Optional new `block_id` / `after_para_id` when repositioning an `insert_para` op.
+    #[serde(default)]
+    pub block_id: Option<String>,
+    #[serde(default)]
+    pub after_para_id: Option<String>,
+    #[serde(default)]
+    pub question_id: Option<String>,
+    #[serde(default)]
+    pub picked: Option<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
+    /// Explicitly clear `custom_note` on a question (Round-3 P1-1).
+    #[serde(default)]
+    pub clear_note: bool,
+    /// Mark a paragraph as referencing an unrelated metric on a conflict question (P0-2 escape hatch).
+    #[serde(default)]
+    pub ignore_para_id: Option<String>,
+    /// Undo a previous `ignore_para_id` mark on a conflict question (Round-4 P1-2).
+    #[serde(default)]
+    pub unignore_para_id: Option<String>,
+    #[serde(default)]
+    pub accept_all: bool,
+    #[serde(default)]
+    pub reject_all: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyReq {
+    #[serde(default = "default_true")]
+    pub build_plots: bool,
+    #[serde(default = "default_true")]
+    pub auto_rewrite: bool,
+    #[serde(default)]
+    pub write_model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DistillReq {
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// Allowed ONLY when `sess.skeleton.is_none()` (never silently wipes an existing skeleton!).
+    #[serde(default)]
+    pub init_from_tex: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct FloatBalance {
-    pub current_tables: usize,
-    pub current_figures: usize,
-    pub current_data_plots: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_tables: Option<[usize; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_figures: Option<[usize; 2]>,
-    #[serde(default)]
-    pub venue_id: String,
+// ── Clean `.tex` -> Folder-Tree Skeleton Builder (preserves `.tex` verbatim!) ──
+
+fn role_from_title(title: &str) -> &'static str {
+    let low = title.to_ascii_lowercase();
+    if low.contains("intro") || title.contains("前言") || title.contains("緒論") {
+        "introduction"
+    } else if low.contains("related") || low.contains("background") || title.contains("相關") {
+        "related"
+    } else if low.contains("method")
+        || low.contains("material")
+        || low.contains("approach")
+        || low.contains("data")
+        || title.contains("方法")
+    {
+        "methods"
+    } else if low.contains("result") || low.contains("experiment") || title.contains("結果") {
+        "results"
+    } else if low.contains("discuss") || title.contains("討論") {
+        "discussion"
+    } else if low.contains("conclu") || title.contains("結論") {
+        "conclusion"
+    } else {
+        "other"
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct PlotCandidate {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub title: String,
-    /// English descriptive caption without result numbers (separate from Chinese `title`).
-    #[serde(default)]
-    pub caption: String,
-    #[serde(default)]
-    pub motive: String,
-    #[serde(default)]
-    pub chart_type: String,
-    #[serde(default)]
-    pub target_section: String,
-    #[serde(default)]
-    pub source_tables: Vec<String>,
-    #[serde(default)]
-    pub complements: Vec<String>,
-    /// `"ready"` | `"awaiting"`
-    #[serde(default)]
-    pub readiness: String,
-    #[serde(default)]
-    pub missing_spec: String,
-    #[serde(default)]
-    pub selected: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct AffectedPara {
-    pub section_index: usize,
-    #[serde(default)]
-    pub section_title: String,
-    pub paragraph_index: usize,
-    #[serde(default)]
-    pub para_id: String,
-    #[serde(default)]
-    pub reason: String,
-    /// `"direct"` | `"downstream"`
-    #[serde(default)]
-    pub severity: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct IntakeAssessment {
-    pub files_new: Vec<String>,
-    pub files_skipped: Vec<String>,
-    pub delta_summary: String,
-    /// `"patch"` | `"revise"` | `"skeleton"`
-    pub recommended_route: String,
-    pub reason_short: String,
-    /// `"unassessed"` | `"unchanged"` | `"strengthened"` | `"weakened"` | `"reversed"` | `"expanded"`
-    pub key_value_verdict: String,
-    pub float_balance: FloatBalance,
-    pub conflicts: Vec<RecordConflict>,
-    pub affected_paras: Vec<AffectedPara>,
-    pub plot_candidates: Vec<PlotCandidate>,
-    pub extracted_experiments: Vec<Experiment>,
-    pub extracted_tables: Vec<ResultTable>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-    pub has_skeleton: bool,
-    pub model_used: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ExecuteReq {
-    /// `"patch"` | `"revise"` | `"skeleton"`
-    pub route: String,
-    #[serde(default)]
-    pub files: Vec<IntakeFile>,
-    #[serde(default)]
-    pub selected_plots: Vec<PlotCandidate>,
-    #[serde(default)]
-    pub extracted_experiments: Vec<Experiment>,
-    #[serde(default)]
-    pub extracted_tables: Vec<ResultTable>,
-    #[serde(default)]
-    pub affected_paras: Vec<AffectedPara>,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default)]
-    pub engine: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct LlmAssessOut {
-    #[serde(default)]
-    delta_summary: String,
-    #[serde(default)]
-    recommended_route: String,
-    #[serde(default)]
-    reason_short: String,
-    #[serde(default)]
-    key_value_verdict: String,
-    #[serde(default)]
-    affected_paras: Vec<AffectedPara>,
-    #[serde(default)]
-    plot_candidates: Vec<PlotCandidate>,
-    #[serde(default)]
-    experiments: Vec<Experiment>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct LlmEditOut {
-    #[serde(default)]
-    edits: Vec<LlmEditItem>,
-}
-
-#[derive(Debug, Deserialize, Default, Clone)]
-struct LlmEditItem {
-    #[serde(default)]
-    section_index: usize,
-    #[serde(default)]
-    paragraph_index: usize,
-    #[serde(default)]
-    op: String,
-    #[serde(default)]
-    after: String,
-    #[serde(default)]
-    reason: String,
-}
-
-fn extract_json_object(raw: &str) -> Option<&str> {
-    let s = raw.trim();
-    let s = s
-        .strip_prefix("```json")
-        .or_else(|| s.strip_prefix("```"))
-        .map(str::trim)
-        .unwrap_or(s);
-    let s = s.strip_suffix("```").map(str::trim).unwrap_or(s);
-    let start = s.find('{')?;
-    let end = s.rfind('}')?;
-    (end > start).then_some(&s[start..=end])
-}
-
-/// Detect standalone `999` numeric placeholder tokens without false-matching years (`1999`),
-/// decimals (`0.999`), or citation keys (`\cite{wang1999}`).
-pub fn has_placeholder_999(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut i = 0;
-    while i + 3 <= n {
-        if &bytes[i..i + 3] == b"999" {
-            let prev_ok = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'.' && bytes[i - 1] != b'_');
-            let next_ok = i + 3 == n
-                || (!bytes[i + 3].is_ascii_alphanumeric() && bytes[i + 3] != b'_');
-            if prev_ok && next_ok {
-                return true;
-            }
+/// True ONLY when the ENTIRE block is a standalone float environment (no trailing prose!).
+fn is_float_only_block(p: &str) -> bool {
+    let t = p.trim();
+    for env in ["figure*", "figure", "table*", "table", "algorithm*", "algorithm", "sidewaystable*", "sidewaystable", "sidewaysfigure*", "sidewaysfigure"] {
+        let open = format!("\\begin{{{env}}}");
+        let close = format!("\\end{{{env}}}");
+        if t.starts_with(&open) && t.ends_with(&close) {
+            return true;
         }
-        i += 1;
     }
     false
 }
 
-fn extract_all_labels(tex: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = tex;
-    while let Some(i) = rest.find("\\label{") {
-        rest = &rest[i + 7..];
-        if let Some(end) = rest.find('}') {
-            let lbl = rest[..end].trim();
-            if !lbl.is_empty() && !out.iter().any(|x| x == lbl) {
-                out.push(lbl.to_string());
-            }
-            rest = &rest[end + 1..];
+#[derive(Debug, Clone)]
+struct ParsedHeading {
+    /// `2` for `\subsection[*]`, `3` for `\subsubsection[*]`.
+    level: u8,
+    title: String,
+    /// Exact verbatim LaTeX directive (including `*`, `[short]`, `{title}`, and any trailing `\label{...}`).
+    raw: String,
+}
+
+/// Extract ALL leading `\subsection[*][short]{long}` / `\subsubsection[*][short]{long}` commands
+/// (including optional `\label{...}`) as structured `ParsedHeading`s without losing hierarchy, stars,
+/// short titles, or labels (P0-5).
+fn split_leading_headings(raw: &str) -> (Vec<ParsedHeading>, String) {
+    let mut rest = raw.trim();
+    let mut headings: Vec<ParsedHeading> = Vec::new();
+
+    loop {
+        let (cmd_len, level) = if rest.starts_with("\\subsubsection*") {
+            ("\\subsubsection*".len(), 3u8)
+        } else if rest.starts_with("\\subsubsection") {
+            ("\\subsubsection".len(), 3u8)
+        } else if rest.starts_with("\\subsection*") {
+            ("\\subsection*".len(), 2u8)
+        } else if rest.starts_with("\\subsection") {
+            ("\\subsection".len(), 2u8)
         } else {
             break;
-        }
-    }
-    out
-}
-
-fn is_float_label(lbl: &str) -> bool {
-    lbl.starts_with("fig:") || lbl.starts_with("tab:") || lbl.starts_with("alg:")
-}
-
-fn extract_float_refs(tex: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = tex;
-    while let Some(i) = rest.find("\\ref{") {
-        rest = &rest[i + 5..];
-        if let Some(end) = rest.find('}') {
-            let lbl = rest[..end].trim();
-            if is_float_label(lbl) && !out.iter().any(|x| x == lbl) {
-                out.push(lbl.to_string());
+        };
+        let start_slice = rest;
+        let mut after = rest[cmd_len..].trim_start();
+        if after.starts_with('[') {
+            if let Some(close_br) = find_matching_delim(after, b'[', b']') {
+                after = after[close_br + 1..].trim_start();
+            } else {
+                break;
             }
-            rest = &rest[end + 1..];
-        } else {
+        }
+        if !after.starts_with('{') {
             break;
         }
-    }
-    out
-}
-
-fn extract_cites(tex: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = tex;
-    while let Some(i) = rest.find("\\cite") {
-        let after = &rest[i + 5..];
-        let brace = after
-            .strip_prefix('{')
-            .or_else(|| after.strip_prefix("t{"))
-            .or_else(|| after.strip_prefix("p{"));
-        if let Some(inside) = brace {
-            if let Some(end) = inside.find('}') {
-                for key in inside[..end].split(',').map(str::trim).filter(|k| !k.is_empty()) {
-                    if !out.iter().any(|x| x == key) {
-                        out.push(key.to_string());
-                    }
-                }
-                rest = &inside[end + 1..];
-                continue;
-            }
-        }
-        rest = after;
-    }
-    out
-}
-
-fn paper_has_label(sections: &[PaperSection], label: &str) -> bool {
-    let needle = format!("\\label{{{label}}}");
-    sections
-        .iter()
-        .any(|s| s.paragraphs.iter().any(|p| p.contains(&needle)))
-}
-
-/// Compute current table/figure counts from `.tex` + `Session` against venue blueprint bounds.
-pub fn compute_float_balance(
-    ws: Option<&Path>,
-    venue_id: &str,
-    sections: &[PaperSection],
-    sess: &Session,
-) -> FloatBalance {
-    let mut current_tables = 0usize;
-    let mut current_figures = 0usize;
-    let mut seen_labels = BTreeSet::new();
-    for sec in sections {
-        for p in &sec.paragraphs {
-            let t = p.trim();
-            let labels = extract_all_labels(t);
-            if t.contains("\\begin{table") {
-                current_tables += 1;
-                seen_labels.extend(labels);
-            } else if t.contains("\\begin{figure") {
-                current_figures += 1;
-                seen_labels.extend(labels);
-            }
-        }
-    }
-    let mut current_data_plots = 0usize;
-    if let Some(plan) = &sess.figures {
-        for it in &plan.items {
-            if !it.kept() {
-                continue;
-            }
-            if it.tool == "plot" {
-                current_data_plots += 1;
-            }
-            if !it.label.is_empty() && !seen_labels.contains(&it.label) {
-                if it.kind == "table" {
-                    current_tables += 1;
-                } else {
-                    current_figures += 1;
+        let Some(end_brace) = find_matching_delim(after, b'{', b'}') else {
+            break;
+        };
+        let title = after[1..end_brace].trim().to_string();
+        let after_title_offset = (after.as_ptr() as usize - start_slice.as_ptr() as usize) + end_brace + 1;
+        let mut raw_end = after_title_offset;
+        let mut tail = &start_slice[after_title_offset..];
+        let trimmed_tail = tail.trim_start();
+        if let Some(after_lbl) = trimmed_tail.strip_prefix("\\label") {
+            let after_lbl_t = after_lbl.trim_start();
+            if after_lbl_t.starts_with('{') {
+                if let Some(lb_end) = find_matching_delim(after_lbl_t, b'{', b'}') {
+                    raw_end = (after_lbl_t.as_ptr() as usize - start_slice.as_ptr() as usize) + lb_end + 1;
+                    tail = &start_slice[raw_end..];
                 }
             }
         }
+        let raw_cmd = start_slice[..raw_end].trim().to_string();
+        headings.push(ParsedHeading {
+            level,
+            title,
+            raw: raw_cmd,
+        });
+        rest = tail.trim_start();
     }
-    let mut target_tables = None;
-    let mut target_figures = None;
-    if let Some(ws_path) = ws {
-        if !venue_id.trim().is_empty() {
-            let pack = venue_blueprints::load(ws_path, venue_id);
-            if pack.float_motives.bounds.tables[1] > 0 {
-                target_tables = Some(pack.float_motives.bounds.tables);
-            }
-            if pack.float_motives.bounds.total_figures[1] > 0 {
-                target_figures = Some(pack.float_motives.bounds.total_figures);
-            }
-            if target_tables.is_none() || target_figures.is_none() {
-                if let Some(vp) = pc_core::venueprofile::load(ws_path, venue_id) {
-                    let (f_rng, t_rng) = vp.float_targets();
-                    if f_rng[1] > 0 {
-                        target_figures.get_or_insert(f_rng);
-                    }
-                    if t_rng[1] > 0 {
-                        target_tables.get_or_insert(t_rng);
-                    }
-                }
-            }
-        }
-    }
-    FloatBalance {
-        current_tables,
-        current_figures,
-        current_data_plots,
-        target_tables,
-        target_figures,
-        venue_id: venue_id.to_string(),
-    }
+
+    (headings, rest.to_string())
 }
 
-fn infer_section_role(title: &str) -> String {
-    let lo = title.to_ascii_lowercase();
-    if lo.contains("intro") {
-        "introduction".into()
-    } else if lo.contains("related") || lo.contains("background") {
-        "related".into()
-    } else if lo.contains("method") || lo.contains("material") || lo.contains("approach") {
-        "methods".into()
-    } else if lo.contains("result") || lo.contains("experiment") || lo.contains("eval") {
-        "results".into()
-    } else if lo.contains("discuss") {
-        "discussion".into()
-    } else if lo.contains("conclu") {
-        "conclusion".into()
-    } else {
-        "other".into()
-    }
-}
-
-fn concise_say_from_tex(tex: &str, fallback: &str) -> String {
-    let trimmed = tex.trim();
-    if trimmed.starts_with("\\begin{table") {
-        if let Some(lbl) = extract_all_labels(trimmed).into_iter().next() {
-            return format!("表格：{lbl}");
-        }
-        return "實驗結果表格".into();
-    }
-    if trimmed.starts_with("\\begin{figure") {
-        if let Some(lbl) = extract_all_labels(trimmed).into_iter().next() {
-            return format!("圖表：{lbl}");
-        }
-        return "論文圖表".into();
-    }
-    let first_line = trimmed
-        .replace('\n', " ")
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let short: String = first_line.chars().take(42).collect();
-    if short.is_empty() {
-        fallback.to_string()
-    } else {
-        short
-    }
-}
-
-fn norm_prose(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Match a `.tex` paragraph to its corresponding `para_id` inside an existing `Skeleton`
-/// by verbatim/prefix text or float label overlap — NEVER by raw `.tex` index (since `.tex`
-/// includes float blocks that shift indices relative to a skeleton).
-pub fn match_tex_to_skeleton_para_id(
-    sk: &Skeleton,
-    sec: &PaperSection,
-    tex_para: &str,
-) -> Option<String> {
-    let target_role = infer_section_role(&sec.title);
-    let norm_tex = norm_prose(tex_para);
-    let prefix: String = norm_tex.chars().take(80).collect();
-    let tex_labels: Vec<String> = extract_all_labels(tex_para)
-        .into_iter()
-        .chain(extract_float_refs(tex_para))
-        .filter(|l| is_float_label(l))
-        .collect();
-
-    // 1. Exact or strong prefix match on paragraph text inside matching section role first
-    for same_sec_only in [true, false] {
-        for s in &sk.sections {
-            if same_sec_only && s.role != target_role && !s.title.eq_ignore_ascii_case(&sec.title) {
-                continue;
-            }
-            for b in &s.blocks {
-                for p in &b.paras {
-                    let pt = norm_prose(&p.text);
-                    if !pt.is_empty()
-                        && (pt == norm_tex
-                            || (prefix.len() >= 24 && pt.starts_with(&prefix))
-                            || (pt.len() >= 24 && norm_tex.starts_with(&pt.chars().take(80).collect::<String>())))
-                    {
-                        return Some(p.id.clone());
-                    }
-                }
-            }
-        }
-    }
-    // 2. Fallback: float label match inside matching section role
-    if !tex_labels.is_empty() {
-        for s in &sk.sections {
-            if s.role != target_role && !s.title.eq_ignore_ascii_case(&sec.title) {
-                continue;
-            }
-            for b in &s.blocks {
-                for p in &b.paras {
-                    if tex_labels.iter().any(|l| p.floats.contains(l)) {
-                        return Some(p.id.clone());
-                    }
-                }
+fn find_matching_delim(s: &str, open: u8, close: u8) -> Option<usize> {
+    let mut depth = 0usize;
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
             }
         }
     }
     None
 }
 
-/// Reverse-build a `Skeleton` from existing `.tex` sections while preserving every prose paragraph
-/// verbatim (`State::Text`) and allocating all IDs through `sk.new_id(...)` so `sk.counters` never
-/// collide on future edits.
-pub fn build_skeleton_from_tex(sections: &[PaperSection], sess: &Session) -> Skeleton {
+/// Extract float references from `\ref{...}`, `\cref{...}`, `\Cref{...}`, `\autoref{...}`, `\eqref{...}`.
+fn extract_float_refs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for cmd in ["\\ref{", "\\cref{", "\\Cref{", "\\autoref{", "\\eqref{"] {
+        let mut rest = text;
+        while let Some(pos) = rest.find(cmd) {
+            rest = &rest[pos + cmd.len()..];
+            let Some(end) = rest.find('}') else { break };
+            for raw_lbl in rest[..end].split(',') {
+                let lbl = raw_lbl.trim();
+                if (lbl.starts_with("fig:") || lbl.starts_with("tab:") || lbl.starts_with("eq:"))
+                    && !out.iter().any(|x| x == lbl)
+                {
+                    out.push(lbl.to_string());
+                }
+            }
+            rest = &rest[end + 1..];
+        }
+    }
+    out
+}
+
+/// Extract citation keys from `\cite{a,b}`, `\citep[...]{a}`, `\citet[...][...]{a}`.
+fn extract_cites(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for cmd in ["\\cite", "\\citep", "\\citet"] {
+        let mut rest = text;
+        while let Some(pos) = rest.find(cmd) {
+            let after_cmd = &rest[pos + cmd.len()..];
+            // Ensure we didn't match `\citet` inside `\cite`
+            if cmd == "\\cite"
+                && after_cmd
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic())
+            {
+                rest = after_cmd;
+                continue;
+            }
+            let mut cur = after_cmd.trim_start();
+            // Skip up to two optional `[...]` arguments
+            for _ in 0..2 {
+                if cur.starts_with('[') {
+                    if let Some(br) = find_matching_delim(cur, b'[', b']') {
+                        cur = cur[br + 1..].trim_start();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if !cur.starts_with('{') {
+                rest = after_cmd;
+                continue;
+            }
+            let Some(end) = find_matching_delim(cur, b'{', b'}') else {
+                break;
+            };
+            for k in cur[1..end].split(',').map(str::trim).filter(|k| !k.is_empty()) {
+                if !out.iter().any(|x| x == k) {
+                    out.push(k.to_string());
+                }
+            }
+            rest = &cur[end + 1..];
+        }
+    }
+    out
+}
+
+/// Word-boundary-safe first sentence fallback (avoids breaking after `et al.`, `Fig.`, `e.g.`, `i.e.`).
+fn clean_sentence_fallback(raw: &str) -> String {
+    let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut sentence = flat.as_str();
+    let abbrevs = ["et al.", "Fig.", "Tab.", "Eq.", "e.g.", "i.e.", "vs.", "Dr.", "No."];
+    let mut search_from = 0usize;
+    while let Some(rel) = flat[search_from..].find(". ") {
+        let end_dot = search_from + rel + 1;
+        let prefix = &flat[..end_dot];
+        if abbrevs.iter().any(|ab| prefix.ends_with(ab)) {
+            search_from = end_dot;
+            continue;
+        }
+        sentence = prefix;
+        break;
+    }
+    if sentence.chars().count() <= 54 {
+        return sentence.to_string();
+    }
+    let mut acc = String::new();
+    for word in sentence.split_whitespace() {
+        if !acc.is_empty() && acc.chars().count() + word.chars().count() + 1 > 50 {
+            break;
+        }
+        if !acc.is_empty() {
+            acc.push(' ');
+        }
+        acc.push_str(word);
+    }
+    if acc.is_empty() {
+        sentence.chars().take(48).collect()
+    } else {
+        format!("{acc}…")
+    }
+}
+
+/// Build a structured `Skeleton` from existing `.tex` sections, splitting `\subsection{...}` cleanly
+/// into `Block` boundaries and NEVER dropping or altering any paragraph prose.
+pub(crate) fn build_skeleton_from_tex(sections: &[PaperSection], sess: &Session) -> Skeleton {
     let mut sk = Skeleton::default();
-    inventory::merge(&mut sk, inventory::fresh(sess, &[]));
-    sk.unused_results = inventory::unused_tables(sess);
-    for sec in sections {
-        let role = infer_section_role(&sec.title);
-        let sid = sk.new_id("s");
-        let bid = sk.new_id("b");
-        let mut paras = Vec::new();
-        for (pi, raw) in sec.paragraphs.iter().enumerate() {
+    let mut sec_idx = 0usize;
+    let mut blk_idx = 0usize;
+    let mut para_idx = 0usize;
+
+    for s in sections {
+        sec_idx += 1;
+        let role = role_from_title(&s.title);
+        let mut blocks: Vec<Block> = Vec::new();
+        let mut cur_headings: Vec<ParsedHeading> = Vec::new();
+        let mut cur_paras: Vec<Para> = Vec::new();
+        let mut saw_float_since_heading = false;
+
+        let flush_block = |blocks: &mut Vec<Block>,
+                           blk_idx: &mut usize,
+                           cur_headings: &mut Vec<ParsedHeading>,
+                           cur_paras: &mut Vec<Para>| {
+            if cur_paras.is_empty() && cur_headings.is_empty() {
+                return;
+            }
+            *blk_idx += 1;
+            let titles: Vec<String> = cur_headings
+                .iter()
+                .map(|h| h.title.clone())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let combined_title = titles.join(" — ");
+            let heading = (!combined_title.is_empty()).then_some(combined_title.clone());
+            let raw_headings: Vec<String> = cur_headings.iter().map(|h| h.raw.clone()).collect();
+            blocks.push(Block {
+                id: format!("b{}", *blk_idx),
+                title: combined_title,
+                heading,
+                raw_headings,
+                purpose: String::new(),
+                of: None,
+                paras: std::mem::take(cur_paras),
+            });
+            cur_headings.clear();
+        };
+
+        for raw in &s.paragraphs {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            // Skip standalone LaTeX float environments as separate prose paragraphs (they live in inventory/floats)
-            if trimmed.starts_with("\\begin{table") || trimmed.starts_with("\\begin{figure") {
+            if is_float_only_block(trimmed) {
+                saw_float_since_heading = true;
                 continue;
             }
-            let pid = sk.new_id("p");
-            let mut floats: Vec<String> = extract_all_labels(trimmed)
-                .into_iter()
-                .filter(|l| is_float_label(l))
-                .collect();
-            for r in extract_float_refs(trimmed) {
-                if !floats.contains(&r) {
-                    floats.push(r);
+            let (parsed_hs, body) = split_leading_headings(trimmed);
+            if !parsed_hs.is_empty() {
+                for ph in parsed_hs {
+                    let should_flush = !cur_paras.is_empty()
+                        || saw_float_since_heading
+                        || cur_headings.last().is_some_and(|prev| ph.level <= prev.level);
+                    if should_flush {
+                        flush_block(&mut blocks, &mut blk_idx, &mut cur_headings, &mut cur_paras);
+                    }
+                    cur_headings.push(ph);
+                    saw_float_since_heading = false;
+                }
+                if body.trim().is_empty() {
+                    continue;
                 }
             }
-            let cites = extract_cites(trimmed);
-            let mut para = Para {
-                id: pid,
+            let prose = if body.trim().is_empty() { trimmed } else { body.trim() };
+            if prose.is_empty() || is_float_only_block(prose) {
+                if is_float_only_block(prose) {
+                    saw_float_since_heading = true;
+                }
+                continue;
+            }
+            para_idx += 1;
+            let floats = extract_float_refs(prose);
+            let cites = extract_cites(prose);
+            let mut p = Para {
+                id: format!("p{para_idx}"),
                 kind: String::new(),
-                say: concise_say_from_tex(trimmed, &format!("{} 第 {} 段", sec.title, pi + 1)),
+                say: clean_sentence_fallback(prose),
                 points: vec![],
                 link_prev: String::new(),
                 link_next: String::new(),
@@ -570,7 +464,7 @@ pub fn build_skeleton_from_tex(sections: &[PaperSection], sess: &Session) -> Ske
                 sources: vec![],
                 pending: vec![],
                 keywords: vec![],
-                text: raw.clone(),
+                text: prose.to_string(),
                 state: ParaState::Text,
                 busy: None,
                 problems: vec![],
@@ -582,85 +476,488 @@ pub fn build_skeleton_from_tex(sections: &[PaperSection], sess: &Session) -> Ske
                 evidence_hash: String::new(),
                 update_badge: String::new(),
             };
-            para.evidence_ids = skeleton::collect_evidence_ids(&para);
-            para.evidence_hash = skeleton::compute_evidence_hash(sess, &para);
-            paras.push(para);
+            p.evidence_ids = skeleton::collect_evidence_ids(&p);
+            cur_paras.push(p);
         }
-        sk.sections.push(SkSection {
-            id: sid,
-            title: sec.title.clone(),
-            role,
-            blocks: vec![Block {
-                id: bid,
-                title: sec.title.clone(),
-                heading: None,
-                purpose: String::new(),
-                of: None,
-                paras,
-            }],
-        });
+
+        flush_block(&mut blocks, &mut blk_idx, &mut cur_headings, &mut cur_paras);
+        if !blocks.is_empty() {
+            sk.sections.push(SkSection {
+                id: format!("s{sec_idx}"),
+                title: s.title.clone(),
+                role: role.into(),
+                blocks,
+            });
+        }
     }
+    inventory::merge(&mut sk, inventory::fresh(sess, &[]));
+    sk.unused_results = inventory::unused_tables(sess);
     sk.ensure_point_ids();
     sk.rev = 1;
     sk
 }
 
-/// Mark ONLY affected paragraphs in `sk` with `update_badge` (`"有更新"` or `"待核"`), matching by
-/// stable `para_id`, `.tex` text lookup, `evidence_hash` diff, or attached float labels — NEVER by
-/// raw float-inclusive `.tex` indices.
-pub fn mark_skeleton_updates(
-    sk: &mut Skeleton,
-    sess: &Session,
-    sections: &[PaperSection],
-    affected: &[AffectedPara],
-    added_plot_labels: &[String],
-) -> usize {
-    let mut badge_by_id: BTreeMap<String, &'static str> = BTreeMap::new();
-    for a in affected {
-        let badge = if a.severity == "downstream" { "待核" } else { "有更新" };
-        let pid = if !a.para_id.trim().is_empty() {
-            Some(a.para_id.clone())
-        } else if let Some(sec) = sections.get(a.section_index) {
-            sec.paragraphs
-                .get(a.paragraph_index)
-                .and_then(|txt| match_tex_to_skeleton_para_id(sk, sec, txt))
-        } else {
-            None
-        };
-        if let Some(id) = pid {
-            // Direct update ("有更新") takes priority over downstream ("待核")
-            badge_by_id
-                .entry(id)
-                .and_modify(|cur| {
-                    if badge == "有更新" {
-                        *cur = "有更新";
-                    }
-                })
-                .or_insert(badge);
-        }
-    }
+fn has_cjk(s: &str) -> bool {
+    s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
 
-    let mut marked = 0usize;
-    for sec in &mut sk.sections {
-        for blk in &mut sec.blocks {
-            for para in &mut blk.paras {
-                let mut hit_badge: Option<&str> = badge_by_id.get(&para.id).copied();
-                if hit_badge.is_none() {
-                    let new_hash = skeleton::compute_evidence_hash(sess, para);
-                    if !para.evidence_hash.is_empty() && para.evidence_hash != new_hash {
-                        hit_badge = Some("有更新");
-                    } else if added_plot_labels.iter().any(|l| para.floats.contains(l)) {
-                        hit_badge = Some("有更新");
-                    }
+/// Detect whether an existing skeleton still has raw undistilled English `say` or raw `\subsection`
+/// paragraphs that would benefit from 1-click Chinese step distillation.
+pub(crate) fn skeleton_needs_distill(sk: &Skeleton) -> bool {
+    let mut total_written = 0usize;
+    let mut undistilled = 0usize;
+    for s in &sk.sections {
+        for b in &s.blocks {
+            for p in &b.paras {
+                let ts = p.say.trim_start();
+                if ts.starts_with("\\subsection") || ts.starts_with("\\subsubsection") {
+                    return true;
                 }
-                if let Some(badge) = hit_badge {
-                    para.update_badge = badge.to_string();
-                    marked += 1;
+                if !p.text.trim().is_empty() {
+                    total_written += 1;
+                    if p.points.is_empty() || !has_cjk(&p.say) {
+                        undistilled += 1;
+                    }
                 }
             }
         }
     }
-    marked
+    total_written > 0 && undistilled * 3 >= total_written
+}
+
+/// Fix any legacy raw `\subsection{...}` paragraphs IN-PLACE without wiping the rest of the skeleton!
+pub(crate) fn repair_raw_subsections_in_place(sk: &mut Skeleton) -> usize {
+    let mut fixed = 0usize;
+    for sec in &mut sk.sections {
+        let mut new_blocks: Vec<Block> = Vec::new();
+        for blk in std::mem::take(&mut sec.blocks) {
+            let mut cur_blk = Block {
+                paras: Vec::new(),
+                ..blk
+            };
+            for mut p in blk.paras {
+                let src = if p.text.trim_start().starts_with("\\subsection")
+                    || p.text.trim_start().starts_with("\\subsubsection")
+                {
+                    p.text.clone()
+                } else if p.say.trim_start().starts_with("\\subsection")
+                    || p.say.trim_start().starts_with("\\subsubsection")
+                {
+                    p.say.clone()
+                } else {
+                    cur_blk.paras.push(p);
+                    continue;
+                };
+                let (parsed_hs, body) = split_leading_headings(&src);
+                if !parsed_hs.is_empty() {
+                    fixed += 1;
+                    let sub_title = parsed_hs
+                        .iter()
+                        .map(|h| h.title.clone())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" — ");
+                    let raw_hs: Vec<String> = parsed_hs.iter().map(|h| h.raw.clone()).collect();
+                    if !cur_blk.paras.is_empty() {
+                        new_blocks.push(cur_blk);
+                        let new_bid = format!("b_fix_{}_{}", sec.id, new_blocks.len() + 1);
+                        cur_blk = Block {
+                            id: new_bid,
+                            title: sub_title.clone(),
+                            heading: (!sub_title.is_empty()).then_some(sub_title),
+                            raw_headings: raw_hs,
+                            purpose: String::new(),
+                            of: None,
+                            paras: Vec::new(),
+                        };
+                    } else {
+                        if cur_blk.heading.is_none() && !sub_title.is_empty() {
+                            cur_blk.heading = Some(sub_title.clone());
+                        }
+                        if cur_blk.title.is_empty() {
+                            cur_blk.title = sub_title;
+                        }
+                        cur_blk.raw_headings.extend(raw_hs);
+                    }
+                    if !body.trim().is_empty() {
+                        let clean_body = body.trim();
+                        p.text = clean_body.to_string();
+                        if !has_cjk(&p.say) || p.say.trim_start().starts_with("\\sub") {
+                            p.say = clean_sentence_fallback(clean_body);
+                        }
+                        cur_blk.paras.push(p);
+                    }
+                } else {
+                    cur_blk.paras.push(p);
+                }
+            }
+            if !cur_blk.paras.is_empty() || new_blocks.is_empty() {
+                new_blocks.push(cur_blk);
+            }
+        }
+        sec.blocks = new_blocks;
+    }
+    fixed
+}
+
+// ── LLM Deserialization Helpers (null-tolerant!) ──
+
+fn de_vec<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_str<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum LlmRawPoint {
+    Plain(String),
+    Rich {
+        #[serde(default, deserialize_with = "de_str")]
+        text: String,
+        #[serde(default, deserialize_with = "de_str")]
+        detail: String,
+        #[serde(default, deserialize_with = "de_vec")]
+        floats: Vec<String>,
+        #[serde(default, deserialize_with = "de_vec")]
+        sources: Vec<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmDistillPara {
+    id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    say: String,
+    #[serde(default, deserialize_with = "de_vec")]
+    points: Vec<LlmRawPoint>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmDistillBlock {
+    id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmDistillOut {
+    #[serde(default, deserialize_with = "de_vec")]
+    blocks: Vec<LlmDistillBlock>,
+    #[serde(default, deserialize_with = "de_vec")]
+    paras: Vec<LlmDistillPara>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmPointPatch {
+    #[serde(default, deserialize_with = "de_str")]
+    op: String,
+    #[serde(default, deserialize_with = "de_str")]
+    point_id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    after_point_id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    text: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    floats: Option<Vec<String>>,
+    #[serde(default)]
+    sources: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmDeltaOp {
+    #[serde(default, deserialize_with = "de_str")]
+    id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    kind: String,
+    #[serde(default, deserialize_with = "de_str")]
+    para_id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    block_id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    after_para_id: String,
+    #[serde(default, deserialize_with = "de_str")]
+    section_title: String,
+    #[serde(default)]
+    after_say: Option<String>,
+    #[serde(default, deserialize_with = "de_vec")]
+    point_patches: Vec<LlmPointPatch>,
+    #[serde(default, deserialize_with = "de_vec")]
+    after_points: Vec<LlmRawPoint>,
+    #[serde(default)]
+    link_prev: Option<String>,
+    #[serde(default)]
+    link_next: Option<String>,
+    #[serde(default)]
+    float_spec: Option<DeltaFloatSpec>,
+    #[serde(default, deserialize_with = "de_vec")]
+    facts: Vec<String>,
+    #[serde(default, deserialize_with = "de_str")]
+    why: String,
+    #[serde(default, deserialize_with = "de_str")]
+    cascade_from: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmDeltaOut {
+    #[serde(default, deserialize_with = "de_str")]
+    summary: String,
+    #[serde(default, deserialize_with = "de_str")]
+    key_value_verdict: String,
+    #[serde(default, deserialize_with = "de_vec")]
+    facts: Vec<FactUse>,
+    #[serde(default, deserialize_with = "de_vec")]
+    ops: Vec<LlmDeltaOp>,
+    #[serde(default, deserialize_with = "de_vec")]
+    questions: Vec<DeltaQuestion>,
+    #[serde(default, deserialize_with = "de_vec")]
+    seam_warnings: Vec<SeamWarning>,
+    #[serde(default, deserialize_with = "de_vec")]
+    experiments: Vec<Experiment>,
+}
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if let Some(start) = trimmed.find('{') {
+        if let Some(end) = trimmed.rfind('}') {
+            if end >= start {
+                return Some(&trimmed[start..=end]);
+            }
+        }
+    }
+    None
+}
+
+/// Strictly filter floats against `allowed_floats` (NEVER empty-bypass!).
+fn convert_raw_points(raw: Vec<LlmRawPoint>, allowed_floats: &BTreeSet<String>) -> Vec<Point> {
+    raw.into_iter()
+        .filter_map(|rp| match rp {
+            LlmRawPoint::Plain(t) => {
+                let text = t.trim().to_string();
+                (!text.is_empty()).then_some(Point {
+                    text,
+                    ..Default::default()
+                })
+            }
+            LlmRawPoint::Rich {
+                text,
+                detail,
+                floats,
+                sources,
+            } => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(Point {
+                    text,
+                    detail: detail.trim().to_string(),
+                    floats: floats
+                        .into_iter()
+                        .filter(|f| allowed_floats.contains(f))
+                        .collect(),
+                    sources,
+                    ..Default::default()
+                })
+            }
+        })
+        .collect()
+}
+
+// ── Float Label Canonicalization, Readiness, & Caption Guard (P0-14, P1-16, P1-18) ──
+
+fn slugify_label(title: &str) -> String {
+    let slug: String = title
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("_");
+    if slug.is_empty() {
+        "new_plot".into()
+    } else {
+        slug
+    }
+}
+
+/// Canonicalize `DeltaFloatSpec` ONCE at proposal time:
+/// - Guarantees non-empty `fig:<slug>` / `tab:<slug>` (never `fig:`!).
+/// - Prevents `add_float` from colliding with existing labels.
+/// - Requires `upgrade_float` to match an existing label (else converts op kind to `"add_float"`).
+/// - Validates English caption (no CJK, no result numbers).
+/// - Attaches `source_table_hashes` and verifies ALL source tables exist with numeric data!
+pub(crate) fn canonicalize_float_spec(
+    fs: &mut DeltaFloatSpec,
+    op_kind: &mut String,
+    existing_labels: &mut BTreeSet<String>,
+    all_tables: &[ResultTable],
+    warnings: &mut Vec<String>,
+) {
+    // P1-2: Check exact raw label against `existing_labels` BEFORE slugifying so `fig:roc-curve`
+    // matches `fig:roc-curve` cleanly on `upgrade_float`!
+    let raw_trimmed = fs.label.trim().to_string();
+    let mut lbl = if op_kind == "upgrade_float" && !raw_trimmed.is_empty() && existing_labels.contains(&raw_trimmed) {
+        raw_trimmed
+    } else {
+        let prefix = if raw_trimmed.starts_with("tab:") {
+            "tab:"
+        } else {
+            "fig:"
+        };
+        let raw_body = raw_trimmed
+            .strip_prefix("fig:")
+            .or_else(|| raw_trimmed.strip_prefix("tab:"))
+            .unwrap_or(&raw_trimmed);
+        let clean_body = slugify_label(if raw_body.is_empty() { &fs.title } else { raw_body });
+        format!("{prefix}{clean_body}")
+    };
+
+    if op_kind == "upgrade_float" && !existing_labels.contains(&lbl) {
+        *op_kind = "add_float".into();
+    }
+    if op_kind != "upgrade_float" && existing_labels.contains(&lbl) {
+        let mut k = 2usize;
+        while existing_labels.contains(&format!("{lbl}_{k}")) {
+            k += 1;
+        }
+        lbl = format!("{lbl}_{k}");
+    }
+    fs.label = lbl.clone();
+    existing_labels.insert(lbl);
+
+    // Caption guard: English only, no result numbers (decimals / percentages / p-values)
+    let cap_bad = fs.caption.trim().is_empty()
+        || has_cjk(&fs.caption)
+        || caption_has_result_numbers(&fs.caption);
+    if cap_bad {
+        if !fs.caption.trim().is_empty() && caption_has_result_numbers(&fs.caption) {
+            warnings.push(format!(
+                "圖表 {} 的圖說含實驗結果數字，已改為不含結果數值的純描述性英文圖說",
+                fs.label
+            ));
+        }
+        let motive_en = match fs.motive.as_str() {
+            "ablation" => "Ablation comparison across model components.",
+            "trend" => "Performance trend across evaluation regimes.",
+            "subgroup" => "Stratified performance comparison across subgroups.",
+            "error" => "Error and failure-mode distribution across cohorts.",
+            "workflow" => "Overview of the proposed methodological workflow.",
+            _ => "Quantitative comparison across evaluated configurations.",
+        };
+        fs.caption = motive_en.into();
+    }
+
+    verify_float_spec_readiness(fs, all_tables);
+}
+
+fn caption_has_result_numbers(cap: &str) -> bool {
+    let nums = extract_numbers(cap);
+    if nums.iter().any(|n| n.fract().abs() > 1e-9) {
+        return true;
+    }
+    cap.contains('%') || cap.to_ascii_lowercase().contains("p <") || cap.to_ascii_lowercase().contains("p=")
+}
+
+/// Strictly require ALL referenced `source_tables` to exist and contain concrete numeric data;
+/// also record `source_table_hashes` so `apply` resolves exact table IDs regardless of merge order!
+pub(crate) fn verify_float_spec_readiness(fs: &mut DeltaFloatSpec, all_tables: &[ResultTable]) {
+    if fs.readiness != "ready" && fs.readiness != "awaiting" {
+        fs.readiness = "awaiting".into();
+    }
+    fs.source_table_hashes.clear();
+    fs.source_table_captions.clear();
+    if fs.source_tables.is_empty() {
+        fs.readiness = "awaiting".into();
+        if fs.missing_spec.trim().is_empty() {
+            fs.missing_spec = "尚缺繪圖所需的結構化實驗數據表".into();
+        }
+        return;
+    }
+
+    let mut missing_ids = Vec::new();
+    for tid in &fs.source_tables {
+        let matched = all_tables.iter().find(|t| t.id == *tid);
+        match matched {
+            Some(t) => {
+                let has_nums = t
+                    .rows
+                    .iter()
+                    .any(|r| r.iter().skip(1).any(|c| !extract_numbers(c).is_empty()));
+                if has_nums {
+                    fs.source_table_hashes.push(table_content_hash(t));
+                    fs.source_table_captions.push(t.caption.trim().to_ascii_lowercase());
+                } else {
+                    missing_ids.push(format!("{tid}（無有效數值）"));
+                }
+            }
+            None => missing_ids.push(tid.clone()),
+        }
+    }
+
+    if !missing_ids.is_empty() {
+        fs.readiness = "awaiting".into();
+        if fs.missing_spec.trim().is_empty() {
+            fs.missing_spec = format!("缺少繪圖來源資料表：{}", missing_ids.join("、"));
+        }
+    }
+}
+
+fn float_spec_to_planned(fs: &DeltaFloatSpec) -> PlannedFloat {
+    let readiness = if fs.readiness == "ready" {
+        FloatReadiness::Ready
+    } else {
+        FloatReadiness::Awaiting
+    };
+    let needs = if readiness == FloatReadiness::Ready || fs.missing_spec.trim().is_empty() {
+        vec![]
+    } else {
+        vec![DataNeed {
+            metric: fs.title.clone(),
+            grouping: fs.chart_type.clone(),
+            stats: String::new(),
+            case_level: false,
+            note: fs.missing_spec.clone(),
+        }]
+    };
+    PlannedFloat {
+        id: String::new(),
+        kind: if fs.label.starts_with("tab:") {
+            "table".into()
+        } else {
+            "figure".into()
+        },
+        label: fs.label.clone(),
+        title: fs.title.clone(),
+        caption: fs.caption.clone(),
+        evidence: fs.source_tables.clone(),
+        tool: if fs.label.starts_with("tab:") {
+            "table".into()
+        } else {
+            "plot".into()
+        },
+        status: FloatStatus::Kept,
+        author_requested: true,
+        motive: fs.motive.clone(),
+        complements: fs.complements.clone(),
+        readiness,
+        needs,
+        ..Default::default()
+    }
 }
 
 fn next_figure_num(items: &[PlannedFloat]) -> usize {
@@ -672,173 +969,1032 @@ fn next_figure_num(items: &[PlannedFloat]) -> usize {
         + 1
 }
 
-fn candidate_to_planned_float(c: &PlotCandidate) -> PlannedFloat {
-    let label = if c.label.trim().is_empty() {
-        let slug = lore_plot::figure::stem_of(&c.title);
-        format!("fig:{slug}")
-    } else if c.label.starts_with("fig:") || c.label.starts_with("tab:") {
-        c.label.trim().to_string()
-    } else {
-        format!("fig:{}", c.label.trim())
-    };
-    let readiness = if c.readiness.eq_ignore_ascii_case("awaiting") {
-        FloatReadiness::Awaiting
-    } else {
-        FloatReadiness::Ready
-    };
-    let needs = if readiness == FloatReadiness::Awaiting && !c.missing_spec.trim().is_empty() {
-        vec![DataNeed {
-            metric: c.title.clone(),
-            grouping: String::new(),
-            stats: String::new(),
-            case_level: false,
-            note: c.missing_spec.trim().to_string(),
-        }]
-    } else {
-        vec![]
-    };
-    // Prefer explicit English caption; fall back to ASCII title or neutral label-derived caption
-    let caption = if !c.caption.trim().is_empty() {
-        c.caption.trim().to_string()
-    } else if c.title.is_ascii() && !c.title.trim().is_empty() {
-        c.title.trim().to_string()
-    } else {
-        format!(
-            "Comparison plot for {}.",
-            label.trim_start_matches("fig:").replace(['-', '_'], " ")
-        )
-    };
-    PlannedFloat {
-        id: String::new(),
-        kind: "figure".into(),
-        label,
-        title: c.title.clone(),
-        caption,
-        supports: c.motive.clone(),
-        motive: c.motive.clone(),
-        question: String::new(),
-        reading_task: String::new(),
-        evidence: c.source_tables.clone(),
-        tool: "plot".into(),
-        options: if c.chart_type.trim().is_empty() {
-            vec![]
-        } else {
-            vec![c.chart_type.clone()]
-        },
-        chosen: None,
-        own: String::new(),
-        pending: vec![],
-        existing: String::new(),
-        status: FloatStatus::Kept,
-        readiness,
-        needs,
-        complements: c.complements.clone(),
-        basis: "author_requested".into(),
-        author_requested: true,
-        plot_review: None,
-        ..Default::default()
-    }
-}
+// ── Programmatic Numeric Grounding Check (P0-12) ──
 
-fn upsert_selected_plots_into_session(sess: &mut Session, selected: &[PlotCandidate]) -> Vec<String> {
-    let mut added_labels = Vec::new();
-    let plan = sess.figures.get_or_insert_with(FigurePlan::default);
-    for c in selected {
-        let mut pf = candidate_to_planned_float(c);
-        let lbl = pf.label.clone();
-        if let Some(existing) = plan.items.iter_mut().find(|x| x.label == lbl) {
-            existing.status = FloatStatus::Kept;
-            existing.author_requested = true;
-            existing.readiness = pf.readiness;
-            if !pf.evidence.is_empty() {
-                existing.evidence = pf.evidence;
+fn collect_grounded_numbers(raw_files: &[RawIntakeFile], sess: &Session, extra_text: &str) -> Vec<f64> {
+    let mut nums = Vec::new();
+    for f in raw_files {
+        nums.extend(extract_numbers(&f.content));
+    }
+    for t in &sess.tables {
+        for r in &t.rows {
+            for c in r {
+                nums.extend(extract_numbers(c));
             }
-            if !pf.complements.is_empty() {
-                existing.complements = pf.complements;
-            }
-            if !pf.motive.is_empty() {
-                existing.motive = pf.motive;
-            }
-            if !pf.needs.is_empty() {
-                existing.needs = pf.needs;
-            }
-        } else {
-            pf.id = format!("F{}", next_figure_num(&plan.items));
-            plan.items.push(pf);
         }
-        added_labels.push(lbl);
     }
-    added_labels
+    for e in &sess.experiments {
+        nums.extend(extract_numbers(&e.result));
+    }
+    nums.extend(extract_numbers(extra_text));
+    nums
 }
 
-fn scan_deterministic_affected(sections: &[PaperSection], sk: Option<&Skeleton>) -> Vec<AffectedPara> {
+/// Returns any metric-like numbers in `candidate` that cannot be matched (within 1e-4 or %/100 scale)
+/// against `grounded`. Small integers 0..=10 (e.g. "3 stages", "5-fold") are exempt.
+pub(crate) fn find_ungrounded_numbers(candidate: &str, grounded: &[f64]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for v in extract_numbers(candidate) {
+        if (v - 999.0).abs() < 1e-6 {
+            continue;
+        }
+        if v.fract().abs() < 1e-9 && (0.0..=10.0).contains(&v) {
+            continue;
+        }
+        let ok = grounded.iter().any(|&g| {
+            let tol = 1e-4_f64.max(g.abs() * 1e-3);
+            let tol_pct = 1e-4_f64.max((v * 100.0).abs() * 1e-3);
+            (v - g).abs() <= tol
+                || (v * 100.0 - g).abs() <= tol_pct
+                || (v / 100.0 - g).abs() <= 1e-4_f64.max((v / 100.0).abs() * 1e-3)
+        });
+        if !ok {
+            let s = if v.fract().abs() < 1e-9 {
+                format!("{}", v as i64)
+            } else {
+                format!("{v}")
+            };
+            if !bad.contains(&s) {
+                bad.push(s);
+            }
+        }
+    }
+    bad
+}
+
+// ── File Budgeting Without Silent Truncation (P0-11) ──
+
+/// Prepare uploaded files for LLM prompt without silently dropping data:
+/// - Files <= 12,000 chars sent verbatim.
+/// - Larger files extract ALL headings, ALL tables, ALL lines with numbers/metrics, plus head & tail,
+///   and explicitly log into `truncated_files` if any prose lines were omitted.
+pub(crate) fn prepare_files_for_prompt(
+    files: &[RawIntakeFile],
+) -> (String, Vec<String>) {
+    const PER_FILE_VERBATIM: usize = 12_000;
+    const PER_FILE_CONDENSED: usize = 12_000;
+    const TOTAL_BUDGET: usize = 42_000;
+
+    let mut blob = String::new();
+    let mut truncated_files = Vec::new();
+
+    for f in files {
+        let total_chars = f.content.chars().count();
+        let remaining = TOTAL_BUDGET.saturating_sub(blob.chars().count());
+        if remaining < 1200 {
+            truncated_files.push(format!(
+                "{}（全文 {} 字，因總長度上限僅納入已解析之結構化資料表）",
+                f.filename, total_chars
+            ));
+            continue;
+        }
+        if total_chars <= PER_FILE_VERBATIM && total_chars <= remaining {
+            blob.push_str(&format!("\n### FILE: {}\n{}\n", f.filename, f.content));
+            continue;
+        }
+        // Priority-ordered retention:
+        // Tier 1 (ALWAYS retained): headings, markdown tables (`|`), and last 20 lines (tail results)
+        // Tier 2 (fills remaining budget): first 20 lines + lines with decimals/metrics
+        let cap = remaining.min(PER_FILE_CONDENSED);
+        let lines: Vec<&str> = f.content.lines().collect();
+        let mut selected = vec![false; lines.len()];
+        let mut used = 0usize;
+        for (idx, line) in lines.iter().enumerate() {
+            let t = line.trim();
+            let tier1 = t.starts_with('#') || t.contains('|') || idx + 20 >= lines.len();
+            if tier1 && used + line.chars().count() + 1 <= cap {
+                selected[idx] = true;
+                used += line.chars().count() + 1;
+            }
+        }
+        for (idx, line) in lines.iter().enumerate() {
+            if selected[idx] {
+                continue;
+            }
+            let t = line.trim();
+            let tier2 = idx < 20
+                || t.contains('\t')
+                || t.contains(',')
+                || extract_numbers(t).iter().any(|n| n.fract().abs() > 1e-9);
+            if tier2 && used + line.chars().count() + 1 <= cap {
+                selected[idx] = true;
+                used += line.chars().count() + 1;
+            }
+        }
+        let mut kept = String::new();
+        let mut omitted_data_lines = 0usize;
+        for (idx, line) in lines.iter().enumerate() {
+            if selected[idx] {
+                kept.push_str(line);
+                kept.push('\n');
+            } else {
+                let t = line.trim();
+                // Round-3 P1-7: count ANY omitted line containing numbers (including integers like `n = 312`!)
+                if t.contains('|') || t.contains('\t') || !extract_numbers(t).is_empty() {
+                    omitted_data_lines += 1;
+                }
+            }
+        }
+        let sent_chars = kept.chars().count();
+        if omitted_data_lines > 0 {
+            truncated_files.push(format!(
+                "{}（全文 {} 字，送出 {} 字；因長度上限有 {} 行表格／數值未送入模型，請留意補查）",
+                f.filename, total_chars, sent_chars, omitted_data_lines
+            ));
+            blob.push_str(&format!(
+                "\n### FILE: {} (TRUNCATED from {} to {} chars; {} numeric/table lines omitted)\n{}\n",
+                f.filename, total_chars, sent_chars, omitted_data_lines, kept
+            ));
+        } else {
+            truncated_files.push(format!(
+                "{}（全文 {} 字，已摘錄標題、全部表格與含數值行共 {} 字，略過純敘述文字）",
+                f.filename, total_chars, sent_chars
+            ));
+            blob.push_str(&format!(
+                "\n### FILE: {} (condensed from {} chars; narrative prose trimmed)\n{}\n",
+                f.filename, total_chars, kept
+            ));
+        }
+    }
+    (blob, truncated_files)
+}
+
+/// Extract ALL sentences from `text` containing numbers (never truncated mid-paragraph!), plus
+/// claim/method sentences so conflict detection sees every factual claim even past char 360.
+fn extract_prose_facts(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return String::new();
+    }
+    let mut numeric_sents = Vec::new();
+    let mut claim_sents = Vec::new();
+    for sent in flat.split(". ") {
+        let s = sent.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if !extract_numbers(s).is_empty() {
+            numeric_sents.push(s);
+            continue;
+        }
+        let low = s.to_ascii_lowercase();
+        let has_signal = low.contains("outperform")
+            || low.contains("superior")
+            || low.contains("consistent")
+            || low.contains("significant")
+            || low.contains("baseline")
+            || low.contains("fold")
+            || low.contains("cohort")
+            || low.contains("exclud")
+            || low.contains("includ")
+            || low.contains("limit");
+        if has_signal {
+            claim_sents.push(s);
+        }
+    }
+    let mut out = numeric_sents.join(". ");
+    for cs in claim_sents {
+        if out.chars().count() > 800 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(". ");
+        }
+        out.push_str(cs);
+    }
+    if out.is_empty() {
+        flat.chars().take(240).collect()
+    } else {
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NumTok {
+    val: f64,
+    pct: bool,
+    has_decimal: bool,
+    is_sci: bool,
+    decimals: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Compute byte ranges inside LaTeX reference/citation/label commands (`\ref{...}`, `\cref{...}`,
+/// `\eqref{...}`, `\cite...{...}`, `\label{...}`) so numbers like `\ref{fig:3}` are NEVER extracted (Round-6 P0-3!).
+fn latex_ref_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for cmd in [
+        "\\ref", "\\cref", "\\Cref", "\\autoref", "\\eqref", "\\label", "\\cite", "\\citep", "\\citet",
+    ] {
+        let mut from = 0usize;
+        while let Some(rel) = text[from..].find(cmd) {
+            let start = from + rel;
+            let after_cmd = &text[start + cmd.len()..];
+            if after_cmd.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic()) {
+                from = start + cmd.len();
+                continue;
+            }
+            let mut cur = after_cmd.trim_start();
+            for _ in 0..2 {
+                if cur.starts_with('[') {
+                    if let Some(br) = find_matching_delim(cur, b'[', b']') {
+                        cur = cur[br + 1..].trim_start();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if cur.starts_with('{') {
+                if let Some(end_brace) = find_matching_delim(cur, b'{', b'}') {
+                    let abs_end = (cur.as_ptr() as usize - text.as_ptr() as usize) + end_brace + 1;
+                    ranges.push((start, abs_end));
+                    from = abs_end;
+                    continue;
+                }
+            }
+            from = start + cmd.len();
+        }
+    }
+    ranges
+}
+
+/// Parse complete numeric tokens (supporting thousands commas like `1,024`, scientific notation like `1e-4`,
+/// decimals, and `%` / `\%`) while excluding LaTeX `\ref{...}`/`\cite{...}`/`\label{...}` and hyphenated
+/// proper-noun/model identifiers like `COVID-19`, `ResNet-50`, `GPT-4` (Round-6 P0-3!).
+fn extract_number_tokens(text: &str) -> Vec<NumTok> {
+    let skip_ranges = latex_ref_ranges(text);
+    let in_skip = |pos: usize| skip_ranges.iter().any(|&(s, e)| pos >= s && pos < e);
+    let bytes = text.as_bytes();
     let mut out = Vec::new();
-    for (si, sec) in sections.iter().enumerate() {
-        for (pi, p) in sec.paragraphs.iter().enumerate() {
-            if has_placeholder_999(p) || p.contains("\\pending") {
-                let para_id = sk
-                    .and_then(|k| match_tex_to_skeleton_para_id(k, sec, p))
-                    .unwrap_or_default();
-                out.push(AffectedPara {
-                    section_index: si,
-                    section_title: sec.title.clone(),
-                    paragraph_index: pi,
-                    para_id,
-                    reason: "含待補佔位數值（999 / \\pending）".into(),
-                    severity: "direct".into(),
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if in_skip(i) {
+            i += 1;
+            continue;
+        }
+        // Round-6 P0-3: Skip hyphenated proper-noun/model suffixes like `COVID-19`, `ResNet-50`, `GPT-4`!
+        let preceded_by_letter_hyphen = (bytes[i] == b'-'
+            && i > 0
+            && bytes[i - 1].is_ascii_alphabetic()
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit())
+            || (bytes[i].is_ascii_digit()
+                && i >= 2
+                && bytes[i - 1] == b'-'
+                && bytes[i - 2].is_ascii_alphabetic());
+        if preceded_by_letter_hyphen {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.') {
+                i += 1;
+            }
+            continue;
+        }
+
+        let is_sign = (bytes[i] == b'-' || bytes[i] == b'+')
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.'));
+        let is_digit = bytes[i].is_ascii_digit()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.'));
+        if is_sign || is_digit {
+            let start = i;
+            if is_sign {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            // Consume thousands groups `,ddd`
+            while i + 3 < bytes.len()
+                && bytes[i] == b','
+                && bytes[i + 1].is_ascii_digit()
+                && bytes[i + 2].is_ascii_digit()
+                && bytes[i + 3].is_ascii_digit()
+                && (i + 4 >= bytes.len() || !bytes[i + 4].is_ascii_digit())
+            {
+                i += 4;
+            }
+            let mut has_decimal = false;
+            let mut decimals = 0usize;
+            if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                has_decimal = true;
+                i += 1;
+                let frac_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                decimals = i - frac_start;
+            }
+            // Round-5 P0-1: Scientific notation (`1e-4`, `3.2E+5`, `1e4`) as ONE token!
+            let mut is_sci = false;
+            if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+                let mut j = i + 1;
+                if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+                    j += 1;
+                }
+                let exp_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > exp_start && (j >= bytes.len() || !bytes[j].is_ascii_alphabetic()) {
+                    i = j;
+                    is_sci = true;
+                    has_decimal = true;
+                }
+            }
+            let num_end = i;
+            if num_end < bytes.len() && bytes[num_end].is_ascii_alphabetic() {
+                continue;
+            }
+            let clean_num = text[start..num_end].replace(',', "");
+            if let Ok(val) = clean_num.parse::<f64>() {
+                let mut end = num_end;
+                let mut pct = false;
+                let after = &text[num_end..];
+                if after.starts_with('%') {
+                    pct = true;
+                    end = num_end + 1;
+                } else if after.starts_with("\\%") {
+                    pct = true;
+                    end = num_end + 2;
+                } else if after.starts_with(" %") {
+                    pct = true;
+                    end = num_end + 2;
+                }
+                out.push(NumTok {
+                    val,
+                    pct,
+                    has_decimal,
+                    is_sci,
+                    decimals,
+                    start,
+                    end,
                 });
             }
+        } else {
+            i += 1;
         }
     }
     out
 }
 
-fn build_compact_paper_summary(sections: &[PaperSection]) -> String {
-    let mut out = String::new();
-    for (si, sec) in sections.iter().enumerate() {
-        out.push_str(&format!("\n### Section [{si}] {}\n", sec.title));
-        for (pi, p) in sec.paragraphs.iter().enumerate() {
-            let trimmed = p.trim();
-            let tag = if trimmed.starts_with("\\begin{table") {
-                "TABLE"
-            } else if trimmed.starts_with("\\begin{figure") {
-                "FIGURE"
+/// Whole-word case-insensitive substring matcher (UTF-8 safe; `"Ours"` NEVER matches `"hours"`!) (Round-6 P0-4 & P1-1).
+fn text_contains_whole_word(text: &str, word: &str) -> bool {
+    let w = word.trim();
+    if w.is_empty() {
+        return false;
+    }
+    let low_text = text.to_ascii_lowercase();
+    let low_w = w.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(rel) = low_text[from..].find(&low_w) {
+        let s = from + rel;
+        let e = s + low_w.len();
+        let left_ok = s == 0 || !low_text.as_bytes()[s - 1].is_ascii_alphanumeric();
+        let right_ok = e == low_text.len() || !low_text.as_bytes()[e].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        from = s + low_text[s..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Compare two numeric tokens strictly at displayed precision (P0-4 + Round-5 P0-1).
+fn num_toks_equal(a: &NumTok, b: &NumTok) -> bool {
+    if a.pct == b.pct {
+        if a.is_sci || b.is_sci {
+            let scale = a.val.abs().max(b.val.abs());
+            return (a.val - b.val).abs() <= scale * 1e-6 + 1e-15;
+        }
+        if !a.has_decimal && !b.has_decimal {
+            return (a.val - b.val).abs() < 1e-9;
+        }
+        let max_dec = a.decimals.max(b.decimals) as i32;
+        let tol = 10_f64.powi(-max_dec) * 0.25 + 1e-9;
+        (a.val - b.val).abs() <= tol
+    } else {
+        let (pct_tok, dec_tok) = if a.pct { (a, b) } else { (b, a) };
+        let scaled = dec_tok.val * 100.0;
+        let eff_dec = pct_tok.decimals.max(dec_tok.decimals.saturating_sub(2)) as i32;
+        let tol = 10_f64.powi(-eff_dec) * 0.45 + 1e-9;
+        (pct_tok.val - scaled).abs() <= tol
+    }
+}
+
+/// Returns leading comparator (`<=`, `>=`, `\leq`, `\geq`, `\le`, `\ge`, `$<$`, `$>$`, `≤`, `≥`, `<`, `>`, `=`)
+/// and remainder of `val` (Round-5 P0-1 + Round-6 P1-4).
+fn split_leading_comparator(val: &str) -> (&str, &str) {
+    let t = val.trim();
+    for cmp in ["<=", ">=", "\\leq", "\\geq", "\\le", "\\ge", "$<$", "$>$", "≤", "≥", "<", ">", "="] {
+        if let Some(rest) = t.strip_prefix(cmp) {
+            return (cmp, rest.trim_start());
+        }
+    }
+    ("", t)
+}
+
+/// True ONLY when removing all numeric tokens (and confidence-level tags like `95% CI`) from `val` leaves solely
+/// allowed numeric punctuation (`() [] ± \pm - – — , ; / % < > ≤ ≥ =` and whitespace).
+fn is_pure_numeric_expression(val: &str, toks: &[NumTok]) -> bool {
+    if toks.is_empty() {
+        return false;
+    }
+    let mut rem = String::new();
+    let mut cur = 0usize;
+    for t in toks {
+        if t.start > cur {
+            rem.push_str(&val[cur..t.start]);
+        }
+        cur = t.end;
+    }
+    if cur < val.len() {
+        rem.push_str(&val[cur..]);
+    }
+    let cleaned = rem
+        .replace("\\pm", "")
+        .replace("\\leq", "")
+        .replace("\\geq", "")
+        .replace("\\le", "")
+        .replace("\\ge", "")
+        .replace("$<$", "")
+        .replace("$>$", "")
+        .replace("\\%", "");
+    cleaned.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')' | '[' | ']' | '±' | '-' | '–' | '—' | ',' | ';' | '/' | '%' | '<' | '>' | '≤' | '≥' | '='
+            )
+    })
+}
+
+/// Check that the gap between two consecutive tokens in a composite value contains ONLY valid composite delimiters.
+fn is_valid_composite_gap(gap: &str) -> bool {
+    if gap.chars().count() > 24 || gap.contains('\n') || gap.contains(". ") || gap.contains('、') {
+        return false;
+    }
+    let low = gap.to_ascii_lowercase();
+    let stripped = low
+        .replace("\\pm", "")
+        .replace("95% bootstrap ci", "")
+        .replace("95% ci", "")
+        .replace("95\\% ci", "")
+        .replace("90% ci", "")
+        .replace("99% ci", "")
+        .replace("ci", "")
+        .replace("to", "")
+        .replace("sd", "")
+        .replace("iqr", "");
+    stripped.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(c, '(' | ')' | '[' | ']' | '±' | '-' | '–' | '—' | ',' | ';' | '/' | ':' | '~')
+    })
+}
+
+/// True when a `%` token in `text` is a confidence-level label (`95% CI`, `95% bootstrap CI`, `95% confidence`,
+/// `95% 信賴區間`), using whole-word checks so `78% cirrhosis` is NOT falsely excluded (Round-6 P1-3!).
+fn is_confidence_level_percent(text: &str, tok: &NumTok) -> bool {
+    if !tok.pct {
+        return false;
+    }
+    let after = text[tok.end..].trim_start();
+    let head: String = after.chars().take(28).collect();
+    let head_low = head.to_ascii_lowercase();
+    let starts_ci_word = head_low == "ci"
+        || head_low
+            .strip_prefix("ci")
+            .is_some_and(|r| r.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric()));
+    starts_ci_word
+        || head_low.starts_with("bootstrap ci")
+        || head_low.starts_with("confidence")
+        || head_low.starts_with("credible")
+        || head.starts_with("信賴區間")
+        || head.starts_with("置信區間")
+}
+
+/// Find ALL exact non-overlapping byte spans `(start, end, is_pct_span, had_comparator)` where `value` occurs in `text`:
+/// - Confidence-level tokens (`95% CI`) are filtered out from BOTH value & text BEFORE composite matching (Round-6 P0-5!).
+/// - Non-numeric or mixed values (e.g. `ResNet-50`) use UTF-8-safe whole-literal boundary matching (Round-6 P1-1!).
+fn find_value_matches(text: &str, value: &str) -> Vec<(usize, usize, bool, bool)> {
+    let val = value.trim();
+    if val.is_empty() {
+        return Vec::new();
+    }
+    let (lead_cmp, _) = split_leading_comparator(val);
+    let raw_val_toks = extract_number_tokens(val);
+    let val_toks: Vec<NumTok> = raw_val_toks
+        .iter()
+        .copied()
+        .filter(|t| !is_confidence_level_percent(val, t))
+        .collect();
+    // Allow `95% CI` inside composite values like `0.78 (95% CI 0.75-0.81)` to still qualify as numeric!
+    let val_without_ci = val
+        .replace("95% bootstrap CI", "")
+        .replace("95% CI", "")
+        .replace("95\\% CI", "")
+        .replace("90% CI", "")
+        .replace("99% CI", "")
+        .replace("CI", "");
+    let pure_num = is_pure_numeric_expression(val, &raw_val_toks)
+        || (!val_toks.is_empty()
+            && val_toks.len() >= 2
+            && is_pure_numeric_expression(&val_without_ci, &extract_number_tokens(&val_without_ci)));
+
+    if pure_num && !val_toks.is_empty() {
+        let text_toks: Vec<NumTok> = extract_number_tokens(text)
+            .into_iter()
+            .filter(|t| !is_confidence_level_percent(text, t))
+            .collect();
+        let n = val_toks.len();
+        if text_toks.len() < n {
+            return Vec::new();
+        }
+        let mut spans = Vec::new();
+        let mut i = 0usize;
+        while i + n <= text_toks.len() {
+            let mut ok = true;
+            for k in 0..n {
+                if !num_toks_equal(&text_toks[i + k], &val_toks[k]) {
+                    ok = false;
+                    break;
+                }
+                if k > 0 {
+                    let gap = &text[text_toks[i + k - 1].end..text_toks[i + k].start];
+                    if !is_valid_composite_gap(gap) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let mut start = text_toks[i].start;
+                let mut end = text_toks[i + n - 1].end;
+                let mut had_cmp = false;
+                if !lead_cmp.is_empty() {
+                    let before = text[..start].trim_end();
+                    let matched_cmp = if let Some(p) = before.strip_suffix(lead_cmp) {
+                        Some(p)
+                    } else if lead_cmp == "<" {
+                        before.strip_suffix("$<$")
+                    } else if lead_cmp == ">" {
+                        before.strip_suffix("$>$")
+                    } else if lead_cmp == "<=" || lead_cmp == "≤" {
+                        before.strip_suffix("\\leq").or_else(|| before.strip_suffix("\\le"))
+                    } else if lead_cmp == ">=" || lead_cmp == "≥" {
+                        before.strip_suffix("\\geq").or_else(|| before.strip_suffix("\\ge"))
+                    } else {
+                        None
+                    };
+                    if let Some(cmp_prefix) = matched_cmp {
+                        start = cmp_prefix.len();
+                        had_cmp = true;
+                    } else {
+                        i += 1;
+                        continue;
+                    }
+                }
+                let inner = &text[start..end];
+                if inner.contains('(') && !inner.ends_with(')') && text[end..].starts_with(')') {
+                    end += 1;
+                } else if inner.contains('[') && !inner.ends_with(']') && text[end..].starts_with(']') {
+                    end += 1;
+                }
+                spans.push((start, end, n == 1 && text_toks[i].pct, had_cmp));
+                i += n;
             } else {
-                "PARA"
-            };
-            let labels = extract_all_labels(trimmed);
-            let lbl_str = if labels.is_empty() {
-                String::new()
+                i += 1;
+            }
+        }
+        return spans;
+    }
+    // Mixed / pure text token (e.g. `ResNet-50` or CJK `約0.78`): UTF-8-safe whole-literal boundary match (Round-6 P1-1!)
+    let low_text = text.to_ascii_lowercase();
+    let low_val = val.to_ascii_lowercase();
+    let val_starts_alnum = low_val.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric);
+    let val_ends_alnum = low_val.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
+    let mut spans = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = low_text[from..].find(&low_val) {
+        let s = from + rel;
+        let e = s + low_val.len();
+        let left_ok = !val_starts_alnum || s == 0 || !low_text.as_bytes()[s - 1].is_ascii_alphanumeric();
+        let right_ok = !val_ends_alnum || e == low_text.len() || !low_text.as_bytes()[e].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            spans.push((s, e, false, false));
+            from = e;
+        } else {
+            from = s + low_text[s..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    spans
+}
+
+pub(crate) fn text_contains_value(text: &str, value: &str) -> bool {
+    !find_value_matches(text, value).is_empty()
+}
+
+/// True when `old_value` has `%` and `new_value` is a bare number `<= 1.0` (ambiguous percentage scale!) (Round-6 P0-2).
+fn is_ambiguous_percent_scale(old_value: &str, new_value: &str) -> bool {
+    let ot = extract_number_tokens(old_value.trim());
+    let nt = extract_number_tokens(new_value.trim());
+    ot.len() == 1 && ot[0].pct && nt.len() == 1 && !nt[0].pct && nt[0].val.abs() <= 1.0
+}
+
+/// Format a replacement string cleanly (Round-6 P0-2 + P1-4):
+/// - `78.0%` + `81.5` -> `81.5%` (NEVER `8150.0%`!).
+/// - `0.78` + `0.80` on prose `78.0%` -> `80.0%`; `0.78` + `0.8025` -> `80.25%`.
+/// - `p < 0.001` + `0.003` -> `p = 0.003`; `p = 0.003` + `<0.001` -> `p <0.001` (never `p = <0.001`!).
+fn format_replacement_value(
+    full_text: &str,
+    span_start: &mut usize,
+    span_end: usize,
+    orig_is_pct: bool,
+    had_comparator: bool,
+    old_value: &str,
+    new_value: &str,
+) -> Option<String> {
+    let orig_slice = &full_text[*span_start..span_end];
+    let nv = new_value.trim();
+    let (new_cmp, _) = split_leading_comparator(nv);
+    if had_comparator && new_cmp.is_empty() {
+        let before_trim = full_text[..*span_start].trim_end();
+        let preceded_by_p = before_trim
+            .chars()
+            .last()
+            .is_some_and(|c| c == 'p' || c == 'P')
+            && before_trim
+                .chars()
+                .rev()
+                .nth(1)
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+        return Some(if preceded_by_p { format!("= {nv}") } else { nv.to_string() });
+    }
+    if !had_comparator && !new_cmp.is_empty() {
+        // Round-6 P1-4: Absorb preceding `=` in `p = 0.003` so replacing with `<0.001` gives `p <0.001`, not `p = <0.001`!
+        let before_trim = full_text[..*span_start].trim_end();
+        if let Some(before_eq) = before_trim.strip_suffix('=') {
+            *span_start = before_eq.len();
+            return Some(nv.to_string());
+        }
+    }
+    if orig_is_pct {
+        let new_toks = extract_number_tokens(nv);
+        if new_toks.len() == 1 && !new_toks[0].pct {
+            let old_toks = extract_number_tokens(old_value.trim());
+            let old_is_bare_ratio = old_toks.len() == 1
+                && !old_toks[0].pct
+                && old_toks[0].has_decimal
+                && old_toks[0].val.abs() <= 1.0;
+            let suffix = if orig_slice.ends_with("\\%") { "\\%" } else { "%" };
+            if new_toks[0].val.abs() > 1.0 {
+                // Already on percentage scale (e.g. `81.5` replacing `78.0%`) -> NEVER multiply by 100!
+                return Some(format!("{nv}{suffix}"));
+            } else if old_is_bare_ratio {
+                // Both old & new are bare ratios (e.g. `0.78 -> 0.80`) on `%` prose -> multiply by 100!
+                let scaled = new_toks[0].val * 100.0;
+                let dec = new_toks[0].decimals.saturating_sub(2).max(1);
+                return Some(format!("{scaled:.dec$}{suffix}"));
             } else {
-                format!(" [{}]", labels.join(", "))
-            };
-            let clip: String = trimmed.replace('\n', " ").chars().take(160).collect();
-            out.push_str(&format!("- [s={si}, p={pi}] {tag}{lbl_str}: {clip}\n"));
+                // Old had `%` and new is bare `<= 1.0` -> scale ambiguous, refuse automatic rewrite!
+                return None;
+            }
+        }
+    }
+    Some(nv.to_string())
+}
+
+/// Simultaneously replace ALL `(old_value, new_value)` pairs in ONE pass over `text` (P0-1).
+fn replace_all_simultaneous(text: &str, pairs: &[(String, String)]) -> Option<String> {
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (old_v, new_v) in pairs {
+        for (mut s, e, is_pct, had_cmp) in find_value_matches(text, old_v) {
+            if let Some(rep) = format_replacement_value(text, &mut s, e, is_pct, had_cmp, old_v, new_v) {
+                edits.push((s, e, rep));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|x| (x.0, std::cmp::Reverse(x.1)));
+    let mut non_overlapping: Vec<(usize, usize, String)> = Vec::new();
+    let mut last_end = 0usize;
+    for ed in edits {
+        if ed.0 >= last_end {
+            last_end = ed.1;
+            non_overlapping.push(ed);
+        }
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut cursor = 0usize;
+    for (s, e, rep) in non_overlapping {
+        out.push_str(&text[cursor..s]);
+        out.push_str(&rep);
+        cursor = e;
+    }
+    out.push_str(&text[cursor..]);
+    if out == text {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Build alternate value representations for suspected-leftover detection (Round-6 P0-5 + P1-2):
+/// - ANY value starting with a number (even with `(95% CI 0.75-0.81)`, `*`, `**`, `\textbf{...}`):
+///   extract its leading numeric token as point-estimate variant!
+/// - Metric column containing `%` with bare value (`Accuracy (%)` + `78.0`): also check `78.0%`.
+/// - High-precision ratio (`0.7836`): also check 1-decimal rounded percentage (`78.4%`)!
+fn suspected_value_variants(old_value: &str, metric_is_percent: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let trimmed = old_value.trim();
+    if trimmed.is_empty() {
+        return out;
+    }
+    // Strip optional markdown/LaTeX bolding & leading comparator to find leading numeric token
+    let unwrapped = trimmed
+        .trim_start_matches("**")
+        .trim_start_matches('*')
+        .trim_start_matches("\\textbf{")
+        .trim_start();
+    let (_, after_cmp) = split_leading_comparator(unwrapped);
+    let toks = extract_number_tokens(after_cmp);
+    if let Some(first_tok) = toks.first() {
+        if first_tok.start == 0 {
+            let pt_est = after_cmp[first_tok.start..first_tok.end].trim().to_string();
+            // Point estimate whenever cell had trailing CI / SD / asterisk / annotation!
+            if !pt_est.is_empty() && pt_est != trimmed && (toks.len() >= 2 || first_tok.end < after_cmp.len()) {
+                out.push(pt_est.clone());
+            }
+            if metric_is_percent && toks.len() == 1 && !first_tok.pct {
+                let pct_str = format!("{pt_est}%");
+                if !out.contains(&pct_str) {
+                    out.push(pct_str);
+                }
+            }
+            // Round-6 P1-2: Rounded 1-decimal percentage leftover (e.g. `0.7836` -> `78.4%`)
+            if !first_tok.pct && first_tok.has_decimal && first_tok.decimals >= 3 && first_tok.val > 0.0 && first_tok.val < 1.0 {
+                let rounded_pct = format!("{:.1}%", first_tok.val * 100.0);
+                if !out.contains(&rounded_pct) {
+                    out.push(rounded_pct);
+                }
+            }
         }
     }
     out
+}
+
+/// Detect paragraphs containing suspected leftover representations (CI point estimate or `(%)` column value)
+/// that did not match the exact composite/cell string (Round-5 P0-5).
+fn find_suspected_leftover_paras(
+    sk: &Skeleton,
+    old_value: &str,
+    metric_is_percent: bool,
+    already_affected: &[String],
+) -> Vec<String> {
+    let variants = suspected_value_variants(old_value, metric_is_percent);
+    if variants.is_empty() {
+        return Vec::new();
+    }
+    let mut suspected = Vec::new();
+    for p in sk.paras() {
+        if already_affected.contains(&p.id) {
+            continue;
+        }
+        let full_text = format!(
+            "{}\n{}\n{}",
+            p.say,
+            p.text,
+            p.points.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
+        );
+        if variants.iter().any(|v| text_contains_value(&full_text, v)) {
+            suspected.push(p.id.clone());
+        }
+    }
+    suspected
+}
+
+/// Find claim-bearing paragraphs (Conclusion, Discussion claim paras, Intro last para) for claim-narrowing / stance questions (P0-5).
+fn find_claim_bearing_paras(sk: &Skeleton) -> Vec<String> {
+    let mut claim_paras: Vec<String> = Vec::new();
+    for sec in &sk.sections {
+        let sec_paras: Vec<&Para> = sec.blocks.iter().flat_map(|b| b.paras.iter()).collect();
+        match sec.role.as_str() {
+            "conclusion" => {
+                for p in sec_paras {
+                    if !claim_paras.contains(&p.id) {
+                        claim_paras.push(p.id.clone());
+                    }
+                }
+            }
+            "discussion" => {
+                for p in &sec_paras {
+                    let hay = format!("{} {}", p.say, p.text).to_ascii_lowercase();
+                    if hay.contains("outperform")
+                        || hay.contains("superior")
+                        || hay.contains("consistent")
+                        || hay.contains("demonstrat")
+                        || hay.contains("conclu")
+                        || hay.contains("主張")
+                        || hay.contains("領先")
+                        || hay.contains("優勢")
+                    {
+                        if !claim_paras.contains(&p.id) {
+                            claim_paras.push(p.id.clone());
+                        }
+                    }
+                }
+                if claim_paras.is_empty() {
+                    if let Some(first_d) = sec_paras.first() {
+                        claim_paras.push(first_d.id.clone());
+                    }
+                }
+            }
+            "introduction" => {
+                if let Some(last_i) = sec_paras.last() {
+                    if !claim_paras.contains(&last_i.id) {
+                        claim_paras.push(last_i.id.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    claim_paras
+}
+
+/// Deterministically scan EVERY paragraph's FULL `p.say`, `p.text`, `p.points`, and `p.sources`
+/// (zero truncation!) and return `(value_matched_paras, table_only_paras)` (P0-2 + P0-4):
+/// - `value_matched_paras`: paragraphs that ACTUALLY contain `old_value` (exact token, comma, composite, or `%`).
+///   ONLY these enter `affected_para_ids`, rewrite lists, and conflict decision threads!
+/// - `table_only_paras`: paragraphs citing the same table (`R1`) without mentioning `old_value`
+///   (informational only; NEVER force-rewritten!).
+pub(crate) fn find_conflict_affected_paras(
+    sk: &Skeleton,
+    old_value: &str,
+    entity: &str,
+) -> (Vec<String>, Vec<String>) {
+    let val_toks = extract_number_tokens(old_value.trim());
+    let is_plain_int = val_toks.len() == 1 && !val_toks[0].pct && !val_toks[0].has_decimal;
+    let table_or_exp_id = entity
+        .split_whitespace()
+        .next()
+        .filter(|tok| {
+            (tok.starts_with('R') || tok.starts_with('E'))
+                && tok[1..].chars().all(|c| c.is_ascii_digit())
+                && tok.len() >= 2
+        })
+        .unwrap_or("");
+    let entity_name = entity
+        .find('(')
+        .and_then(|s| entity[s + 1..].find(')').map(|e| entity[s + 1..s + 1 + e].trim().to_ascii_lowercase()))
+        .unwrap_or_default();
+
+    let mut value_matched = Vec::new();
+    let mut table_only = Vec::new();
+    for p in sk.paras() {
+        let full_text = format!(
+            "{}\n{}\n{}",
+            p.say,
+            p.text,
+            p.points.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
+        );
+        let cites_source = !table_or_exp_id.is_empty()
+            && (p.sources.iter().any(|s| s == table_or_exp_id)
+                || p.evidence_ids.iter().any(|s| s == table_or_exp_id)
+                || p.points.iter().any(|pt| pt.sources.iter().any(|s| s == table_or_exp_id)));
+        let has_val = text_contains_value(&full_text, old_value);
+        let confirmed_val = if is_plain_int {
+            has_val && (cites_source || (!entity_name.is_empty() && full_text.to_ascii_lowercase().contains(&entity_name)))
+        } else {
+            has_val
+        };
+        if confirmed_val {
+            value_matched.push(p.id.clone());
+        } else if cites_source {
+            table_only.push(p.id.clone());
+        }
+    }
+    (value_matched, table_only)
+}
+
+// ── Skeleton Context Including Point IDs, Metadata & Prose Facts (P0-4, P0-11, Conflicts) ──
+
+fn build_skeleton_context_for_delta(sk: &Skeleton) -> (String, Vec<String>) {
+    const MAX_CTX: usize = 36_000;
+    let mut out = String::new();
+    let mut warnings = Vec::new();
+    let mut n = 0usize;
+
+    for sec in &sk.sections {
+        out.push_str(&format!(
+            "\n## Section [{}] {} (role: {})\n",
+            sec.id, sec.title, sec.role
+        ));
+        for blk in &sec.blocks {
+            out.push_str(&format!(
+                "  Block [{}] title=\"{}\" heading=\"{}\"\n",
+                blk.id,
+                blk.title,
+                blk.heading.as_deref().unwrap_or("")
+            ));
+            for p in &blk.paras {
+                n += 1;
+                let floats_s = if p.floats.is_empty() {
+                    String::new()
+                } else {
+                    format!(" floats={:?}", p.floats)
+                };
+                out.push_str(&format!("  - ¶{n} [{}] say: {}{}\n", p.id, p.say, floats_s));
+                if !p.link_prev.is_empty() {
+                    out.push_str(&format!("      link_prev: {}\n", p.link_prev));
+                }
+                if !p.link_next.is_empty() {
+                    out.push_str(&format!("      link_next: {}\n", p.link_next));
+                }
+                for pt in &p.points {
+                    let mut meta_parts = Vec::new();
+                    if !pt.floats.is_empty() {
+                        meta_parts.push(format!("floats={:?}", pt.floats));
+                    }
+                    if !pt.sources.is_empty() {
+                        meta_parts.push(format!("sources={:?}", pt.sources));
+                    }
+                    if !pt.detail.is_empty() {
+                        meta_parts.push(format!("detail={:?}", pt.detail.chars().take(80).collect::<String>()));
+                    }
+                    let meta_s = if meta_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", meta_parts.join(", "))
+                    };
+                    out.push_str(&format!("      [{}] {}{}\n", pt.id, pt.text, meta_s));
+                }
+                if !p.text.trim().is_empty() {
+                    let pf = extract_prose_facts(&p.text);
+                    if !pf.is_empty() {
+                        out.push_str(&format!("      prose_facts: {pf}\n"));
+                    }
+                }
+            }
+        }
+    }
+    if out.chars().count() > MAX_CTX {
+        let mut compact = String::new();
+        let mut n2 = 0usize;
+        for sec in &sk.sections {
+            let detailed = matches!(sec.role.as_str(), "methods" | "results" | "discussion");
+            compact.push_str(&format!("\n## Section [{}] {} (role: {})\n", sec.id, sec.title, sec.role));
+            for blk in &sec.blocks {
+                compact.push_str(&format!("  Block [{}] {}\n", blk.id, blk.title));
+                for p in &blk.paras {
+                    n2 += 1;
+                    compact.push_str(&format!("  - ¶{n2} [{}] {} floats={:?}\n", p.id, p.say, p.floats));
+                    if detailed {
+                        for pt in &p.points {
+                            compact.push_str(&format!("      [{}] {} floats={:?}\n", pt.id, pt.text, pt.floats));
+                        }
+                    }
+                    if !p.text.trim().is_empty() {
+                        let pf = extract_prose_facts(&p.text);
+                        if !pf.is_empty() {
+                            compact.push_str(&format!("      prose_facts: {pf}\n"));
+                        }
+                    }
+                }
+            }
+        }
+        warnings.push("骨架較長，已省略前言與相關研究的細部步驟，保留方法、結果、討論與各段含數值句子".into());
+        return (compact, warnings);
+    }
+    (out, warnings)
 }
 
 fn dedup_intake_files(
-    draft_root: &Path,
+    droot: &Path,
     sess: &Session,
-    files: &[IntakeFile],
-) -> (Vec<IntakeFile>, Vec<String>) {
-    let rec_dir = draft_root.join(pc_core::draft::session::RECORDS_DIR);
-    let mut existing_hashes = BTreeSet::new();
-    for r in &sess.records {
-        if !r.content_hash.is_empty() {
-            existing_hashes.insert(r.content_hash.clone());
-        } else if let Ok(bytes) = std::fs::read(rec_dir.join(&r.file)) {
-            existing_hashes.insert(content_hash(&bytes));
+    files: &[RawIntakeFile],
+    force_include_existing: bool,
+) -> (Vec<RawIntakeFile>, Vec<String>) {
+    let mut existing_hashes: BTreeSet<String> = BTreeSet::new();
+    let rec_dir = droot.join("records");
+    if !force_include_existing {
+        for r in &sess.records {
+            if !r.content_hash.is_empty() {
+                existing_hashes.insert(r.content_hash.clone());
+            } else if let Ok(bytes) = std::fs::read(rec_dir.join(&r.file)) {
+                existing_hashes.insert(content_hash(&bytes));
+            }
         }
     }
     let mut new_files = Vec::new();
     let mut skipped = Vec::new();
-    let mut batch_hashes = BTreeSet::new();
+    let mut seen_batch = BTreeSet::new();
     for f in files {
         let h = content_hash(f.content.as_bytes());
-        if existing_hashes.contains(&h) || !batch_hashes.insert(h) {
+        if !seen_batch.insert(h.clone()) || existing_hashes.contains(&h) {
             skipped.push(f.filename.clone());
         } else {
             new_files.push(f.clone());
@@ -847,240 +2003,304 @@ fn dedup_intake_files(
     (new_files, skipped)
 }
 
-/// Server-side verification of `PlotCandidate.readiness` against post-merge `tables`.
-fn verify_plot_candidates(cands: &mut [PlotCandidate], tables: &[ResultTable]) {
-    for (i, c) in cands.iter_mut().enumerate() {
-        if c.id.trim().is_empty() {
-            c.id = format!("plot-{}", i + 1);
-        }
-        let has_numeric_source = c.source_tables.iter().any(|tid| {
-            tables.iter().any(|t| {
-                t.id == *tid
-                    && t.rows
-                        .iter()
-                        .any(|r| r.iter().skip(1).any(|cell| !extract_numbers(cell).is_empty()))
-            })
-        });
-        if !has_numeric_source {
-            c.readiness = "awaiting".into();
-            if c.missing_spec.trim().is_empty() {
-                c.missing_spec = "需補齊對應的數值表格欄位與分組資料".into();
-            }
-        } else if c.readiness.trim().is_empty() {
-            c.readiness = "ready".into();
-        }
+fn friendly_model_label(req_engine: Option<&str>) -> String {
+    match req_engine.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(e) => e.to_string(),
+        None => "系統設定深度模型".into(),
     }
 }
 
-/// Build full-paragraph (NEVER truncated!) prompt batches for `patch` / `revise`.
-/// Returns `(batches, sent_coords, before_snapshots)`.
-fn build_full_paragraph_batches(
-    sections: &[PaperSection],
-    route: &str,
-    target_coords: &BTreeSet<(usize, usize)>,
-    max_batch_chars: usize,
-) -> (Vec<String>, BTreeSet<(usize, usize)>, BTreeMap<(usize, usize), String>) {
-    let mut chosen: Vec<(usize, usize)> = Vec::new();
-    if route == "patch" {
-        for &(si, pi) in target_coords {
-            if sections.get(si).and_then(|s| s.paragraphs.get(pi)).is_some() {
-                chosen.push((si, pi));
+// ── HTTP Handlers ───────────────────────────────────────────────
+
+async fn get_delta(
+    State(s): State<Shared>,
+    AxPath(name): AxPath<String>,
+) -> impl IntoResponse {
+    let dir = match paper_dir(&s, &name).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let droot = draft_dir(&dir);
+    let delta = match delta::load(&droot) {
+        Ok(d) => d,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+                .into_response();
+        }
+    };
+    let needs_distill = load_session_strict(&droot)
+        .ok()
+        .and_then(|sess| sess.skeleton)
+        .is_some_and(|sk| skeleton_needs_distill(&sk));
+    Json(json!({
+        "delta": delta,
+        "needs_distill": needs_distill,
+    }))
+    .into_response()
+}
+
+/// Distill undistilled English paragraphs into Traditional Chinese folder-tree headlines & steps.
+/// - Shares `crate::draft::skeleton::hold` + `crate::draft::LOCK` (P0-8).
+/// - LLM calls run OUTSIDE the lock; merges back ONLY into paragraphs whose hash hasn't drifted!
+/// - NEVER overwrites an existing Chinese `say`, and NEVER wipes an existing skeleton (P0-7).
+async fn post_distill(
+    State(s): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Json(req): Json<DistillReq>,
+) -> impl IntoResponse {
+    let dir = match paper_dir(&s, &name).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let droot = draft_dir(&dir);
+    let Some(_held) = crate::draft::skeleton::hold(&droot, "job") else {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "目前有其他骨架工作正在進行，請稍候再整理" })),
+        )
+            .into_response();
+    };
+
+    // Step 1: Under LOCK, optionally initialize skeleton if missing or repair raw `\subsection` in-place
+    let (work_sk, base_hashes) = {
+        let _g = crate::draft::LOCK.lock().await;
+        let mut sess = match load_session_strict(&droot) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("讀取草稿資料失敗：{e}") })),
+                )
+                    .into_response();
+            }
+        };
+        if let Err(e) = snapshot_in(&droot) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("備份草稿失敗：{e}") })),
+            )
+                .into_response();
+        }
+        let mut changed_init = false;
+        if sess.skeleton.is_none() && req.init_from_tex {
+            let sections = open::sections(&dir);
+            if sections.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "論文尚無章節正文，請先建立骨架" })),
+                )
+                    .into_response();
+            }
+            sess.skeleton = Some(build_skeleton_from_tex(&sections, &sess));
+            changed_init = true;
+        }
+        let Some(sk) = sess.skeleton.as_mut() else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "尚未建立骨架" })),
+            )
+                .into_response();
+        };
+        if repair_raw_subsections_in_place(sk) > 0 {
+            sk.rev += 1;
+            changed_init = true;
+        }
+        let hashes = delta::snapshot_base_hashes(sk);
+        let cloned = sk.clone();
+        if changed_init {
+            if let Err(e) = sess.save_in(&droot) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("儲存骨架失敗：{e}") })),
+                )
+                    .into_response();
             }
         }
-    } else {
-        // Revise: prioritize affected_paras, plus Results / Discussion / Abstract / Conclusion prose
-        let mut seen = BTreeSet::new();
-        for &(si, pi) in target_coords {
-            if sections.get(si).and_then(|s| s.paragraphs.get(pi)).is_some() && seen.insert((si, pi)) {
-                chosen.push((si, pi));
+        (cloned, hashes)
+    };
+
+    // Step 2: Run LLM distillation OUTSIDE lock!
+    let choice = llm::EngineChoice::parse(req.engine.as_deref());
+    let mut block_titles: BTreeMap<String, String> = BTreeMap::new();
+    let mut para_updates: BTreeMap<String, (Option<String>, Vec<Point>)> = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut attempted = 0usize;
+
+    for sec in &work_sk.sections {
+        let mut batch_blocks = Vec::new();
+        let mut batch_paras: Vec<(String, String, Vec<String>, bool)> = Vec::new();
+        for blk in &sec.blocks {
+            if blk.heading.is_some() && !has_cjk(&blk.title) {
+                batch_blocks.push((blk.id.clone(), blk.title.clone()));
+            }
+            for p in &blk.paras {
+                let say_is_zh = has_cjk(&p.say);
+                if !p.text.trim().is_empty() && (p.points.is_empty() || !say_is_zh) {
+                    batch_paras.push((p.id.clone(), p.text.clone(), p.floats.clone(), say_is_zh));
+                }
             }
         }
-        for (si, sec) in sections.iter().enumerate() {
-            let role = infer_section_role(&sec.title);
-            if matches!(role.as_str(), "results" | "discussion" | "conclusion") {
-                for (pi, p) in sec.paragraphs.iter().enumerate() {
-                    if !p.trim().is_empty() && seen.insert((si, pi)) {
-                        chosen.push((si, pi));
+        if batch_paras.is_empty() && batch_blocks.is_empty() {
+            continue;
+        }
+
+        for (chunk_idx, chunk) in batch_paras.chunks(8).enumerate() {
+            attempted += chunk.len();
+            let mut user = format!("Section: {}\n", sec.title);
+            if chunk_idx == 0 && !batch_blocks.is_empty() {
+                user.push_str("\n## Subsections to translate concisely (4–8 zh-TW chars)\n");
+                for (bid, bt) in &batch_blocks {
+                    user.push_str(&format!("- [{bid}] {bt}\n"));
+                }
+            }
+            user.push_str("\n## Paragraphs to distill (keep facts/numbers 100% faithful)\n");
+            for (pid, txt, floats, _) in chunk {
+                user.push_str(&format!(
+                    "\n### [{pid}] (floats: {:?})\n{}\n",
+                    floats,
+                    txt.chars().take(2400).collect::<String>()
+                ));
+            }
+            let prompt = Prompt {
+                system: "You distill existing academic English manuscript paragraphs into an ultra-concise Traditional Chinese (繁體中文) folder-tree skeleton.\n\
+Rules:\n\
+1. For each paragraph ID, produce:\n\
+   - `say`: 6–14 Chinese characters summarizing the paragraph's core claim (never English, never truncated mid-sentence).\n\
+   - `points`: 2–5 numbered action steps, each 8–18 Chinese characters, verb-first and concrete, strictly faithful to facts and numbers in that paragraph.\n\
+   - Attach floats ONLY from that paragraph's listed `floats` array.\n\
+2. For each listed subsection block ID, provide a 4–8 Chinese character `title`.\n\
+3. Do NOT invoke tools; return ONLY a single valid JSON object:\n\
+{\"blocks\":[{\"id\":\"b1\",\"title\":\"...\"}],\"paras\":[{\"id\":\"p1\",\"say\":\"...\",\"points\":[{\"text\":\"...\",\"detail\":\"\",\"floats\":[],\"sources\":[]}]}]}".into(),
+                user,
+            };
+            let raw = match s
+                .llm
+                .complete("pc-draft-skeleton", choice, &prompt, None, None)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    warnings.push(format!("章節 {} 整理失敗：{e}", sec.title));
+                    continue;
+                }
+            };
+            let Some(parsed) = extract_json_object(&raw)
+                .and_then(|js| serde_json::from_str::<LlmDistillOut>(js).ok())
+            else {
+                warnings.push(format!("章節 {} 模型未回傳有效格式", sec.title));
+                continue;
+            };
+            for db in parsed.blocks {
+                if !db.title.trim().is_empty() {
+                    block_titles.insert(db.id, db.title.trim().to_string());
+                }
+            }
+            for dp in parsed.paras {
+                if let Some((_, _, floats, say_is_zh)) = chunk.iter().find(|x| x.0 == dp.id) {
+                    let allowed: BTreeSet<String> = floats.iter().cloned().collect();
+                    let pts = convert_raw_points(dp.points, &allowed);
+                    let new_say = if !say_is_zh && !dp.say.trim().is_empty() {
+                        Some(dp.say.trim().to_string())
+                    } else {
+                        None
+                    };
+                    para_updates.insert(dp.id, (new_say, pts));
+                }
+            }
+        }
+    }
+
+    // Step 3: Under LOCK, re-read fresh session and merge ONLY into non-drifted paragraphs!
+    let mut distilled = 0usize;
+    let mut skipped_edited = 0usize;
+    {
+        let _g = crate::draft::LOCK.lock().await;
+        let mut sess = match load_session_strict(&droot) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("重讀草稿失敗：{e}") })),
+                )
+                    .into_response();
+            }
+        };
+        if let Some(sk) = sess.skeleton.as_mut() {
+            for sec in &mut sk.sections {
+                for blk in &mut sec.blocks {
+                    if let Some(t) = block_titles.get(&blk.id) {
+                        if !has_cjk(&blk.title) {
+                            blk.title = t.clone();
+                        }
+                    }
+                    for p in &mut blk.paras {
+                        let Some((new_say, new_pts)) = para_updates.get(&p.id) else {
+                            continue;
+                        };
+                        // Skip if author edited this paragraph while LLM was running!
+                        if let Some(expected) = base_hashes.get(&p.id) {
+                            if delta::para_content_hash(p) != *expected {
+                                skipped_edited += 1;
+                                continue;
+                            }
+                        }
+                        let mut touched = false;
+                        if let Some(say) = new_say {
+                            if !has_cjk(&p.say) {
+                                p.say = say.clone();
+                                touched = true;
+                            }
+                        }
+                        if p.points.is_empty() && !new_pts.is_empty() {
+                            p.points = new_pts.clone();
+                            touched = true;
+                        }
+                        if touched {
+                            distilled += 1;
+                        }
                     }
                 }
             }
-        }
-        chosen.sort();
-    }
-
-    let mut batches = Vec::new();
-    let mut sent_coords = BTreeSet::new();
-    let mut before_snaps = BTreeMap::new();
-    let mut cur_batch = String::new();
-
-    for (si, pi) in chosen {
-        let sec = &sections[si];
-        let p = &sec.paragraphs[pi];
-        let entry = format!("### [s={si}, p={pi}] ({})\n{p}\n\n", sec.title);
-        if !cur_batch.is_empty() && cur_batch.len() + entry.len() > max_batch_chars {
-            batches.push(std::mem::take(&mut cur_batch));
-        }
-        cur_batch.push_str(&entry);
-        sent_coords.insert((si, pi));
-        before_snaps.insert((si, pi), p.clone());
-    }
-    if !cur_batch.is_empty() {
-        batches.push(cur_batch);
-    }
-    (batches, sent_coords, before_snaps)
-}
-
-/// Apply validated edits onto freshly re-read `sections` and `rev`, rejecting stale paragraphs,
-/// unknown ops, out-of-scope coordinates, and blocking notation errors, while keeping existing
-/// and new Track Changes indices accurately aligned.
-fn apply_validated_edits(
-    dir: &Path,
-    sections: &mut [PaperSection],
-    rev: &mut review::Review,
-    edits: Vec<LlmEditItem>,
-    sent_coords: &BTreeSet<(usize, usize)>,
-    before_snaps: &BTreeMap<(usize, usize), String>,
-    not_reg: &lore_notation::Notation,
-    not_opt: &lore_notation::CheckOptions,
-    g_guard: &lore_notation::punct::Guard,
-    route: &str,
-    batch_tag: &str,
-    ts: &str,
-) -> (BTreeSet<usize>, usize, Vec<String>) {
-    let mut warnings = Vec::new();
-    let mut touched = BTreeSet::new();
-    let mut applied = 0usize;
-
-    // Validate & sort in descending index order so structural insertions never invalidate earlier coordinates
-    let mut valid = Vec::new();
-    for ed in edits {
-        if !matches!(ed.op.as_str(), "replace_paragraph" | "insert_after") {
-            warnings.push(format!("略過不支援的操作類型：{}", ed.op));
-            continue;
-        }
-        if !sent_coords.contains(&(ed.section_index, ed.paragraph_index)) {
-            warnings.push(format!(
-                "略過超出目標範圍的修改 [s={}, p={}]",
-                ed.section_index, ed.paragraph_index
-            ));
-            continue;
-        }
-        if ed.section_index >= sections.len() || ed.after.trim().is_empty() {
-            continue;
-        }
-        let after = ed.after.trim().to_string();
-        // Verify verbatim before-snapshot against freshly re-read section to prevent overwriting concurrent edits
-        let current_text = sections[ed.section_index]
-            .paragraphs
-            .get(ed.paragraph_index)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(expected_before) = before_snaps.get(&(ed.section_index, ed.paragraph_index)) {
-            if &current_text != expected_before {
-                warnings.push(format!(
-                    "段落 [s={}, p={}] 在執行期間已被手動修改，為避免覆蓋已略過自動套用",
-                    ed.section_index, ed.paragraph_index
-                ));
-                continue;
-            }
-        }
-        // Reject blocking lore-notation issues instead of silently writing broken LaTeX
-        let nchk = notation::check(dir, not_reg, not_opt, &[], &after);
-        if !nchk.blocking.is_empty() {
-            warnings.push(format!(
-                "段落 [s={}, p={}] 未通過符號規則已拒收：{}",
-                ed.section_index,
-                ed.paragraph_index,
-                nchk.blocking.join("；")
-            ));
-            continue;
-        }
-        let gviols = g_guard.check(&after);
-        for w in guard::flags(&gviols) {
-            warnings.push(format!(
-                "標點/句長提醒 [s={}, p={}]: {w}",
-                ed.section_index, ed.paragraph_index
-            ));
-        }
-        valid.push((ed, after));
-    }
-
-    valid.sort_by(|(a, _), (b, _)| {
-        b.section_index
-            .cmp(&a.section_index)
-            .then_with(|| b.paragraph_index.cmp(&a.paragraph_index))
-            // Apply insert_after BEFORE replace_paragraph at the same index so index stays exact
-            .then_with(|| (b.op == "insert_after").cmp(&(a.op == "insert_after")))
-    });
-
-    let author = if route == "patch" {
-        "結果匯入（補值）"
-    } else {
-        "結果匯入（跨章修訂）"
-    };
-
-    for (idx, (ed, after)) in valid.into_iter().enumerate() {
-        let sec = &mut sections[ed.section_index];
-        let cid = format!("intake-{batch_tag}-{route}-{}-{}-{idx}", ed.section_index, ed.paragraph_index);
-        let mut extra = serde_json::Map::new();
-        if !ed.reason.trim().is_empty() {
-            extra.insert("reason".into(), serde_json::Value::String(ed.reason.clone()));
-        }
-        if ed.op == "insert_after" {
-            let at = (ed.paragraph_index + 1).min(sec.paragraphs.len());
-            sec.paragraphs.insert(at, after.clone());
-            // Shift all existing Track Changes on the same file at or after `at`!
-            for ch in &mut rev.changes {
-                if ch.file == sec.file && ch.index >= at {
-                    ch.index += 1;
+            if distilled > 0 || !block_titles.is_empty() {
+                sk.ensure_point_ids();
+                sk.rev += 1;
+                if let Err(e) = sess.save_in(&droot) {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("儲存骨架失敗：{e}") })),
+                    )
+                        .into_response();
                 }
             }
-            rev.changes.push(Change {
-                id: cid,
-                author: author.into(),
-                at: ts.to_string(),
-                file: sec.file.clone(),
-                index: at,
-                before: None,
-                after: Some(after),
-                source: Some(format!("result-intake-{route}")),
-                extra,
-            });
-            touched.insert(ed.section_index);
-            applied += 1;
-        } else if ed.paragraph_index < sec.paragraphs.len() {
-            let old = sec.paragraphs[ed.paragraph_index].clone();
-            if old != after {
-                sec.paragraphs[ed.paragraph_index] = after.clone();
-                rev.changes.push(Change {
-                    id: cid,
-                    author: author.into(),
-                    at: ts.to_string(),
-                    file: sec.file.clone(),
-                    index: ed.paragraph_index,
-                    before: Some(old),
-                    after: Some(after),
-                    source: Some(format!("result-intake-{route}")),
-                    extra,
-                });
-                touched.insert(ed.section_index);
-                applied += 1;
-            }
         }
     }
+    if skipped_edited > 0 {
+        warnings.push(format!("{skipped_edited} 段在整理期間有手動編輯，已保留你的修改"));
+    }
 
-    (touched, applied, warnings)
+    Json(json!({
+        "ok": true,
+        "attempted": attempted,
+        "distilled": distilled,
+        "warnings": warnings,
+    }))
+    .into_response()
 }
 
-async fn intake_assess(
+/// Analyze newly uploaded experiment files and produce a persistent `SkeletonDelta` in `draft/delta.json`.
+/// **100% READ-ONLY** on `draft/session.json` and ALL `.tex` files!
+async fn post_propose(
     State(s): State<Shared>,
     AxPath(name): AxPath<String>,
-    Json(req): Json<AssessReq>,
+    Json(req): Json<ProposeReq>,
 ) -> impl IntoResponse {
     if req.files.is_empty() && req.note.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "請至少上傳一份實驗紀錄（.md / .csv / .tsv / .json）或填寫補充說明" })),
+            Json(json!({ "error": "請先選取至少一份實驗紀錄（.md / .csv / .tsv / .json）或填寫補充說明" })),
         )
             .into_response();
     }
@@ -1088,415 +2308,2602 @@ async fn intake_assess(
         Ok(d) => d,
         Err(r) => return r,
     };
-    let ws = s.loaded.read().await.workspace.clone();
     let droot = draft_dir(&dir);
-    let sess = match load_session_strict(&droot) {
-        Ok(v) => v,
+
+    // P0-13 + P1-1: Never silently overwrite an existing pending delta; archive it once the new proposal succeeds!
+    let mut combined_files = req.files.clone();
+    let mut prev_delta_id: Option<String> = None;
+    if let Ok(Some(prev)) = delta::load(&droot) {
+        if !req.replace_existing {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "目前還有一份尚未處理完的修改建議，請先繼續審核或選擇併入重新分析",
+                    "has_pending_delta": true,
+                    "existing_files": prev.files_new,
+                    "existing_ops": prev.ops.len(),
+                    "existing_questions": prev.questions.iter().filter(|q| q.status == "open").count(),
+                })),
+            )
+                .into_response();
+        }
+        prev_delta_id = Some(prev.id.clone());
+        if req.merge_existing_files {
+            let mut merged = prev.raw_files.clone();
+            merged.extend(combined_files);
+            combined_files = merged;
+        }
+    }
+
+    // Read snapshot of session under LOCK — NEVER writes session.json!
+    let (ws, sess) = {
+        let _g = crate::draft::LOCK.lock().await;
+        let ws = s.loaded.read().await.workspace.clone();
+        let sess = match load_session_strict(&droot) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("讀取草稿資料失敗：{e}") })),
+                )
+                    .into_response();
+            }
+        };
+        (ws, sess)
+    };
+
+    let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "這篇論文尚未建立骨架，請先建立骨架（或由既有正文載入骨架）後再加入新實驗紀錄",
+                "needs_skeleton": true,
+            })),
+        )
+            .into_response();
+    };
+
+    let choice = llm::EngineChoice::parse(req.engine.as_deref());
+    let (new_files, skipped) = dedup_intake_files(&droot, &sess, &combined_files, req.force_include_existing);
+    if new_files.is_empty() && req.note.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "你上傳的檔案都已經在實驗紀錄庫中且內容完全相同；若要強制重新分析，請勾選「包含已上傳過的檔案」",
+                "files_skipped": skipped,
+            })),
+        )
+            .into_response();
+    }
+
+    let files_new: Vec<String> = new_files.iter().map(|f| f.filename.clone()).collect();
+
+    // Deterministically parse structured tables & dry-run merge on a CLONE (zero mutation to `sess`!)
+    let mut extracted_tables = Vec::new();
+    let mut dry_sess = sess.clone();
+    let mut conflicts: Vec<RecordConflict> = Vec::new();
+    let mut warnings = Vec::new();
+    let mut base_facts: Vec<FactUse> = Vec::new();
+
+    for f in &new_files {
+        let tables = extract_structured_tables(&f.filename, &f.content);
+        if tables.is_empty() {
+            let preview: String = f
+                .content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("文字紀錄")
+                .chars()
+                .take(80)
+                .collect();
+            base_facts.push(FactUse {
+                id: format!("F{}", base_facts.len() + 1),
+                file: f.filename.clone(),
+                summary: format!("文字實驗紀錄：{preview}"),
+                disposition: "unused".into(),
+                target_para: String::new(),
+                linked_op_id: String::new(),
+                reason: "尚待對照骨架".into(),
+            });
+        } else {
+            for t in &tables {
+                base_facts.push(FactUse {
+                    id: format!("F{}", base_facts.len() + 1),
+                    file: f.filename.clone(),
+                    summary: format!(
+                        "資料表「{}」（{} 列 × {} 欄）",
+                        t.caption,
+                        t.rows.len(),
+                        t.columns.len()
+                    ),
+                    disposition: "unused".into(),
+                    target_para: String::new(),
+                    linked_op_id: String::new(),
+                    reason: "尚待對照骨架".into(),
+                });
+            }
+            extracted_tables.extend(tables.clone());
+            let rep = merge_record_delta_resolved(&mut dry_sess, vec![], tables, &f.filename, &BTreeMap::new());
+            conflicts.extend(rep.conflicts);
+        }
+    }
+
+    let (records_blob, truncated_files) = prepare_files_for_prompt(&new_files);
+    if !truncated_files.is_empty() {
+        warnings.push(format!(
+            "有 {} 份檔案字數較長，已優先保留標題、表格與數值行分析",
+            truncated_files.len()
+        ));
+    }
+    let (sk_ctx, ctx_warnings) = build_skeleton_context_for_delta(sk);
+    warnings.extend(ctx_warnings);
+
+    // Venue figure/table target context
+    let meta_info = meta::read_meta(&dir);
+    let venue_id = meta_info.journal.as_deref().unwrap_or("generic");
+    let (tgt_figs, tgt_tabs) = ws
+        .as_deref()
+        .and_then(|w| venueprofile::current(w, venue_id, None))
+        .map(|vp| {
+            let tg = inventory::targets(&vp);
+            (tg.figure, tg.table)
+        })
+        .unwrap_or(([3, 5], [2, 4]));
+    let cur_figs = sk
+        .inventory
+        .iter()
+        .filter(|i| i.keep && matches!(i.kind.as_str(), "figure" | "flow"))
+        .count();
+    let cur_tabs = sk
+        .inventory
+        .iter()
+        .filter(|i| i.keep && i.kind == "table")
+        .count();
+
+    let mut tables_ctx = String::new();
+    for t in &dry_sess.tables {
+        tables_ctx.push_str(&format!(
+            "- {} (caption: {}, cols: {:?}, rows: {})\n",
+            t.id,
+            t.caption,
+            t.columns,
+            t.rows.len()
+        ));
+    }
+    let mut conflicts_ctx = String::new();
+    for c in &conflicts {
+        let cid = conflict_key(&c.entity, &c.metric);
+        conflicts_ctx.push_str(&format!(
+            "- [{}] {} / {}: 舊值={} vs 新值={} (來源 {})\n",
+            cid, c.entity, c.metric, c.old_value, c.new_value, c.source_file
+        ));
+    }
+
+    let mut existing_labels: BTreeSet<String> = sk
+        .inventory
+        .iter()
+        .filter(|i| !i.label.is_empty())
+        .map(|i| i.label.clone())
+        .collect();
+    for p in sk.paras() {
+        for f in &p.floats {
+            existing_labels.insert(f.clone());
+        }
+        for pt in &p.points {
+            for f in &pt.floats {
+                existing_labels.insert(f.clone());
+            }
+        }
+    }
+
+    let prompt = Prompt {
+        system: "You are a senior academic writing advisor producing a surgical, minimal `SkeletonDelta` proposal to integrate NEW experimental records into an AUTHOR-REFINED paper skeleton.\n\
+Core principles:\n\
+1. RESPECT THE AUTHOR'S EXISTING SKELETON: ONLY propose changes to paragraphs directly affected by the new data. Leave all other paragraphs 100% untouched.\n\
+2. ACCOUNT FOR EVERY UPLOADED FILE/FINDING in `facts` (`used` | `filled` | `conflict` | `already_present` | `unused`).\n\
+3. NEVER FABRICATE NUMBERS OR TRENDS: every single number in `after_say`, `point_patches`, `after_points`, or `experiments` MUST appear verbatim in the uploaded files or existing tables.\n\
+4. GRANULAR PATCHES ONLY: For `fill_value` or `edit_points` on an existing paragraph, use `point_patches` (`replace` / `insert` / `remove` referencing exact existing `point_id`s like `pt1`, `pt2`) so untouched steps keep their metadata! Leave `after_say`, `link_prev`, `link_next` as null unless actually changed!\n\
+5. CONTEXT SEAMS: For every `insert_para`, provide `block_id`, `after_para_id` (an existing para_id in that block), `link_prev`, `link_next`, and check immediate neighbors for logical transitions (`seam_warnings`).\n\
+6. FIGURES BY NARRATIVE MOTIVATION: When figures are below the venue target and new data supports a complementary chart (ablation / trend / subgroup / error), propose `add_float` or `upgrade_float` with `float_spec`. English `caption` MUST NOT contain result numbers or Chinese.\n\
+7. MANDATORY 4-DIMENSION CONFLICT AUDIT (CRITICAL — NEVER GLOSS OVER CONFLICTS):\n\
+   Compare EVERY new record against BOTH existing tables AND `prose_facts` across ALL sections for:\n\
+   (a) `numeric`: new metric/sample-size disagrees with old table OR old prose numbers.\n\
+   (b) `claim`: new result reverses a ranking, fails to reach significance, or weakens a superiority claim stated in Intro/Results/Discussion/Conclusion.\n\
+   (c) `method`: new record's experimental protocol (folds, cohort inclusion/exclusion, splits, baseline config, preprocessing) contradicts Methods.\n\
+   (d) `cascade`: if updating a Results paragraph would make an Introduction, Discussion, or Conclusion paragraph contradict the new Results, propose a linked downstream `op` with `cascade_from` pointing to the upstream `para_id` (and link BOTH upstream + downstream ops in the conflict question's `op_decisions`!).\n\
+   For EVERY conflict found, emit a `DeltaQuestion` (`kind: \"conflict\"`, `conflict_category: \"numeric\"|\"claim\"|\"method\"|\"cascade\"`, `old_claim`, `new_claim`, `conflict_id` matching the exact `[key]` listed under Deterministic Numeric Conflicts if numeric) with 2–3 concrete clickable options (`resolution: \"use_new\"|\"keep_old\"|\"keep_both\"` where applicable).\n\
+8. ALL user-facing text (`summary`, `facts`, `after_say`, `point_patches.text`, `after_points.text`, `why`, `questions`, `old_claim`, `new_claim`, `seam_warnings`) MUST be concise Traditional Chinese (繁體中文). Only `float_spec.caption` is English.\n\
+9. Do NOT invoke tools; return ONLY a single valid JSON object matching this exact schema:\n\
+{\n\
+  \"summary\": \"一句話總結本次建議（繁中）\",\n\
+  \"key_value_verdict\": \"unchanged|strengthened|weakened|reversed|expanded\",\n\
+  \"facts\": [{\"id\":\"F1\",\"file\":\"filename.md\",\"summary\":\"...\",\"disposition\":\"used|filled|conflict|already_present|unused\",\"target_para\":\"p12\",\"linked_op_id\":\"op1\",\"reason\":\"...\"}],\n\
+  \"ops\": [{\n\
+    \"id\":\"op1\",\n\
+    \"kind\":\"fill_value|edit_points|insert_para|add_float|upgrade_float\",\n\
+    \"para_id\":\"p12\",\n\
+    \"block_id\":\"b3\",\n\
+    \"after_para_id\":\"p12\",\n\
+    \"section_title\":\"Results\",\n\
+    \"after_say\":null,\n\
+    \"point_patches\":[{\"op\":\"replace|insert|remove\",\"point_id\":\"pt2\",\"after_point_id\":\"\",\"text\":\"...\",\"detail\":null,\"floats\":null,\"sources\":null}],\n\
+    \"after_points\":[],\n\
+    \"link_prev\":null,\n\
+    \"link_next\":null,\n\
+    \"float_spec\":null,\n\
+    \"facts\":[\"F1\"],\n\
+    \"cascade_from\":\"\",\n\
+    \"why\":\"一句話說明為何改這段\"\n\
+  }],\n\
+  \"questions\": [{\"id\":\"dq1\",\"anchor\":\"p12\",\"kind\":\"conflict|choice|missing\",\"conflict_category\":\"numeric|claim|method|cascade\",\"old_claim\":\"原稿說法…\",\"new_claim\":\"新紀錄說法…\",\"conflict_id\":\"\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"...\",\"summary\":\"...\",\"resolution\":\"use_new|keep_old|keep_both|\",\"op_decisions\":{\"op1\":\"accepted\"}}]}],\n\
+  \"seam_warnings\": [{\"target_id\":\"op2\",\"neighbor_id\":\"p13\",\"why\":\"...\",\"fix\":\"...\"}],\n\
+  \"experiments\": []\n\
+}".into(),
+        user: format!(
+            "Paper core claim (key_value): {}\n\
+Venue target balance: figures {}-{} (currently {}), tables {}-{} (currently {}). Prefer complementary plots: {}\n\
+Author note: {}\n\n\
+## Existing Skeleton (with point IDs & metadata — DO NOT touch unrelated paragraphs)\n{}\n\n\
+## All Known Result Tables (existing + newly parsed)\n{}\n\n\
+## Deterministic Numeric Conflicts Detected\n{}\n\n\
+## Newly Uploaded Experiment Records\n{}\n",
+            meta_info.key_value,
+            tgt_figs[0],
+            tgt_figs[1],
+            cur_figs,
+            tgt_tabs[0],
+            tgt_tabs[1],
+            cur_tabs,
+            req.prefer_plots,
+            req.note.trim(),
+            sk_ctx,
+            if tables_ctx.is_empty() { "(none)" } else { &tables_ctx },
+            if conflicts_ctx.is_empty() { "(none)" } else { &conflicts_ctx },
+            records_blob,
+        ),
+    };
+
+    let raw_reply = match s
+        .llm
+        .complete("pc-draft-outline", choice, &prompt, None, None)
+        .await
+    {
+        Ok(r) => r,
         Err(e) => {
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("讀取 draft/session.json 失敗：{e}") })),
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("模型分析失敗：{e}（你的原稿與骨架完全未動）") })),
             )
                 .into_response();
         }
     };
-    let sections = open::sections(&dir);
-    let m = meta::read_meta(&dir);
-    let venue_id = m.journal.clone().unwrap_or_default();
 
-    let (new_files, skipped) = dedup_intake_files(&droot, &sess, &req.files);
-    let files_new: Vec<String> = new_files.iter().map(|f| f.filename.clone()).collect();
-    let float_balance = compute_float_balance(ws.as_deref(), &venue_id, &sections, &sess);
-
-    // Short-circuit without calling the deep model when every uploaded file is already imported and note is empty
-    if new_files.is_empty() && req.note.trim().is_empty() {
-        return Json(IntakeAssessment {
-            files_new,
-            files_skipped: skipped,
-            delta_summary: "所有上傳檔案與既有紀錄完全相同，已略過重複解析。".into(),
-            recommended_route: "patch".into(),
-            reason_short: "沒有新增內容需要更新。".into(),
-            key_value_verdict: "unassessed".into(),
-            float_balance,
-            conflicts: vec![],
-            affected_paras: vec![],
-            plot_candidates: vec![],
-            extracted_experiments: vec![],
-            extracted_tables: vec![],
-            warnings: vec!["所有上傳檔案皆已存在（依內容雜湊去重）".into()],
-            has_skeleton: sess.skeleton.is_some(),
-            model_used: "skipped (no new content)".into(),
-        })
-        .into_response();
-    }
-
-    // Deterministically parse CSV/TSV/JSON/Markdown tables and run a read-only dry-run Delta Merge.
-    let mut extracted_tables = Vec::new();
-    let mut dry_sess = sess.clone();
-    let mut conflicts = Vec::new();
-    let mut warnings = Vec::new();
-    for f in &new_files {
-        let tables = extract_structured_tables(&f.filename, &f.content);
-        if !tables.is_empty() {
-            let rep = merge_record_delta(&mut dry_sess, vec![], tables.clone(), &f.filename);
-            conflicts.extend(rep.conflicts);
-            warnings.extend(rep.warnings);
-            extracted_tables.extend(tables);
-        }
-    }
-
-    let mut det_affected = scan_deterministic_affected(&sections, sess.skeleton.as_ref());
-
-    let mut records_blob = String::new();
-    let mut truncated_records = false;
-    for f in &new_files {
-        let char_len = f.content.chars().count();
-        if char_len > 6_000 {
-            truncated_records = true;
-        }
-        records_blob.push_str(&format!(
-            "\n=== File: {} ===\n{}\n",
-            f.filename,
-            f.content.chars().take(6_000).collect::<String>()
-        ));
-    }
-    if !req.note.trim().is_empty() {
-        records_blob.push_str(&format!("\n=== Author Note ===\n{}\n", req.note.trim()));
-    }
-    if records_blob.chars().count() > 16_000 {
-        truncated_records = true;
-    }
-    if truncated_records {
-        warnings.push("部分長紀錄在評估摘要時已截斷（結構化表格已完整解析）".into());
-    }
-
-    let motives_list: String = MOTIVES.join(", ");
-    let target_fig_str = float_balance
-        .target_figures
-        .map(|r| format!("{}-{}", r[0], r[1]))
-        .unwrap_or_else(|| "3-6".into());
-    let target_tab_str = float_balance
-        .target_tables
-        .map(|r| format!("{}-{}", r[0], r[1]))
-        .unwrap_or_else(|| "2-4".into());
-
-    // IMPORTANT: show POST-MERGE `dry_sess.tables` IDs so LLM references accurate new R* IDs!
-    let merged_tables_summary = dry_sess
-        .tables
-        .iter()
-        .map(|t| format!("- {} {}: cols={:?} ({} rows)", t.id, t.caption, t.columns, t.rows.len()))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let prompt = Prompt {
-        system: format!(
-            "You are a senior academic research strategist evaluating newly uploaded experiment records against an in-progress manuscript.\n\
-Always write human-facing summaries, titles, and reasons in Traditional Chinese (繁體中文), and write `plot_candidates[].caption` in concise academic English.\n\
-Decide:\n\
-1. `key_value_verdict`: unchanged | strengthened | weakened | reversed | expanded.\n\
-2. `recommended_route`: choose ONE of:\n\
-   - `patch`: only fills missing `999` / placeholder values or adds minor numbers without changing narrative claims or section structure.\n\
-   - `revise`: changes claim strength, adds a complementary data figure, or updates Results + Discussion / Abstract while keeping overall section structure intact.\n\
-   - `skeleton`: changes core framing, reverses/expands Key Value, requires reordering paragraphs/arguments, or adds major new experimental dimensions.\n\
-3. `plot_candidates`: evaluate the manuscript's table-vs-figure balance (current tables={}, figures={}, data_plots={}; venue targets: tables {}, figures {}).\n\
-   - Propose complementary data plots (bar, grouped_bar, line, scatter, forest, heatmap, box, violin) that visualize trends, ablations, distributions, or subgroup comparisons even when exact values also appear in a table (set `complements: [\"tab:...\"]`).\n\
-   - Use ONLY actual post-merge table IDs listed under Post-Merge Tables for `source_tables`.\n\
-   - Never fabricate numbers or trends! Set `readiness: \"ready\"` ONLY when the listed `source_tables` already contain numeric rows for that plot; otherwise set `readiness: \"awaiting\"` and specify exact missing data in `missing_spec`.\n\
-   - Valid `motive` values: {motives_list}.\n\
-   - `caption` must be English describing what is shown (conditions/axes/error bars) WITHOUT result numbers.\n\
-4. `affected_paras`: list concrete `(section_index, paragraph_index)` affected (`severity`: \"direct\" or \"downstream\").\n\
-5. `experiments`: extract concise new/updated Experiment items (`id`, `title`, `change`, `metrics`, `result`).\n\
-Return ONLY a single valid JSON object (no markdown fences, no tool calls):\n\
-{{\"delta_summary\":\"...\",\"recommended_route\":\"patch|revise|skeleton\",\"reason_short\":\"一句話說明為何建議這條路線\",\"key_value_verdict\":\"unchanged|strengthened|weakened|reversed|expanded\",\"affected_paras\":[{{\"section_index\":0,\"section_title\":\"\",\"paragraph_index\":0,\"para_id\":\"\",\"reason\":\"...\",\"severity\":\"direct|downstream\"}}],\"plot_candidates\":[{{\"id\":\"fig1\",\"label\":\"fig:...\",\"title\":\"中文圖名\",\"caption\":\"English caption without result numbers.\",\"motive\":\"ablation\",\"chart_type\":\"grouped_bar\",\"target_section\":\"Results\",\"source_tables\":[],\"complements\":[\"tab:main\"],\"readiness\":\"ready|awaiting\",\"missing_spec\":\"\",\"selected\":true}}],\"experiments\":[{{\"id\":\"\",\"title\":\"...\",\"change\":\"...\",\"metrics\":\"...\",\"result\":\"...\"}}]}}",
-            float_balance.current_tables,
-            float_balance.current_figures,
-            float_balance.current_data_plots,
-            target_tab_str,
-            target_fig_str,
-        ),
-        user: format!(
-            "Paper Key Value: {}\nAuthor wants more data figures: {}\nDetected deterministic conflicts: {}\n\n## Current Manuscript Structure\n{}\n\n## Post-Merge Tables ({})\n{}\n\n## Newly Uploaded Experiment Records\n{}",
-            if m.key_value.trim().is_empty() { "(not set)" } else { m.key_value.trim() },
-            req.prefer_plots,
-            serde_json::to_string(&conflicts).unwrap_or_default(),
-            build_compact_paper_summary(&sections).chars().take(7_000).collect::<String>(),
-            dry_sess.tables.len(),
-            merged_tables_summary,
-            records_blob.chars().take(16_000).collect::<String>(),
-        ),
-    };
-
-    let choice = llm::EngineChoice::parse(req.engine.as_deref());
-    let mut model_used = req.engine.clone().unwrap_or_else(|| "auto (deep)".into());
-    let mut llm_ok = false;
-    let llm_out: LlmAssessOut = match s.llm.complete("pc-record-impact", choice, &prompt, None, None).await {
-        Ok(raw) => match extract_json_object(&raw).and_then(|js| serde_json::from_str::<LlmAssessOut>(js).ok()) {
-            Some(parsed) => {
-                llm_ok = true;
-                parsed
-            }
-            None => {
-                warnings.push("深度模型未回傳可解析的 JSON，以下僅呈現程式偵測結果，請重試評估".into());
-                model_used = "unassessed (invalid JSON)".into();
-                LlmAssessOut::default()
-            }
-        },
-        Err(e) => {
-            warnings.push(format!("深度模型評估失敗（{e}），以下僅呈現程式偵測結果"));
-            model_used = format!("unassessed ({e})");
-            LlmAssessOut::default()
+    let llm_out: LlmDeltaOut = match extract_json_object(&raw_reply)
+        .and_then(|js| serde_json::from_str::<LlmDeltaOut>(js).ok())
+    {
+        Some(v) => v,
+        None => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "模型未回傳有效的建議格式，請再試一次（你的原稿與骨架完全未動）" })),
+            )
+                .into_response();
         }
     };
 
-    if !llm_out.experiments.is_empty() {
-        let rep = merge_record_delta(
-            &mut dry_sess,
-            llm_out.experiments.clone(),
+    let model_used = friendly_model_label(req.engine.as_deref());
+    let proposal = normalize_proposal(
+        sk,
+        &sess,
+        &dry_sess,
+        llm_out,
+        &new_files,
+        files_new,
+        skipped,
+        truncated_files,
+        base_facts,
+        conflicts,
+        extracted_tables,
+        warnings,
+        existing_labels,
+        model_used,
+        req.note,
+    );
+
+    if let Some(old_id) = prev_delta_id {
+        let _ = delta::archive_and_remove(&droot, &old_id);
+    }
+
+    if let Err(e) = delta::save(&droot, &proposal) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("儲存修改建議失敗：{e}") })),
+        )
+            .into_response();
+    }
+
+    Json(json!({
+        "ok": true,
+        "delta": proposal,
+    }))
+    .into_response()
+}
+
+/// Pure, deterministic normalization & verification of an LLM `LlmDeltaOut` into a safe `SkeletonDelta`.
+/// Separated out so every invariant (P0-A..P0-H, P1-1..P1-11) is unit-tested!
+#[allow(clippy::too_many_arguments)]
+fn normalize_proposal(
+    sk: &Skeleton,
+    sess: &Session,
+    dry_sess: &Session,
+    llm_out: LlmDeltaOut,
+    new_files: &[RawIntakeFile],
+    files_new: Vec<String>,
+    files_skipped: Vec<String>,
+    truncated_files: Vec<String>,
+    base_facts: Vec<FactUse>,
+    mut conflicts: Vec<RecordConflict>,
+    extracted_tables: Vec<ResultTable>,
+    mut warnings: Vec<String>,
+    mut existing_labels: BTreeSet<String>,
+    model_used: String,
+    note: String,
+) -> SkeletonDelta {
+    // P0-G + P0-F + Round-3 P1-4: Filter LLM-extracted experiments FIRST, attribute each experiment to the
+    // exact uploaded file containing its numeric findings (never blindly `files_new.first()`!), then run
+    // a 2nd dry-run merge so experiment-level numeric conflicts are detected at proposal time!
+    let upload_nums = collect_grounded_numbers(new_files, sess, "");
+    let mut grounded_exps = Vec::new();
+    for exp in llm_out.experiments {
+        let bad = find_ungrounded_numbers(&exp.result, &upload_nums);
+        if bad.is_empty() {
+            grounded_exps.push(exp);
+        } else {
+            warnings.push(format!(
+                "已擋下來源檔案查無依據的實驗數值（{}：{}）",
+                exp.title,
+                bad.join("、")
+            ));
+        }
+    }
+    let mut dry_sess_full = dry_sess.clone();
+    for exp in &grounded_exps {
+        let exp_nums = extract_numbers(&exp.result);
+        let src_file = new_files
+            .iter()
+            .find(|f| {
+                !exp_nums.is_empty()
+                    && exp_nums
+                        .iter()
+                        .all(|&n| extract_numbers(&f.content).iter().any(|&fn_| (fn_ - n).abs() <= 1e-4_f64.max(n.abs() * 1e-3)))
+            })
+            .map(|f| f.filename.as_str())
+            .or_else(|| files_new.first().map(String::as_str))
+            .unwrap_or("intake");
+        let rep = merge_record_delta_resolved(
+            &mut dry_sess_full,
+            vec![exp.clone()],
             vec![],
-            files_new.first().map(String::as_str).unwrap_or("note"),
+            src_file,
+            &BTreeMap::new(),
         );
         for c in rep.conflicts {
-            if !conflicts.contains(&c) {
+            if !conflicts.iter().any(|x| {
+                conflict_key(&x.entity, &x.metric) == conflict_key(&c.entity, &c.metric)
+                    && x.new_value == c.new_value
+                    && x.source_file == c.source_file
+            }) {
                 conflicts.push(c);
             }
         }
     }
 
-    let mut seen_coords: BTreeSet<(usize, usize)> = det_affected
-        .iter()
-        .map(|a| (a.section_index, a.paragraph_index))
-        .collect();
-    for mut ap in llm_out.affected_paras {
-        if let Some(sec) = sections.get(ap.section_index) {
-            if ap.section_title.is_empty() {
-                ap.section_title = sec.title.clone();
+    let mut ops: Vec<DeltaOp> = Vec::new();
+    let mut op_id_remap: BTreeMap<String, String> = BTreeMap::new();
+    let mut extra_questions: Vec<DeltaQuestion> = Vec::new();
+    let mut patched_points_by_para: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut say_ops_by_para: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for raw_op in llm_out.ops {
+        let mut kind = match raw_op.kind.as_str() {
+            "fill_value" | "edit_points" | "insert_para" | "add_float" | "upgrade_float" => {
+                raw_op.kind.clone()
             }
-            if ap.para_id.trim().is_empty() {
-                if let (Some(sk), Some(txt)) = (sess.skeleton.as_ref(), sec.paragraphs.get(ap.paragraph_index)) {
-                    if let Some(pid) = match_tex_to_skeleton_para_id(sk, sec, txt) {
-                        ap.para_id = pid;
+            _ => continue,
+        };
+        let new_id = format!("op{}", ops.len() + 1);
+
+        let mut float_spec = raw_op.float_spec;
+        if let Some(fs) = float_spec.as_mut() {
+            canonicalize_float_spec(fs, &mut kind, &mut existing_labels, &dry_sess_full.tables, &mut warnings);
+        }
+
+        // Allowed floats for this op = existing labels + this op's canonicalized float_spec label
+        let mut allowed_floats = existing_labels.clone();
+        if let Some(fs) = &float_spec {
+            allowed_floats.insert(fs.label.clone());
+        }
+
+        if kind == "insert_para" {
+            let mut block_id = raw_op.block_id.trim().to_string();
+            let mut after_para_id = raw_op.after_para_id.trim().to_string();
+            let mut needs_placement_q = false;
+
+            if !after_para_id.is_empty() {
+                if let Some(blk) = sk.block_of(&after_para_id) {
+                    block_id = blk.id.clone();
+                } else {
+                    after_para_id.clear();
+                    needs_placement_q = true;
+                }
+            }
+            if sk.block(&block_id).is_none() {
+                let target_sec = sk
+                    .sections
+                    .iter()
+                    .find(|s| {
+                        s.title.eq_ignore_ascii_case(&raw_op.section_title)
+                            || s.role.eq_ignore_ascii_case(&raw_op.section_title)
+                    })
+                    .or_else(|| sk.sections.iter().find(|s| s.role == "results"))
+                    .or_else(|| sk.sections.last());
+                if let Some(sec) = target_sec {
+                    if let Some(last_b) = sec.blocks.last() {
+                        block_id = last_b.id.clone();
+                        after_para_id = last_b.paras.last().map(|p| p.id.clone()).unwrap_or_default();
+                    }
+                }
+                needs_placement_q = true;
+            }
+            if sk.block(&block_id).is_none() {
+                warnings.push(format!("新增段建議「{}」找不到對應章節，已略過", raw_op.after_say.as_deref().unwrap_or("")));
+                continue;
+            }
+            let section_title = sk
+                .sections
+                .iter()
+                .find(|s| s.blocks.iter().any(|b| b.id == block_id))
+                .map(|s| s.title.clone())
+                .unwrap_or(raw_op.section_title);
+            let after_points = convert_raw_points(raw_op.after_points, &allowed_floats);
+            let after_say = raw_op
+                .after_say
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            // P1-7: Skip empty no-op insert_para!
+            if after_say.is_none() && after_points.is_empty() && float_spec.is_none() {
+                continue;
+            }
+
+            let grounded = collect_grounded_numbers(new_files, &dry_sess_full, "");
+            let mut check_buf = after_say.clone().unwrap_or_default();
+            for pt in &after_points {
+                check_buf.push('\n');
+                check_buf.push_str(&pt.text);
+            }
+            let numeric_warnings = find_ungrounded_numbers(&check_buf, &grounded);
+
+            if !raw_op.id.trim().is_empty() {
+                op_id_remap.insert(raw_op.id.trim().to_string(), new_id.clone());
+            }
+
+            if needs_placement_q {
+                let mut acc_dec = BTreeMap::new();
+                if numeric_warnings.is_empty() {
+                    acc_dec.insert(new_id.clone(), "accepted".into());
+                }
+                extra_questions.push(DeltaQuestion {
+                    id: String::new(),
+                    anchor: new_id.clone(),
+                    kind: "choice".into(),
+                    conflict_id: String::new(),
+                    question: format!(
+                        "新增段落「{}」原本的定位段落不存在，已暫放在 {} 尾端，請問要保留在此位置或用「移位」調整？",
+                        after_say.as_deref().unwrap_or("新段落"),
+                        section_title
+                    ),
+                    options: vec![
+                        DeltaOption {
+                            id: "keep_here".into(),
+                            label: format!("放在 {} 尾端並採用", section_title),
+                            summary: "保留目前預覽位置".into(),
+                            resolution: String::new(),
+                            op_decisions: acc_dec,
+                            ..Default::default()
+                        },
+                        DeltaOption {
+                            id: "skip".into(),
+                            label: "暫不新增這一段".into(),
+                            summary: "標記為不要，不改動骨架".into(),
+                            resolution: String::new(),
+                            op_decisions: BTreeMap::from([(new_id.clone(), "rejected".into())]),
+                            ..Default::default()
+                        },
+                    ],
+                    status: "open".into(),
+                    ..Default::default()
+                });
+            }
+
+            ops.push(DeltaOp {
+                id: new_id,
+                kind,
+                para_id: String::new(),
+                block_id,
+                after_para_id,
+                section_title,
+                before_say: String::new(),
+                after_say,
+                before_points: vec![],
+                point_patches: vec![],
+                after_points,
+                before_link_prev: String::new(),
+                before_link_next: String::new(),
+                link_prev: raw_op.link_prev.filter(|s| !s.trim().is_empty()),
+                link_next: raw_op.link_next.filter(|s| !s.trim().is_empty()),
+                float_spec,
+                facts: raw_op.facts,
+                why: raw_op.why,
+                numeric_warnings,
+                cascade_from: raw_op.cascade_from.trim().to_string(),
+                moved_by_author: false,
+                decision: "pending".into(),
+                decision_by: String::new(),
+            });
+        } else {
+            let Some(orig) = sk.para(&raw_op.para_id) else {
+                warnings.push(format!("建議 {} 指向不存在的段落 {}，已略過", new_id, raw_op.para_id));
+                continue;
+            };
+            let section_title = sk
+                .section_of(&orig.id)
+                .map(|s| s.title.clone())
+                .unwrap_or(raw_op.section_title);
+            let after_say = raw_op
+                .after_say
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != orig.say.trim())
+                .map(str::to_string);
+
+            // Convert granular point patches (preserving untouched points!)
+            let mut patches: Vec<PointPatch> = Vec::new();
+            for rp in raw_op.point_patches {
+                let pop = match rp.op.as_str() {
+                    "replace" | "insert" | "remove" => rp.op,
+                    _ => continue,
+                };
+                let before_text = orig
+                    .points
+                    .iter()
+                    .find(|pt| pt.id == rp.point_id)
+                    .map(|pt| pt.text.clone())
+                    .unwrap_or_default();
+                if matches!(pop.as_str(), "replace" | "remove") && before_text.is_empty() {
+                    continue;
+                }
+                if pop == "replace" && rp.text.trim() == before_text.trim() && rp.floats.is_none() && rp.sources.is_none() && rp.detail.is_none() {
+                    continue;
+                }
+                if pop == "insert" && rp.text.trim().is_empty() {
+                    continue;
+                }
+                let floats = rp.floats.map(|v| {
+                    v.into_iter()
+                        .filter(|f| allowed_floats.contains(f))
+                        .collect()
+                });
+                patches.push(PointPatch {
+                    op: pop,
+                    point_id: rp.point_id,
+                    after_point_id: rp.after_point_id,
+                    before_text,
+                    text: rp.text.trim().to_string(),
+                    detail: rp.detail,
+                    floats,
+                    sources: rp.sources,
+                });
+            }
+
+            // P1-11: Content-aware fallback when LLM populated `after_points` instead of `point_patches`:
+            // match exact texts FIRST so inserting a step in the middle NEVER shifts later steps' floats/sources!
+            if patches.is_empty() && !raw_op.after_points.is_empty() {
+                let cand = convert_raw_points(raw_op.after_points, &allowed_floats);
+                let orig_texts: BTreeSet<String> = orig.points.iter().map(|x| x.text.trim().to_string()).collect();
+                let cand_texts: BTreeSet<String> = cand.iter().map(|x| x.text.trim().to_string()).collect();
+                let unmatched_orig: Vec<&Point> = orig.points.iter().filter(|x| !cand_texts.contains(x.text.trim())).collect();
+                let unmatched_cand: Vec<&Point> = cand.iter().filter(|x| !orig_texts.contains(x.text.trim())).collect();
+
+                if unmatched_orig.len() == unmatched_cand.len() && !unmatched_orig.is_empty() {
+                    for (op_pt, np) in unmatched_orig.into_iter().zip(unmatched_cand.into_iter()) {
+                        patches.push(PointPatch {
+                            op: "replace".into(),
+                            point_id: op_pt.id.clone(),
+                            after_point_id: String::new(),
+                            before_text: op_pt.text.clone(),
+                            text: np.text.clone(),
+                            detail: None,
+                            floats: (!np.floats.is_empty()).then_some(np.floats.clone()),
+                            sources: (!np.sources.is_empty()).then_some(np.sources.clone()),
+                        });
+                    }
+                } else {
+                    for op_pt in unmatched_orig {
+                        patches.push(PointPatch {
+                            op: "remove".into(),
+                            point_id: op_pt.id.clone(),
+                            after_point_id: String::new(),
+                            before_text: op_pt.text.clone(),
+                            text: String::new(),
+                            detail: None,
+                            floats: None,
+                            sources: None,
+                        });
+                    }
+                    let mut last_matched_id = String::new();
+                    for np in &cand {
+                        if let Some(m) = orig.points.iter().find(|x| x.text.trim() == np.text.trim()) {
+                            last_matched_id = m.id.clone();
+                        } else {
+                            patches.push(PointPatch {
+                                op: "insert".into(),
+                                point_id: String::new(),
+                                after_point_id: last_matched_id.clone(),
+                                before_text: String::new(),
+                                text: np.text.clone(),
+                                detail: (!np.detail.is_empty()).then_some(np.detail.clone()),
+                                floats: (!np.floats.is_empty()).then_some(np.floats.clone()),
+                                sources: (!np.sources.is_empty()).then_some(np.sources.clone()),
+                            });
+                        }
                     }
                 }
             }
-            if seen_coords.insert((ap.section_index, ap.paragraph_index)) {
-                det_affected.push(ap);
+
+            let link_prev = raw_op
+                .link_prev
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != orig.link_prev.trim())
+                .map(str::to_string);
+            let link_next = raw_op
+                .link_next
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != orig.link_next.trim())
+                .map(str::to_string);
+
+            // P1-7: Drop empty no-op ops so they never trigger useless paragraph rewrites!
+            if after_say.is_none()
+                && patches.is_empty()
+                && link_prev.is_none()
+                && link_next.is_none()
+                && float_spec.is_none()
+            {
+                continue;
+            }
+
+            if !raw_op.id.trim().is_empty() {
+                op_id_remap.insert(raw_op.id.trim().to_string(), new_id.clone());
+            }
+            if after_say.is_some() {
+                say_ops_by_para.entry(orig.id.clone()).or_default().push(new_id.clone());
+            }
+            for pp in &patches {
+                // Round-3 P1-3: Track BOTH `replace` AND `remove` so replace-vs-remove collisions are caught too!
+                if matches!(pp.op.as_str(), "replace" | "remove") && !pp.point_id.is_empty() {
+                    let entry = patched_points_by_para
+                        .entry((orig.id.clone(), pp.point_id.clone()))
+                        .or_default();
+                    if !entry.contains(&new_id) {
+                        entry.push(new_id.clone());
+                    }
+                }
+            }
+
+            // Programmatic numeric grounding check against uploads + dry_sess_full + original para (P0-G)
+            let mut orig_txt = orig.text.clone();
+            for pt in &orig.points {
+                orig_txt.push('\n');
+                orig_txt.push_str(&pt.text);
+            }
+            let grounded = collect_grounded_numbers(new_files, &dry_sess_full, &orig_txt);
+            let mut check_buf = after_say.clone().unwrap_or_default();
+            for pp in &patches {
+                if pp.op != "remove" {
+                    check_buf.push('\n');
+                    check_buf.push_str(&pp.text);
+                }
+            }
+            let numeric_warnings = find_ungrounded_numbers(&check_buf, &grounded);
+
+            ops.push(DeltaOp {
+                id: new_id,
+                kind,
+                para_id: orig.id.clone(),
+                block_id: sk.block_of(&orig.id).map(|b| b.id.clone()).unwrap_or_default(),
+                after_para_id: String::new(),
+                section_title,
+                before_say: orig.say.clone(),
+                after_say,
+                before_points: orig.points.clone(),
+                point_patches: patches,
+                after_points: vec![],
+                before_link_prev: orig.link_prev.clone(),
+                before_link_next: orig.link_next.clone(),
+                link_prev,
+                link_next,
+                float_spec,
+                facts: raw_op.facts,
+                why: raw_op.why,
+                numeric_warnings,
+                cascade_from: raw_op.cascade_from.trim().to_string(),
+                moved_by_author: false,
+                decision: "pending".into(),
+                decision_by: String::new(),
+            });
+        }
+    }
+
+    // P1-4: Remap `cascade_from` if it referenced an old LLM op ID
+    for op in &mut ops {
+        if !op.cascade_from.is_empty() {
+            if let Some(mapped) = op_id_remap.get(&op.cascade_from) {
+                op.cascade_from = mapped.clone();
             }
         }
     }
 
-    let recommended_route = match llm_out.recommended_route.trim() {
-        "patch" | "revise" | "skeleton" => llm_out.recommended_route.trim().to_string(),
-        _ => {
-            if !conflicts.is_empty() {
-                "skeleton".into()
-            } else if !llm_out.plot_candidates.is_empty() || det_affected.len() > 3 {
-                "revise".into()
+    let op_has_num_warn: BTreeSet<String> = ops
+        .iter()
+        .filter(|o| !o.numeric_warnings.is_empty())
+        .map(|o| o.id.clone())
+        .collect();
+
+    // P0-3 + Round-3 P1-3: If 2+ ops patch/remove the same point on the same para, offer options for ALL N ops!
+    for ((pid, ptid), conflicting_ops) in patched_points_by_para {
+        if conflicting_ops.len() >= 2 {
+            let mut opts = Vec::new();
+            for (ci, chosen) in conflicting_ops.iter().enumerate() {
+                let mut dec = BTreeMap::new();
+                for other in &conflicting_ops {
+                    if other != chosen {
+                        dec.insert(other.clone(), "rejected".into());
+                    }
+                }
+                if !op_has_num_warn.contains(chosen) {
+                    dec.insert(chosen.clone(), "accepted".into());
+                }
+                opts.push(DeltaOption {
+                    id: format!("pick_{}", ci + 1),
+                    label: format!("採用建議 {chosen}，其餘保留不動"),
+                    summary: "只套用這一項改法，避免同一步驟互相覆寫".into(),
+                    op_decisions: dec,
+                    ..Default::default()
+                });
+            }
+            extra_questions.push(DeltaQuestion {
+                id: String::new(),
+                anchor: pid,
+                kind: "choice".into(),
+                question: format!("同一個步驟（{ptid}）有 {} 項不同的修改建議，請問要以哪一項為準？", conflicting_ops.len()),
+                options: opts,
+                status: "open".into(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // P1-8 + Round-3 P1-3: If 2+ ops modify `after_say` on the same para, offer options for ALL N ops!
+    for (pid, say_ops) in say_ops_by_para {
+        if say_ops.len() >= 2 {
+            let mut opts = Vec::new();
+            for (ci, chosen) in say_ops.iter().enumerate() {
+                let mut dec = BTreeMap::new();
+                for other in &say_ops {
+                    if other != chosen {
+                        dec.insert(other.clone(), "rejected".into());
+                    }
+                }
+                if !op_has_num_warn.contains(chosen) {
+                    dec.insert(chosen.clone(), "accepted".into());
+                }
+                opts.push(DeltaOption {
+                    id: format!("pick_{}", ci + 1),
+                    label: format!("採用建議 {chosen} 的段落標題"),
+                    summary: "不套用其他標題改法".into(),
+                    op_decisions: dec,
+                    ..Default::default()
+                });
+            }
+            extra_questions.push(DeltaQuestion {
+                id: String::new(),
+                anchor: pid,
+                kind: "choice".into(),
+                question: format!("同一段的段落標題（say）有 {} 項不同修改，請問要以哪一項為準？", say_ops.len()),
+                options: opts,
+                status: "open".into(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // Group deterministic RecordConflicts by `conflict_key` (P0-A + P0-F!)
+    let mut grouped_conflicts: BTreeMap<String, Vec<&RecordConflict>> = BTreeMap::new();
+    for c in &conflicts {
+        grouped_conflicts
+            .entry(conflict_key(&c.entity, &c.metric))
+            .or_default()
+            .push(c);
+    }
+
+    // Normalize LLM questions, remap op IDs, renumber blank/duplicate option IDs (P0-3),
+    // guarantee conflict questions ALWAYS have clickable options (P0-3), route non-insert anchors,
+    // strip unsafe auto-accepts (P1-10), and deduplicate against deterministic grouped conflicts (P0-F)!
+    let mut questions: Vec<DeltaQuestion> = Vec::new();
+    let op_para_map: BTreeMap<String, String> = ops
+        .iter()
+        .filter(|o| o.kind != "insert_para" && !o.para_id.is_empty())
+        .map(|o| (o.id.clone(), o.para_id.clone()))
+        .collect();
+    let insert_op_ids: BTreeSet<String> = ops
+        .iter()
+        .filter(|o| o.kind == "insert_para")
+        .map(|o| o.id.clone())
+        .collect();
+
+    for mut q in llm_out.questions.into_iter().chain(extra_questions) {
+        if q.question.trim().is_empty() {
+            continue;
+        }
+        if !q.conflict_id.is_empty() && grouped_conflicts.contains_key(&q.conflict_id) {
+            continue;
+        }
+        if q.kind == "conflict" && q.conflict_category == "numeric" {
+            let hay = format!("{} {} {}", q.question, q.old_claim, q.new_claim);
+            let dup_det = grouped_conflicts.values().any(|grp| {
+                grp.iter().any(|c| {
+                    !c.old_value.is_empty()
+                        && text_contains_value(&hay, &c.old_value)
+                        && text_contains_value(&hay, &c.new_value)
+                })
+            });
+            if dup_det {
+                continue;
+            }
+        }
+        q.status = "open".into();
+        if let Some(mapped) = op_id_remap.get(&q.anchor) {
+            q.anchor = mapped.clone();
+        }
+        if let Some(pid) = op_para_map.get(&q.anchor) {
+            q.anchor = pid.clone();
+        } else if !q.anchor.is_empty()
+            && sk.para(&q.anchor).is_none()
+            && !insert_op_ids.contains(&q.anchor)
+        {
+            q.anchor.clear();
+        }
+        let mut affected = Vec::new();
+        if !q.anchor.is_empty() && sk.para(&q.anchor).is_some() {
+            affected.push(q.anchor.clone());
+        }
+
+        // P0-3: Filter blank-label options, guarantee unique non-empty option IDs!
+        q.options.retain(|o| !o.label.trim().is_empty());
+        let mut seen_opt_ids = BTreeSet::new();
+        for (oi, opt) in q.options.iter_mut().enumerate() {
+            let trimmed_id = opt.id.trim().to_string();
+            if trimmed_id.is_empty() || !seen_opt_ids.insert(trimmed_id.clone()) {
+                let mut gen_id = format!("opt{}", oi + 1);
+                let mut k = 1usize;
+                while !seen_opt_ids.insert(gen_id.clone()) {
+                    k += 1;
+                    gen_id = format!("opt{}_{}", oi + 1, k);
+                }
+                opt.id = gen_id;
             } else {
-                "patch".into()
+                opt.id = trimmed_id;
+            }
+            let mut remapped = BTreeMap::new();
+            for (k, v) in std::mem::take(&mut opt.op_decisions) {
+                let nk = op_id_remap.get(&k).cloned().unwrap_or(k);
+                if let Some(target_op) = ops.iter().find(|o| o.id == nk) {
+                    if v == "accepted" && op_has_num_warn.contains(&nk) {
+                        continue;
+                    }
+                    remapped.insert(nk, v);
+                    if !target_op.para_id.is_empty() && !affected.contains(&target_op.para_id) {
+                        affected.push(target_op.para_id.clone());
+                    }
+                }
+            }
+            opt.op_decisions = remapped;
+        }
+
+        // P0-3: If an LLM `kind == "conflict"` question has NO options (e.g. claim/method conflict with `options: []`),
+        // populate standard clickable conflict options so the UI NEVER deadlocks!
+        if q.kind == "conflict" && q.options.is_empty() {
+            q.options = vec![
+                DeltaOption {
+                    id: "use_new".into(),
+                    label: "依新紀錄調整原稿說法".into(),
+                    summary: "將新紀錄立場納入相關段落更新".into(),
+                    resolution: "use_new".into(),
+                    ..Default::default()
+                },
+                DeltaOption {
+                    id: "keep_old".into(),
+                    label: "維持原稿說法".into(),
+                    summary: "不改動原稿既有論述".into(),
+                    resolution: "keep_old".into(),
+                    ..Default::default()
+                },
+                DeltaOption {
+                    id: "keep_both".into(),
+                    label: "兩版並存交代差異".into(),
+                    summary: if affected.is_empty() {
+                        "記錄並存決定供後續修稿參考".into()
+                    } else {
+                        "在相關段落同時說明新舊紀錄差異".into()
+                    },
+                    resolution: "keep_both".into(),
+                    ..Default::default()
+                },
+            ];
+        } else if q.kind == "conflict" && q.options.iter().all(|o| o.resolution.is_empty()) {
+            // If LLM gave custom options for a claim/method conflict without `resolution`, downgrade to `choice`
+            // so custom/option answers work seamlessly without deadlocking the conflict resolution check!
+            q.kind = "choice".into();
+        }
+
+        // P0-5: If an LLM-originated question is a core claim question, ensure it anchors to real claim-bearing
+        // paragraphs AND gives scope-narrowing/adjustment options an actionable `resolution: "narrow_scope"`!
+        let is_claim_q = q.conflict_category == "claim"
+            || q.question.contains("核心主張")
+            || q.question.contains("核心結論");
+        if is_claim_q {
+            if affected.is_empty() && q.affected_para_ids.is_empty() {
+                affected = find_claim_bearing_paras(sk);
+                if q.anchor.is_empty() {
+                    q.anchor = affected.first().cloned().unwrap_or_default();
+                }
+            }
+            for opt in &mut q.options {
+                if opt.resolution.is_empty() && opt.op_decisions.is_empty() {
+                    let lbl = format!("{} {}", opt.label, opt.summary).to_ascii_lowercase();
+                    // Round-5 P1-2: Negation guard — "維持原主張，不調整" MUST NOT become `narrow_scope`!
+                    let negated = lbl.contains("不調整")
+                        || lbl.contains("不修改")
+                        || lbl.contains("不改寫")
+                        || lbl.contains("不變動")
+                        || lbl.contains("維持原")
+                        || lbl.contains("保留原")
+                        || lbl.contains("no change")
+                        || lbl.contains("keep original")
+                        || lbl.contains("unchanged");
+                    if !negated
+                        && (lbl.contains("收斂")
+                            || lbl.contains("修正")
+                            || lbl.contains("調整")
+                            || lbl.contains("改寫")
+                            || lbl.contains("narrow")
+                            || lbl.contains("reframe"))
+                    {
+                        opt.resolution = "narrow_scope".into();
+                    }
+                }
             }
         }
-    };
-    let key_value_verdict = if !llm_ok {
-        "unassessed".into()
-    } else {
-        match llm_out.key_value_verdict.trim() {
-            "unchanged" | "strengthened" | "weakened" | "reversed" | "expanded" => {
-                llm_out.key_value_verdict.trim().to_string()
-            }
-            _ => "unassessed".into(),
+
+        if q.affected_para_ids.is_empty() {
+            q.affected_para_ids = affected;
         }
-    };
-    let delta_summary = if !llm_out.delta_summary.trim().is_empty() {
-        llm_out.delta_summary
-    } else {
-        format!(
-            "新匯入 {} 份紀錄（略過重複 {} 份），解析出 {} 張結果表、{} 個數值衝突。",
-            files_new.len(),
-            skipped.len(),
-            extracted_tables.len(),
-            conflicts.len()
-        )
-    };
-    let reason_short = if !llm_out.reason_short.trim().is_empty() {
-        llm_out.reason_short
-    } else if !llm_ok {
-        "深度模型未能完成評估；你仍可檢視衝突與影響段或重新評估。".into()
-    } else if !conflicts.is_empty() {
-        "新結果與既有數值存在差異，建議檢視骨架與主張。".into()
-    } else {
-        "已依影響段落與圖表比例給出建議路線。".into()
+        questions.push(q);
+    }
+
+    // Helper: does an op's proposed text introduce `val` using exact whole-token / `%` matching (P0-2)?
+    let op_mentions_val = |o: &DeltaOp, val: &str| -> bool {
+        o.after_say.as_deref().is_some_and(|s| text_contains_value(s, val))
+            || o.point_patches.iter().any(|p| p.op != "remove" && text_contains_value(&p.text, val))
+            || o.after_points.iter().any(|p| text_contains_value(&p.text, val))
     };
 
-    let mut plot_candidates = llm_out.plot_candidates;
-    verify_plot_candidates(&mut plot_candidates, &dry_sess.tables);
+    // P0-A + P0-B + P0-1 + P0-2 + P0-F: Emit ONE authoritative unified question per conflicting `(entity, metric)`!
+    for (cid, grp) in grouped_conflicts {
+        let first = grp[0];
+        let old_val = first.old_value.clone();
+        let entity = first.entity.clone();
+        let metric = first.metric.clone();
 
-    Json(IntakeAssessment {
-        files_new,
-        files_skipped: skipped,
-        delta_summary,
-        recommended_route,
-        reason_short,
-        key_value_verdict,
-        float_balance,
-        conflicts,
-        affected_paras: det_affected,
-        plot_candidates,
-        extracted_experiments: llm_out.experiments,
-        extracted_tables,
-        warnings,
-        has_skeleton: sess.skeleton.is_some(),
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        for c in &grp {
+            let pair = (c.new_value.clone(), c.source_file.clone());
+            if !candidates.contains(&pair) {
+                candidates.push(pair);
+            }
+        }
+
+        // Round-6 P0-4 + P0-5: Extract entity name, ALL row entity names across ALL tables (not just same table!),
+        // check whether `old_val` is unique across ALL tables & experiments in `sess`, and detect suspected leftovers!
+        let entity_name = entity
+            .find('(')
+            .and_then(|s| entity[s + 1..].find(')').map(|e| entity[s + 1..s + 1 + e].trim().to_string()))
+            .unwrap_or_default();
+        // Split composite row keys like `Model A / Internal` -> primary entity parts
+        let own_parts: Vec<String> = entity_name
+            .split('/')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut sibling_entities: Vec<String> = Vec::new();
+        for t in &dry_sess_full.tables {
+            for r in &t.rows {
+                if let Some(first_cell) = r.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    let low = first_cell.to_ascii_lowercase();
+                    if !own_parts.contains(&low)
+                        && !first_cell.eq_ignore_ascii_case(&entity_name)
+                        && !sibling_entities.iter().any(|x| x.eq_ignore_ascii_case(first_cell))
+                    {
+                        sibling_entities.push(first_cell.to_string());
+                    }
+                }
+            }
+        }
+        // Count how many cells across ALL original tables + experiments contain `old_val` (Round-6 P0-4!)
+        let mut old_val_occurrences = 0usize;
+        for t in &sess.tables {
+            for r in &t.rows {
+                for cell in r.iter().skip(1) {
+                    if text_contains_value(cell, &old_val) {
+                        old_val_occurrences += 1;
+                    }
+                }
+            }
+        }
+        for e in &sess.experiments {
+            old_val_occurrences += find_value_matches(&e.result, &old_val).len();
+        }
+        let old_value_unique_in_session = old_val_occurrences <= 1;
+        let metric_is_percent = metric.contains('%');
+
+        let (mut affected_para_ids, _table_only_paras) = find_conflict_affected_paras(sk, &old_val, &entity);
+        let suspected_paras = find_suspected_leftover_paras(sk, &old_val, metric_is_percent, &affected_para_ids);
+        if !suspected_paras.is_empty() {
+            warnings.push(format!(
+                "疑似殘留提醒：{} 的 {} 原值「{}」可能以簡寫或百分比出現在段落 {}，套用前請確認是否同步修改或標記「別的指標」",
+                entity,
+                metric,
+                old_val,
+                suspected_paras.join("、")
+            ));
+            for sp in suspected_paras {
+                if !affected_para_ids.contains(&sp) {
+                    affected_para_ids.push(sp);
+                }
+            }
+        }
+        let anchor_para = affected_para_ids.first().cloned().unwrap_or_default();
+
+        let mut options: Vec<DeltaOption> = Vec::new();
+        for (ci, (new_val, src_file)) in candidates.iter().enumerate() {
+            let opt_id = if candidates.len() == 1 {
+                "use_new".to_string()
+            } else {
+                format!("use_new_{}", ci + 1)
+            };
+            let mut dec_map = BTreeMap::new();
+            for o in &ops {
+                let is_insert = o.kind == "insert_para";
+                let on_affected = !o.para_id.is_empty() && affected_para_ids.contains(&o.para_id);
+                if !on_affected && !is_insert {
+                    continue;
+                }
+                let mentions_this = op_mentions_val(o, new_val);
+                let mentions_other = candidates
+                    .iter()
+                    .any(|(other_v, _)| other_v != new_val && op_mentions_val(o, other_v));
+                if mentions_other && !mentions_this {
+                    // P0-1 Repro A & C: Reject ops (including `insert_para`) that introduce a DIFFERENT candidate!
+                    dec_map.insert(o.id.clone(), "rejected".into());
+                } else if on_affected
+                    && (mentions_this
+                        || (candidates.len() == 1
+                            && o.point_patches.iter().any(|p| text_contains_value(&p.before_text, &old_val))))
+                    && !op_has_num_warn.contains(&o.id)
+                {
+                    dec_map.insert(o.id.clone(), "accepted".into());
+                }
+            }
+            options.push(DeltaOption {
+                id: opt_id,
+                label: if candidates.len() == 1 {
+                    format!("採用新數值（{new_val}）")
+                } else {
+                    format!("採用 {src_file} 的數值（{new_val}）")
+                },
+                summary: format!("資料表改為 {new_val}（來源：{src_file}），並同步更新相關段落"),
+                resolution: "use_new".into(),
+                chosen_value: new_val.clone(),
+                chosen_file: src_file.clone(),
+                op_decisions: dec_map,
+            });
+        }
+
+        // P0-1 Repro B & C: `keep_old` rejects ALL ops on `affected_para_ids` AND any `insert_para` introducing candidate values!
+        let mut rej_map = BTreeMap::new();
+        for o in &ops {
+            let is_insert = o.kind == "insert_para";
+            let on_affected = !o.para_id.is_empty() && affected_para_ids.contains(&o.para_id);
+            if !on_affected && !is_insert {
+                continue;
+            }
+            let touches_conflict = candidates.iter().any(|(nv, _)| op_mentions_val(o, nv))
+                || (on_affected && o.point_patches.iter().any(|p| text_contains_value(&p.before_text, &old_val)));
+            if touches_conflict {
+                rej_map.insert(o.id.clone(), "rejected".into());
+            }
+        }
+        options.push(DeltaOption {
+            id: "keep_old".into(),
+            label: format!("保留原數值（{old_val}）"),
+            summary: "維持原稿與資料表舊值，不採用衝突改寫".into(),
+            resolution: "keep_old".into(),
+            chosen_value: String::new(),
+            chosen_file: String::new(),
+            op_decisions: rej_map,
+        });
+        options.push(DeltaOption {
+            id: "keep_both".into(),
+            label: "兩版並存註記".into(),
+            summary: if affected_para_ids.is_empty() {
+                "資料表並存註記新舊數值（目前正文未引用此數值，不強制改寫段落）".into()
+            } else {
+                "資料表與受影響段落並存交代新舊版本差異".into()
+            },
+            resolution: "keep_both".into(),
+            chosen_value: String::new(),
+            chosen_file: String::new(),
+            op_decisions: BTreeMap::new(),
+        });
+
+        let new_claim_summary = candidates
+            .iter()
+            .map(|(nv, sf)| format!("{sf} 紀錄為 {nv}"))
+            .collect::<Vec<_>>()
+            .join("；");
+        let q_text = if candidates.len() == 1 {
+            format!(
+                "數值衝突：{entity} 的 {metric} 原紀錄為「{old_val}」，但 {} 給的是「{}」，請問要以哪一版為準？",
+                candidates[0].1, candidates[0].0
+            )
+        } else {
+            format!(
+                "多檔數值衝突：{entity} 的 {metric} 原紀錄為「{old_val}」，新上傳的多份檔案數值互異（{new_claim_summary}），請問要以哪一版為準？"
+            )
+        };
+
+        questions.push(DeltaQuestion {
+            id: String::new(),
+            anchor: anchor_para,
+            kind: "conflict".into(),
+            conflict_category: "numeric".into(),
+            old_claim: format!("{entity} 的 {metric} 為 {old_val}"),
+            new_claim: new_claim_summary,
+            old_value: old_val,
+            entity_name,
+            sibling_entities,
+            metric_is_percent,
+            old_value_unique_in_session,
+            affected_para_ids,
+            conflict_id: cid,
+            question: q_text,
+            options,
+            status: "open".into(),
+            ..Default::default()
+        });
+    }
+
+    // P0-4 + P1-6: Verdict normalization + mandatory question when claim is weakened/reversed.
+    // Anchor `narrow_scope` to real claim-bearing paragraphs (Conclusion, Discussion claim paras, Intro last para)
+    // so choosing `narrow_scope` ACTUALLY records threads and schedules rewrites instead of silently doing nothing!
+    let verdict = match llm_out.key_value_verdict.trim() {
+        "unchanged" | "strengthened" | "weakened" | "reversed" | "expanded" => {
+            llm_out.key_value_verdict.trim().to_string()
+        }
+        _ => "unassessed".into(),
+    };
+    let has_claim_question = questions
+        .iter()
+        .any(|q| q.conflict_category == "claim" || q.question.contains("核心主張") || q.question.contains("核心結論"));
+    if matches!(verdict.as_str(), "weakened" | "reversed") && !has_claim_question {
+        let claim_paras = find_claim_bearing_paras(sk);
+        let claim_anchor = claim_paras.first().cloned().unwrap_or_default();
+        let conflict_owned_ops: BTreeSet<String> = questions
+            .iter()
+            .filter(|q| q.kind == "conflict")
+            .flat_map(|q| q.options.iter().flat_map(|o| o.op_decisions.keys().cloned()))
+            .collect();
+        let reframe_ops: BTreeMap<String, String> = ops
+            .iter()
+            .filter(|o| !op_has_num_warn.contains(&o.id) && !conflict_owned_ops.contains(&o.id))
+            .map(|o| (o.id.clone(), "accepted".into()))
+            .collect();
+        let narrow_summary = if claim_paras.is_empty() {
+            "目前骨架尚無前言／討論／結論段落，選此項僅作紀錄，不重寫既有正文".into()
+        } else {
+            format!("保留原骨架主線，將重寫這 {} 段受影響主張／結論段落的語氣", claim_paras.len())
+        };
+        questions.push(DeltaQuestion {
+            id: String::new(),
+            anchor: claim_anchor,
+            kind: "choice".into(),
+            conflict_category: "claim".into(),
+            affected_para_ids: claim_paras,
+            question: "新實驗結果可能削弱或反轉原本核心主張，請問要如何調整論述方向？".into(),
+            options: vec![
+                DeltaOption {
+                    id: "narrow_scope".into(),
+                    label: "收斂主張適用範圍並如實報告差異".into(),
+                    summary: narrow_summary,
+                    resolution: "narrow_scope".into(),
+                    op_decisions: BTreeMap::new(),
+                    ..Default::default()
+                },
+                DeltaOption {
+                    id: "reframe".into(),
+                    label: "將新發現升格為主要分析面向".into(),
+                    summary: "採用全部無衝突建議修改並於討論強化解釋".into(),
+                    resolution: "reframe".into(),
+                    op_decisions: reframe_ops,
+                    ..Default::default()
+                },
+            ],
+            status: "open".into(),
+            ..Default::default()
+        });
+    }
+
+    // Assign guaranteed-unique sequential question IDs
+    for (qi, q) in questions.iter_mut().enumerate() {
+        q.id = format!("dq{}", qi + 1);
+    }
+
+    // Remap seam warnings
+    let seam_warnings: Vec<SeamWarning> = llm_out
+        .seam_warnings
+        .into_iter()
+        .map(|mut sw| {
+            if let Some(m) = op_id_remap.get(&sw.target_id) {
+                sw.target_id = m.clone();
+            }
+            sw
+        })
+        .collect();
+
+    // Merge LLM facts ON TOP of deterministic per-file base_facts so NO file ever vanishes!
+    let mut facts: Vec<FactUse> = Vec::new();
+    for mut f in llm_out.facts {
+        if !f.linked_op_id.is_empty() {
+            if let Some(m) = op_id_remap.get(&f.linked_op_id) {
+                f.linked_op_id = m.clone();
+            }
+        }
+        let has_backing_op = !f.linked_op_id.is_empty() && ops.iter().any(|o| o.id == f.linked_op_id);
+        if !has_backing_op && matches!(f.disposition.as_str(), "used" | "filled") {
+            if let Some(matched_op) = ops
+                .iter()
+                .find(|o| (!f.target_para.is_empty() && o.para_id == f.target_para) || o.facts.contains(&f.id))
+            {
+                f.linked_op_id = matched_op.id.clone();
+            } else {
+                f.disposition = "unused".into();
+                if f.reason.trim().is_empty() {
+                    f.reason = "未對應到具體段落修改".into();
+                }
+            }
+        }
+        facts.push(f);
+    }
+    let covered_files: BTreeSet<String> = facts.iter().map(|f| f.file.clone()).collect();
+    for bf in base_facts {
+        if !covered_files.contains(&bf.file) {
+            facts.push(bf);
+        }
+    }
+    for (fi, f) in facts.iter_mut().enumerate() {
+        f.id = format!("F{}", fi + 1);
+    }
+
+    let delta_id = format!(
+        "delta-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+
+    SkeletonDelta {
+        id: delta_id,
+        created_at: review::now(),
         model_used,
-    })
-    .into_response()
+        files_new,
+        files_skipped,
+        truncated_files,
+        summary: if !llm_out.summary.trim().is_empty() {
+            llm_out.summary.trim().to_string()
+        } else {
+            format!("已分析新實驗紀錄並產出 {} 項修改建議、{} 題確認事項。", ops.len(), questions.len())
+        },
+        key_value_verdict: verdict,
+        base_hashes: delta::snapshot_base_hashes(sk),
+        facts,
+        ops,
+        questions,
+        seam_warnings,
+        conflicts,
+        warnings,
+        extracted_experiments: grounded_exps,
+        extracted_tables,
+        raw_files: new_files.to_vec(),
+        note,
+    }
 }
 
-async fn intake_execute(
+/// Pure, unit-testable decision state machine for `POST /intake/decide`:
+/// - Enforces P0-C (conflict questions REQUIRE picking a resolution option; custom text is supplementary note only!).
+/// - Enforces P0-B (re-derives question-owned op decisions from ALL answered questions; disagreements surface instead of last-writer-wins!).
+/// Rebuild ALL per-paragraph `op_sync_<pid>` ops simultaneously & order-independently (Round-4 P0-1 & P0-2):
+/// - Runs AFTER all question voting has settled, so answer order NEVER changes the result!
+/// - Starts from a working copy of each paragraph with ALL currently accepted non-sync ops already applied,
+///   so an accepted edit on the same step is NEVER clobbered!
+/// - Performs simultaneous single-pass replacement across all `(old -> chosen)` pairs on that paragraph
+///   (no chaining `0.78 -> 0.80 -> 0.82`).
+/// - Refuses silent auto-replacement when `old_value` appears >= 2 times in the same paragraph/step OR when
+///   two active conflicts on the same paragraph share the same `old_value` (warns author to edit manually!).
+/// - For `.tex`-imported paragraphs with empty `points` (value only in `p.text`), inserted step NEVER mentions
+///   `old_value` (avoids self-409!), and `apply_delta_in_memory` deterministically updates `p.text` directly!
+/// - Preserves any previous author manual override (`decision_by == "author"`) on `op_sync_<pid>`.
+fn rebuild_sync_ops(proposal: &mut SkeletonDelta, sk: Option<&Skeleton>) {
+    let Some(sk_ref) = sk else { return };
+
+    // Remember author manual overrides on previous sync ops (`para_id -> (decision, decision_by)`)
+    let mut prev_sync_overrides: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for o in &proposal.ops {
+        if o.id.starts_with("op_sync_") && o.decision_by == "author" && !o.para_id.is_empty() {
+            prev_sync_overrides.insert(o.para_id.clone(), (o.decision.clone(), o.decision_by.clone()));
+        }
+    }
+    proposal.ops.retain(|o| !o.id.starts_with("op_sync_"));
+    proposal.warnings.retain(|w| !w.starts_with("自動同步略過"));
+
+    // Collect all active numeric `use_new` replacements grouped by target `para_id`
+    // Tuple: `(qid, old_value, chosen_value, chosen_file, entity_name, sibling_entities, old_unique)`
+    let mut repls_by_para: BTreeMap<String, Vec<(String, String, String, String, String, Vec<String>, bool)>> = BTreeMap::new();
+    for q in &proposal.questions {
+        if q.status == "answered"
+            && q.kind == "conflict"
+            && q.resolution == "use_new"
+            && !q.old_value.trim().is_empty()
+            && !q.chosen_value.trim().is_empty()
+        {
+            for pid in &q.affected_para_ids {
+                if q.ignored_para_ids.contains(pid) {
+                    continue;
+                }
+                repls_by_para.entry(pid.clone()).or_default().push((
+                    q.id.clone(),
+                    q.old_value.clone(),
+                    q.chosen_value.clone(),
+                    q.chosen_file.clone(),
+                    q.entity_name.clone(),
+                    q.sibling_entities.clone(),
+                    q.old_value_unique_in_session,
+                ));
+            }
+        }
+    }
+
+    for (pid, raw_repls) in repls_by_para {
+        let Some(orig) = sk_ref.para(&pid) else { continue };
+
+        // Start from a working copy with ALL currently accepted non-sync ops on `pid` applied first!
+        let mut working = orig.clone();
+        for op in proposal.ops.iter().filter(|o| o.decision == "accepted" && o.para_id == pid) {
+            if let Some(s) = op.after_say.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                working.say = s.to_string();
+            }
+            if !op.point_patches.is_empty() {
+                delta::apply_point_patches(&mut working.points, &op.point_patches);
+            } else if !op.after_points.is_empty() {
+                working.points = op.after_points.clone();
+            }
+        }
+
+        // Round-5 P0-4: Keep replacements present in `working_plan` OR ONLY in `working.text` (even when `points` is non-empty!)
+        let orig_plan = format!(
+            "{}\n{}",
+            orig.say,
+            orig.points.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
+        );
+        let working_plan = format!(
+            "{}\n{}",
+            working.say,
+            working.points.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
+        );
+        let active_repls: Vec<(String, String, String, String, String, Vec<String>, bool)> = raw_repls
+            .into_iter()
+            .filter(|(_, old_v, new_v, _, _, _, _)| {
+                text_contains_value(&working_plan, old_v)
+                    || (!text_contains_value(&orig_plan, old_v)
+                        && text_contains_value(&working.text, old_v)
+                        && !text_contains_value(&working_plan, new_v))
+            })
+            .collect();
+        if active_repls.is_empty() {
+            continue;
+        }
+
+        // Round-5 P1-3: Bidirectional same-old-value check (including overlapping composite/scalar!)
+        let mut ambiguous_old = false;
+        for i in 0..active_repls.len() {
+            for j in (i + 1)..active_repls.len() {
+                let a = &active_repls[i].1;
+                let b = &active_repls[j].1;
+                let ta = extract_number_tokens(a);
+                let tb = extract_number_tokens(b);
+                let same_primary = !ta.is_empty() && !tb.is_empty() && num_toks_equal(&ta[0], &tb[0]);
+                if text_contains_value(a, b) || text_contains_value(b, a) || same_primary {
+                    ambiguous_old = true;
+                }
+            }
+        }
+        if ambiguous_old {
+            proposal.warnings.push(format!(
+                "自動同步略過段落 {pid}：同段有多筆衝突共用相同舊數值，請手動編輯該段以精確指定對應項目"
+            ));
+            continue;
+        }
+
+        // Round-5 P0-3 + P0-4: Check multiplicity in plan AND in prose when old value lives only in prose!
+        let mut multi_hit_val: Option<String> = None;
+        for (_, old_v, _, _, _, _, _) in &active_repls {
+            let plan_hits = find_value_matches(&working.say, old_v).len()
+                + working.points.iter().map(|pt| find_value_matches(&pt.text, old_v).len()).sum::<usize>();
+            let hits = if plan_hits == 0 {
+                find_value_matches(&working.text, old_v).len()
+            } else {
+                plan_hits
+            };
+            if hits >= 2 {
+                multi_hit_val = Some(old_v.clone());
+                break;
+            }
+        }
+        if let Some(mv) = multi_hit_val {
+            proposal.warnings.push(format!(
+                "自動同步略過段落 {pid}：舊數值「{mv}」在該段出現多次（可能分屬不同模型或條件），為避免誤改請手動指定要修改哪一處"
+            ));
+            continue;
+        }
+
+        let pairs: Vec<(String, String)> = active_repls
+            .iter()
+            .map(|(_, old_v, new_v, _, _, _, _)| (old_v.clone(), new_v.clone()))
+            .collect();
+
+        let new_say = replace_all_simultaneous(&working.say, &pairs)
+            .filter(|s| s.trim() != working.say.trim());
+        let mut patches = Vec::new();
+        for pt in &working.points {
+            if let Some(new_pt_txt) = replace_all_simultaneous(&pt.text, &pairs) {
+                if new_pt_txt.trim() != pt.text.trim() {
+                    patches.push(PointPatch {
+                        op: "replace".into(),
+                        point_id: pt.id.clone(),
+                        after_point_id: String::new(),
+                        before_text: pt.text.clone(),
+                        text: new_pt_txt,
+                        detail: None,
+                        floats: None,
+                        sources: None,
+                    });
+                }
+            }
+        }
+
+        // Round-5 P0-4: Works for BOTH empty-points AND non-empty-points paragraphs where old value lives only in `p.text`!
+        if new_say.is_none() && patches.is_empty() {
+            if replace_all_simultaneous(&working.text, &pairs).is_some() {
+                let summary_vals = active_repls
+                    .iter()
+                    .map(|(_, _, nv, sf, _, _, _)| if sf.is_empty() { nv.clone() } else { format!("{nv}（{sf}）") })
+                    .collect::<Vec<_>>()
+                    .join("、");
+                patches.push(PointPatch {
+                    op: "insert".into(),
+                    point_id: String::new(),
+                    after_point_id: working.points.last().map(|x| x.id.clone()).unwrap_or_default(),
+                    before_text: String::new(),
+                    text: format!("依衝突拍板更新數值為 {summary_vals}"),
+                    detail: None,
+                    floats: None,
+                    sources: None,
+                });
+            } else {
+                continue;
+            }
+        }
+
+        // Round-6 P0-4 + P0-2: Strict 4-part auto-accept gate!
+        // Auto-accept ONLY when ALL 4 hold:
+        // 1) `old_value` is unique across ALL tables & experiments in session (AND not shared with another question!),
+        // 2) paragraph matches `entity_name` as a WHOLE WORD (`Ours` != `hours`) and contains NO sibling entity from ANY table,
+        // 3) paragraph writes the value in the SAME representation as `old_value` (not bare decimal vs `%`),
+        // 4) not an ambiguous `%` scale (`old` has `%` and `new <= 1.0`).
+        let working_all_text = format!("{working_plan}\n{}", working.text);
+        let auto_accept_safe = active_repls.iter().all(|(qid, old_v, new_v, _, ename, siblings, old_unique)| {
+            if !*old_unique || is_ambiguous_percent_scale(old_v, new_v) {
+                return false;
+            }
+            let shared_with_other_q = proposal.questions.iter().any(|oq| {
+                oq.id != *qid
+                    && oq.kind == "conflict"
+                    && !oq.old_value.trim().is_empty()
+                    && (text_contains_value(&oq.old_value, old_v) || text_contains_value(old_v, &oq.old_value))
+            });
+            if shared_with_other_q {
+                return false;
+            }
+            let primary_entity = ename.split('/').next().unwrap_or(ename).trim();
+            let has_entity = !primary_entity.is_empty() && text_contains_whole_word(&working_all_text, primary_entity);
+            let has_sibling = siblings.iter().any(|sib| text_contains_whole_word(&working_all_text, sib));
+            if !has_entity || has_sibling {
+                return false;
+            }
+            // Same representation check: prose `%` flag must match `old_v` `%` flag!
+            let old_toks = extract_number_tokens(old_v.trim());
+            let old_is_pct = old_toks.len() == 1 && old_toks[0].pct;
+            let matches_in_para = find_value_matches(&working_all_text, old_v);
+            let same_repr = !matches_in_para.is_empty() && matches_in_para.iter().all(|&(_, _, m_pct, _)| m_pct == old_is_pct);
+            same_repr
+        });
+
+        let qids: Vec<&str> = active_repls.iter().map(|(qid, _, _, _, _, _, _)| qid.as_str()).collect();
+        let why_parts: Vec<String> = active_repls
+            .iter()
+            .map(|(_, ov, nv, sf, _, _, _)| format!("{ov} → {nv}（{sf}）"))
+            .collect();
+        let (decision, decision_by) = prev_sync_overrides
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| {
+                if auto_accept_safe {
+                    ("accepted".into(), format!("question:{}", qids.join(",")))
+                } else {
+                    ("pending".into(), String::new())
+                }
+            });
+        let why = if auto_accept_safe {
+            format!("依你的衝突拍板自動同步：{}", why_parts.join("；"))
+        } else {
+            format!(
+                "偵測到相同舊數值（{}），但此數值或對象不唯一（或格式不同），請確認後再點「採用」或標記「別的指標」",
+                why_parts.join("；")
+            )
+        };
+
+        let section_title = sk_ref
+            .section_of(&pid)
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+        proposal.ops.push(DeltaOp {
+            id: format!("op_sync_{pid}"),
+            kind: "fill_value".into(),
+            para_id: pid.clone(),
+            block_id: sk_ref.block_of(&pid).map(|b| b.id.clone()).unwrap_or_default(),
+            after_para_id: String::new(),
+            section_title,
+            before_say: working.say.clone(),
+            after_say: new_say,
+            before_points: working.points.clone(),
+            point_patches: patches,
+            after_points: vec![],
+            before_link_prev: orig.link_prev.clone(),
+            before_link_next: orig.link_next.clone(),
+            link_prev: None,
+            link_next: None,
+            float_spec: None,
+            facts: vec![],
+            why,
+            numeric_warnings: vec![],
+            cascade_from: String::new(),
+            moved_by_author: false,
+            decision,
+            decision_by,
+        });
+    }
+}
+
+/// Pure, unit-testable decision state machine for `POST /intake/decide`:
+/// - Enforces P0-C (conflict questions REQUIRE picking a resolution option; custom text is supplementary note only!).
+/// - Enforces P0-B (re-derives question-owned op decisions from ALL answered questions; disagreements surface instead of last-writer-wins!).
+/// - Enforces Round-4 P0-1 & P0-2 (computes ALL votes FIRST, then rebuilds ALL sync ops simultaneously & order-independently!).
+/// - Enforces P1-10 (never auto-accepts ops with `numeric_warnings`).
+pub(crate) fn apply_decision_to_delta(
+    proposal: &mut SkeletonDelta,
+    sk: Option<&Skeleton>,
+    req: &DecideReq,
+) -> Result<(), (StatusCode, String)> {
+    if req.accept_all {
+        for op in &mut proposal.ops {
+            if op.decision == "pending" && op.numeric_warnings.is_empty() {
+                op.decision = "accepted".into();
+                op.decision_by = "author".into();
+            }
+        }
+    } else if req.reject_all {
+        for op in &mut proposal.ops {
+            if op.decision == "pending" {
+                op.decision = "rejected".into();
+                op.decision_by = "author".into();
+            }
+        }
+    }
+
+    if let Some(op_id) = req.op_id.as_deref() {
+        let Some(op) = proposal.ops.iter_mut().find(|o| o.id == op_id) else {
+            return Err((StatusCode::NOT_FOUND, format!("找不到建議項目 {op_id}")));
+        };
+        if let Some(dec) = req.decision.as_deref() {
+            if matches!(dec, "accepted" | "rejected" | "pending") {
+                op.decision = dec.to_string();
+                op.decision_by = if dec == "pending" { String::new() } else { "author".into() };
+            }
+        }
+        if op.kind == "insert_para" && (req.block_id.is_some() || req.after_para_id.is_some()) {
+            if let Some(bid) = req.block_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(sk_ref) = sk {
+                    if sk_ref.block(bid).is_none() {
+                        return Err((StatusCode::BAD_REQUEST, format!("找不到目標小節 {bid}")));
+                    }
+                    if let Some(sec) = sk_ref.sections.iter().find(|s| s.blocks.iter().any(|b| b.id == bid)) {
+                        op.section_title = sec.title.clone();
+                    }
+                }
+                op.block_id = bid.to_string();
+            }
+            if let Some(after) = req.after_para_id.as_deref() {
+                op.after_para_id = after.trim().to_string();
+            }
+            op.link_prev = None;
+            op.link_next = None;
+            op.moved_by_author = true;
+        }
+    }
+
+    if let Some(qid) = req.question_id.as_deref() {
+        let Some(q_idx) = proposal.questions.iter().position(|x| x.id == qid) else {
+            return Err((StatusCode::NOT_FOUND, format!("找不到確認問題 {qid}")));
+        };
+
+        // P0-2 escape hatch: author marks a paragraph as referencing an unrelated metric
+        if let Some(ign_pid) = req.ignore_para_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let q = &mut proposal.questions[q_idx];
+            if !q.ignored_para_ids.iter().any(|x| x == ign_pid) {
+                q.ignored_para_ids.push(ign_pid.to_string());
+            }
+        }
+
+        // Round-4 P1-2: Undo a previous ignore mark
+        if let Some(unign_pid) = req.unignore_para_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            proposal.questions[q_idx].ignored_para_ids.retain(|x| x != unign_pid);
+        }
+
+        // Round-3 P1-1: Explicit clear note
+        if req.clear_note {
+            proposal.questions[q_idx].custom_note.clear();
+        }
+
+        let picked = req.picked.clone().unwrap_or_default();
+        let answer = req.answer.clone().unwrap_or_default();
+        if !picked.is_empty() || !answer.trim().is_empty() {
+            {
+                let q = &mut proposal.questions[q_idx];
+                if let Some(opt) = q.options.iter().find(|o| o.id == picked).cloned() {
+                    let switched_option = !q.picked.is_empty() && q.picked != opt.id;
+                    q.status = "answered".into();
+                    q.picked = opt.id;
+                    q.answer = opt.label.clone();
+                    q.resolution = opt.resolution;
+                    q.chosen_value = opt.chosen_value;
+                    q.chosen_file = opt.chosen_file;
+                    let trimmed = answer.trim();
+                    if !trimmed.is_empty() && trimmed != opt.label {
+                        q.custom_note = trimmed.to_string();
+                    } else if switched_option {
+                        q.custom_note.clear();
+                    }
+                } else if q.kind == "conflict" && !q.options.is_empty() {
+                    if q.resolution.is_empty() {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            "衝突題必須先點選上方的處理方式（採用新值／保留原值／兩版並存），下方輸入欄僅供填寫補充說明".into(),
+                        ));
+                    }
+                    q.custom_note = answer.trim().to_string();
+                } else {
+                    q.status = "answered".into();
+                    q.picked.clear();
+                    q.answer = answer.trim().to_string();
+                    q.resolution.clear();
+                }
+            }
+
+            // P0-B: Re-derive ALL non-author-overridden op decisions from ALL answered questions FIRST!
+            let mut votes: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for qq in &proposal.questions {
+                if qq.status != "answered" || qq.picked.is_empty() {
+                    continue;
+                }
+                if let Some(opt) = qq.options.iter().find(|o| o.id == qq.picked) {
+                    for (oid, dec) in &opt.op_decisions {
+                        if matches!(dec.as_str(), "accepted" | "rejected") {
+                            votes.entry(oid.clone()).or_default().push((qq.id.clone(), dec.clone()));
+                        }
+                    }
+                }
+            }
+            proposal.warnings.retain(|w| !w.starts_with("多題拍板對同一修改"));
+            let mut disagreement_warnings = Vec::new();
+            for op in &mut proposal.ops {
+                if op.decision_by == "author" || op.id.starts_with("op_sync_") {
+                    continue;
+                }
+                let Some(vs) = votes.get(&op.id) else {
+                    if op.decision_by.starts_with("question:") || op.decision_by == "conflict" {
+                        op.decision = "pending".into();
+                        op.decision_by.clear();
+                    }
+                    continue;
+                };
+                let safe_votes: Vec<&(String, String)> = vs
+                    .iter()
+                    .filter(|(_, d)| !(d == "accepted" && !op.numeric_warnings.is_empty()))
+                    .collect();
+                if safe_votes.is_empty() {
+                    continue;
+                }
+                let has_acc = safe_votes.iter().any(|(_, d)| d == "accepted");
+                let has_rej = safe_votes.iter().any(|(_, d)| d == "rejected");
+                if has_acc && has_rej {
+                    op.decision = "pending".into();
+                    op.decision_by = "conflict".into();
+                    let qids: Vec<&str> = safe_votes.iter().map(|(id, _)| id.as_str()).collect();
+                    disagreement_warnings.push(format!(
+                        "多題拍板對同一修改（{}）方向不一致（{}），已重設為待決定，請在該段手動點「採用」或「保留原本」",
+                        op.id,
+                        qids.join("、")
+                    ));
+                } else {
+                    let chosen = if has_acc { "accepted" } else { "rejected" };
+                    let qids: Vec<&str> = safe_votes.iter().map(|(id, _)| id.as_str()).collect();
+                    op.decision = chosen.into();
+                    op.decision_by = format!("question:{}", qids.join(","));
+                }
+            }
+            proposal.warnings.extend(disagreement_warnings);
+        }
+    }
+
+    // Round-4 P0-1: Always rebuild ALL sync ops AFTER voting & manual edits so every answer order & accepted edit stays consistent!
+    rebuild_sync_ops(proposal, sk);
+
+    Ok(())
+}
+
+async fn post_decide(
     State(s): State<Shared>,
     AxPath(name): AxPath<String>,
-    Json(req): Json<ExecuteReq>,
+    Json(req): Json<DecideReq>,
 ) -> impl IntoResponse {
-    let route = req.route.trim();
-    if !matches!(route, "patch" | "revise" | "skeleton") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "無效的執行路線，請選擇 patch、revise 或 skeleton" })),
-        )
-            .into_response();
-    }
     let dir = match paper_dir(&s, &name).await {
         Ok(d) => d,
         Err(r) => return r,
     };
-
-    // Serialize all intake mutations on the same paper
-    let lock = paper_lock(&dir);
-    let _guard = lock.lock().await;
-
-    let (ws, rules) = {
-        let g = s.loaded.read().await;
-        (
-            g.workspace.clone(),
-            g.profile.as_ref().map(|p| p.rules.clone()).unwrap_or_default(),
-        )
-    };
-
     let droot = draft_dir(&dir);
-    // Strict load: never silently wipe a corrupt session.json with Default
-    let mut sess = match load_session_strict(&droot) {
-        Ok(v) => v,
+    let _g = crate::draft::LOCK.lock().await;
+
+    let mut proposal = match delta::load(&droot) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "目前沒有待審核的修改建議" })),
+            )
+                .into_response();
+        }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("讀取 draft/session.json 失敗，已中止以免資料遺失：{e}") })),
+                Json(json!({ "error": e })),
             )
                 .into_response();
         }
     };
 
-    // 1. MANDATORY Snapshots BEFORE any disk mutation — abort immediately if either fails!
-    let snap = match snapshots::create_snapshot_in(&dir, &format!("匯入新結果前（{route}）")) {
-        Ok(sn) => sn,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("建立論文快照失敗，已中止執行：{e}") })),
-            )
-                .into_response();
-        }
-    };
-    if let Err(e) = snapshot_in(&droot) {
+    let sess_sk = load_session_strict(&droot).ok().and_then(|x| x.skeleton);
+
+    if let Err((code, msg)) = apply_decision_to_delta(&mut proposal, sess_sk.as_ref(), &req) {
+        return (code, Json(json!({ "error": msg }))).into_response();
+    }
+
+    if let Err(e) = delta::save(&droot, &proposal) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("建立草稿備份失敗，已中止執行：{e}") })),
+            Json(json!({ "error": format!("更新建議狀態失敗：{e}") })),
         )
             .into_response();
     }
+    Json(json!({ "ok": true, "delta": proposal })).into_response()
+}
 
-    // 2. Prepare delta merge on working session copy (do NOT mark parsed/save until LLM succeeds on patch/revise!)
-    let mut pending_saves: Vec<(String, Vec<u8>)> = Vec::new();
+pub(crate) struct ApplyInMemoryOut {
+    pub work_sess: Session,
+    pub applied_ops_count: usize,
+    pub rewrite_para_ids: Vec<String>,
+    pub added_plot_labels: Vec<String>,
+    pub resolved_ready_labels: BTreeSet<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Pure, unit-testable in-memory delta application engine enforcing ALL apply-time invariants:
+/// - P0-A: Exact `(mode, chosen_value, chosen_file)` passed to `merge_record_delta_resolved`.
+/// - P0-D: `keep_both` targets strictly from `affected_para_ids` / valid `anchor` (NO Intro para 1 fallback!),
+///         computed BEFORE `verify_untouched_unchanged`, and checked by `find_stale_targets`!
+/// - P0-E: `use_new` consistency check — rejects with `409` if any paragraph still holds `old_value` with no accepted op!
+/// - P0-F: Rejects with `409` if `merge_record_delta_resolved` surfaces ANY unresolved conflict!
+/// - P1-3: Float `source_tables` matches by hash OR caption fallback; downgrades to `Awaiting` if any source table is missing!
+/// - P1-5: Conflict decision threads deduplicate by `[conflict_id]` so newer rounds cleanly supersede older decisions!
+pub(crate) fn apply_delta_in_memory(
+    orig_sess: &Session,
+    proposal: &SkeletonDelta,
+) -> Result<ApplyInMemoryOut, (StatusCode, serde_json::Value)> {
+    if proposal.questions.iter().any(|q| q.status == "open") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "尚有未回答的確認問題，請先逐題拍板後再套用" }),
+        ));
+    }
+
+    if orig_sess.applied_delta_ids.contains(&proposal.id) {
+        return Err((
+            StatusCode::CONFLICT,
+            json!({ "error": "這份修改建議先前已經套用過，為避免重複新增已中止", "already_applied": true }),
+        ));
+    }
+
+    let Some(orig_sk) = orig_sess.skeleton.as_ref() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "骨架不存在，無法套用建議" }),
+        ));
+    };
+
+    // P0-5 + P0-D: Target drift detection covers BOTH accepted ops AND `keep_both` conflict targets!
+    let stale_targets = delta::find_stale_targets(orig_sk, proposal);
+    if !stale_targets.is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!(
+                    "你在審核期間曾手動修改過目標段落（{}），為避免蓋掉你的修改已停止套用。請先保留修改或重新分析。",
+                    stale_targets.join("、")
+                ),
+                "stale_targets": stale_targets,
+            }),
+        ));
+    }
+
+    let pre_apply_hashes = delta::snapshot_base_hashes(orig_sk);
+    let mut work_sess = orig_sess.clone();
+    let mut warnings = Vec::new();
+
+    // P0-A: Build exact ConflictResolution map (including `chosen_value` + `chosen_file`!)
+    let mut resolutions: BTreeMap<String, ConflictResolution> = BTreeMap::new();
+    for q in &proposal.questions {
+        if !q.conflict_id.is_empty() && !q.resolution.is_empty() {
+            resolutions.insert(
+                q.conflict_id.clone(),
+                ConflictResolution {
+                    mode: q.resolution.clone(),
+                    chosen_value: q.chosen_value.clone(),
+                    chosen_file: q.chosen_file.clone(),
+                },
+            );
+        }
+    }
+
+    let accepted_ops: Vec<DeltaOp> = proposal
+        .ops
+        .iter()
+        .filter(|o| o.decision == "accepted")
+        .cloned()
+        .collect();
+
+    let has_active_conflict_update = proposal
+        .questions
+        .iter()
+        .any(|q| q.kind == "conflict" && matches!(q.resolution.as_str(), "use_new" | "keep_both"));
+    let mut exps_left = if accepted_ops.is_empty() && !has_active_conflict_update {
+        vec![]
+    } else {
+        proposal.extracted_experiments.clone()
+    };
+
+    // Round-4 P1-3: Verify every accepted `insert_para` target block still exists in `orig_sk`!
+    let missing_blocks: Vec<String> = accepted_ops
+        .iter()
+        .filter(|o| o.kind == "insert_para" && orig_sk.block(&o.block_id).is_none())
+        .map(|o| format!("{}（目標小節 {} 已不存在）", o.id, o.block_id))
+        .collect();
+    if !missing_blocks.is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!(
+                    "以下新增段落的目標小節在審核期間已被刪除：{}，請先用「移位」重新指定位置再套用。",
+                    missing_blocks.join("、")
+                ),
+                "missing_blocks": missing_blocks,
+            }),
+        ));
+    }
+
+    // Parse uploaded tables ONCE
     let mut per_file_tables: Vec<(String, Vec<ResultTable>)> = Vec::new();
-    let (new_files, _) = dedup_intake_files(&droot, &sess, &req.files);
-    for f in &new_files {
-        pending_saves.push((f.filename.clone(), f.content.as_bytes().to_vec()));
+    for f in &proposal.raw_files {
         let parsed = extract_structured_tables(&f.filename, &f.content);
         if !parsed.is_empty() {
             per_file_tables.push((f.filename.clone(), parsed));
         }
     }
 
-    // Use per-file extracted tables so source_file is accurately recorded per file; fall back to req.extracted_tables
-    let mut delta_conflicts = Vec::new();
-    let mut delta_warnings = Vec::new();
-    if per_file_tables.is_empty() && !req.extracted_tables.is_empty() {
-        let src = new_files
-            .first()
-            .map(|f| f.filename.as_str())
-            .unwrap_or("intake");
-        let rep = merge_record_delta(
-            &mut sess,
-            req.extracted_experiments.clone(),
-            req.extracted_tables.clone(),
-            src,
-        );
-        delta_conflicts.extend(rep.conflicts);
-        delta_warnings.extend(rep.warnings);
-    } else {
-        let mut exps_left = req.extracted_experiments.clone();
-        for (fname, tables) in per_file_tables {
-            let rep = merge_record_delta(&mut sess, std::mem::take(&mut exps_left), tables, &fname);
-            delta_conflicts.extend(rep.conflicts);
-            delta_warnings.extend(rep.warnings);
+    // Round-6 P0-1: Authoritative cell-drift check using `merge_record_delta_resolved` itself on a clone
+    // of `orig_sess` with empty resolutions — guarantees 100% key parity across single-key tables,
+    // multi-key tables (`R1 (Model A / Internal)`), experiments (`E1`), AND two new files conflicting on a blank cell!
+    let det_conflict_questions: Vec<&DeltaQuestion> = proposal
+        .questions
+        .iter()
+        .filter(|q| {
+            q.kind == "conflict"
+                && !q.conflict_id.is_empty()
+                && !q.old_value.trim().is_empty()
+                && proposal
+                    .conflicts
+                    .iter()
+                    .any(|c| conflict_key(&c.entity, &c.metric) == q.conflict_id)
+        })
+        .collect();
+    if !det_conflict_questions.is_empty() {
+        let mut drift_sess = orig_sess.clone();
+        let mut fresh_conflicts: Vec<RecordConflict> = Vec::new();
+        let mut drift_exps = proposal.extracted_experiments.clone();
+        for (fname, tables) in &per_file_tables {
+            let rep = merge_record_delta_resolved(
+                &mut drift_sess,
+                std::mem::take(&mut drift_exps),
+                tables.clone(),
+                fname,
+                &BTreeMap::new(),
+            );
+            fresh_conflicts.extend(rep.conflicts);
         }
-        if !exps_left.is_empty() {
-            let src = new_files
-                .first()
-                .map(|f| f.filename.as_str())
-                .unwrap_or("note");
-            let rep = merge_record_delta(&mut sess, exps_left, vec![], src);
-            delta_conflicts.extend(rep.conflicts);
-            delta_warnings.extend(rep.warnings);
+        if !drift_exps.is_empty() {
+            let src = proposal.files_new.first().map(String::as_str).unwrap_or("intake");
+            let rep = merge_record_delta_resolved(&mut drift_sess, drift_exps, vec![], src, &BTreeMap::new());
+            fresh_conflicts.extend(rep.conflicts);
+        }
+        let mut drifted_cells: Vec<String> = Vec::new();
+        for q in det_conflict_questions {
+            let still_matches = fresh_conflicts.iter().any(|c| {
+                conflict_key(&c.entity, &c.metric) == q.conflict_id
+                    && (c.old_value.trim() == q.old_value.trim() || text_contains_value(&c.old_value, &q.old_value))
+            });
+            if !still_matches {
+                drifted_cells.push(format!("{}（原紀錄 {} 已變更）", q.conflict_id, q.old_value));
+            }
+        }
+        if !drifted_cells.is_empty() {
+            return Err((
+                StatusCode::CONFLICT,
+                json!({
+                    "error": format!(
+                        "審核期間底層資料表數值已有變動（{}），為避免誤蓋資料已停止套用，請重新分析。",
+                        drifted_cells.join("、")
+                    ),
+                    "drifted_cells": drifted_cells,
+                }),
+            ));
         }
     }
 
-    let selected_plots: Vec<PlotCandidate> = req
-        .selected_plots
-        .iter()
-        .filter(|c| c.selected)
-        .cloned()
-        .collect();
-    let added_plot_labels = upsert_selected_plots_into_session(&mut sess, &selected_plots);
+    // Merge tables & experiments into `work_sess` FIRST, checking EVERY `report.conflicts` (P0-F!)
+    let mut unresolved_conflicts: Vec<RecordConflict> = Vec::new();
+    for (fname, tables) in per_file_tables {
+        let rep = merge_record_delta_resolved(
+            &mut work_sess,
+            std::mem::take(&mut exps_left),
+            tables,
+            &fname,
+            &resolutions,
+        );
+        unresolved_conflicts.extend(rep.conflicts);
+    }
+    if !exps_left.is_empty() {
+        let src = proposal
+            .files_new
+            .first()
+            .map(String::as_str)
+            .unwrap_or("intake");
+        let rep = merge_record_delta_resolved(&mut work_sess, exps_left, vec![], src, &resolutions);
+        unresolved_conflicts.extend(rep.conflicts);
+    }
+    if !unresolved_conflicts.is_empty() {
+        let desc: Vec<String> = unresolved_conflicts
+            .iter()
+            .map(|c| format!("{} / {}（舊 {} vs 新 {}）", c.entity, c.metric, c.old_value, c.new_value))
+            .collect();
+        return Err((
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!(
+                    "套用時偵測到 {} 處尚未拍板的資料衝突（{}），已中止存檔。請重新分析並完成衝突拍板。",
+                    unresolved_conflicts.len(),
+                    desc.join("；")
+                ),
+                "unresolved_conflicts": unresolved_conflicts,
+            }),
+        ));
+    }
 
-    // Helper to persist new record files once route succeeds
-    let persist_records = |sess: &mut Session| -> Result<Vec<String>, String> {
-        let mut saved = Vec::new();
-        for (fname, bytes) in &pending_saves {
-            if let Some(mut rec) = save_record_if_new_in(&droot, &sess.records, fname, bytes)? {
-                rec.parsed = true;
-                saved.push(rec.file.clone());
-                sess.records.push(rec);
+    // P1-3: Resolve float `source_tables` by content hash FIRST, falling back to normalized caption
+    // (when a table's content hash changed due to `use_new`!). If fewer tables matched than required,
+    // downgrade readiness to `Awaiting` so we never claim Ready with missing data.
+    let hash_to_tid: BTreeMap<String, String> = work_sess
+        .tables
+        .iter()
+        .map(|t| (table_content_hash(t), t.id.clone()))
+        .collect();
+    let caption_to_tid: BTreeMap<String, String> = work_sess
+        .tables
+        .iter()
+        .filter(|t| !t.caption.trim().is_empty())
+        .map(|t| (t.caption.trim().to_ascii_lowercase(), t.id.clone()))
+        .collect();
+
+    let mut added_plot_labels: Vec<String> = Vec::new();
+    let mut resolved_ready_labels: BTreeSet<String> = BTreeSet::new();
+    for op in &accepted_ops {
+        if let Some(fs) = &op.float_spec {
+            let mut resolved_fs = fs.clone();
+            if !fs.source_table_hashes.is_empty() {
+                let mut mapped = Vec::new();
+                for (i, h) in fs.source_table_hashes.iter().enumerate() {
+                    if let Some(tid) = hash_to_tid.get(h) {
+                        if !mapped.contains(tid) {
+                            mapped.push(tid.clone());
+                        }
+                    } else if let Some(cap) = fs.source_table_captions.get(i) {
+                        if let Some(tid) = caption_to_tid.get(cap) {
+                            if !mapped.contains(tid) {
+                                mapped.push(tid.clone());
+                            }
+                        }
+                    }
+                }
+                if mapped.len() < fs.source_table_hashes.len() {
+                    resolved_fs.readiness = "awaiting".into();
+                    if resolved_fs.missing_spec.trim().is_empty() {
+                        resolved_fs.missing_spec = "部分繪圖來源資料表在合併後無法對應，請補齊後再繪圖".into();
+                    }
+                }
+                if !mapped.is_empty() {
+                    resolved_fs.source_tables = mapped;
+                }
+            }
+            let mut pf = float_spec_to_planned(&resolved_fs);
+            let lbl = pf.label.clone();
+            if pf.readiness == FloatReadiness::Ready {
+                resolved_ready_labels.insert(lbl.clone());
+            }
+            let plan = work_sess.figures.get_or_insert_with(FigurePlan::default);
+            if let Some(ex) = plan.items.iter_mut().find(|x| x.label == lbl) {
+                ex.status = FloatStatus::Kept;
+                ex.author_requested = true;
+                ex.readiness = pf.readiness;
+                if !pf.evidence.is_empty() {
+                    ex.evidence = pf.evidence;
+                }
+                ex.needs = if pf.readiness == FloatReadiness::Ready {
+                    vec![]
+                } else {
+                    pf.needs
+                };
+            } else {
+                pf.id = format!("F{}", next_figure_num(&plan.items));
+                plan.items.push(pf);
+            }
+            if !added_plot_labels.contains(&lbl) {
+                added_plot_labels.push(lbl);
             }
         }
-        Ok(saved)
+    }
+
+    // Apply accepted ops cleanly in-memory
+    let mut sk = work_sess.skeleton.take().unwrap_or_default();
+    let (mut rewrite_para_ids, op_to_para) = delta::apply_accepted_ops(&mut sk, &accepted_ops);
+
+    // Round-4 P0-2 + Round-5 P0-3: For paragraphs updated by an accepted `op_sync_<pid>`, deterministically
+    // update `p.text` ONLY for pairs whose `old_value` appears AT MOST ONCE in `p.text`!
+    // If `old_value` appears >= 2 times in `p.text` (e.g. "Model A achieved 0.78, matching Model B at 0.78"),
+    // DO NOT bulk-replace `p.text` (keeps B's 0.78 intact!) and emit an explicit warning!
+    for op in accepted_ops.iter().filter(|o| o.id.starts_with("op_sync_") && !o.para_id.is_empty()) {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for q in &proposal.questions {
+            if q.status == "answered"
+                && q.kind == "conflict"
+                && q.resolution == "use_new"
+                && !q.old_value.trim().is_empty()
+                && !q.chosen_value.trim().is_empty()
+                && q.affected_para_ids.contains(&op.para_id)
+                && !q.ignored_para_ids.contains(&op.para_id)
+            {
+                pairs.push((q.old_value.clone(), q.chosen_value.clone()));
+            }
+        }
+        if !pairs.is_empty() {
+            if let Some(p) = sk.para_mut(&op.para_id) {
+                if !p.text.trim().is_empty() {
+                    let mut safe_pairs = Vec::new();
+                    for (ov, nv) in pairs {
+                        let hits = find_value_matches(&p.text, &ov).len();
+                        if hits >= 2 {
+                            warnings.push(format!(
+                                "段落 {} 正文中舊數值「{}」出現 {} 次，為避免誤改他項數值未直接替換正文，請檢視重寫結果",
+                                op.para_id, ov, hits
+                            ));
+                        } else if hits == 1 {
+                            safe_pairs.push((ov, nv));
+                        }
+                    }
+                    if !safe_pairs.is_empty() {
+                        if let Some(updated_txt) = replace_all_simultaneous(&p.text, &safe_pairs) {
+                            p.text = updated_txt;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // P0-D + Round-4 P0-5: Compute exact conflict-thread targets & direct rewrite targets BEFORE `verify_untouched_unchanged`!
+    // Covers: `keep_both`, `narrow_scope`, AND non-numeric conflicts (`method`/`claim`/`cascade`) choosing `use_new`!
+    let mut question_thread_entries: Vec<(String, String, String, String)> = Vec::new();
+    for q in &proposal.questions {
+        if q.status != "answered" || q.answer.trim().is_empty() {
+            continue;
+        }
+        let mut targets: Vec<String> = Vec::new();
+        for pid in &q.affected_para_ids {
+            if sk.para(pid).is_some() && !targets.contains(pid) {
+                targets.push(pid.clone());
+            }
+        }
+        if !q.anchor.is_empty() {
+            if sk.para(&q.anchor).is_some() && !targets.contains(&q.anchor) {
+                targets.push(q.anchor.clone());
+            } else if let Some(pid) = op_to_para.get(&q.anchor) {
+                if !targets.contains(pid) {
+                    targets.push(pid.clone());
+                }
+            }
+        }
+        if let Some(opt) = q.options.iter().find(|o| o.id == q.picked) {
+            for (oid, dec) in &opt.op_decisions {
+                if dec == "accepted" {
+                    if let Some(pid) = op_to_para.get(oid) {
+                        if !targets.contains(pid) {
+                            targets.push(pid.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let prefix = if q.kind == "conflict" { "衝突拍板" } else { "作者決定" };
+        let key_tag = if !q.conflict_id.is_empty() {
+            format!(" [{}]", q.conflict_id)
+        } else {
+            String::new()
+        };
+        let note_suffix = if !q.custom_note.trim().is_empty() {
+            format!("；作者補充：{}", q.custom_note.trim())
+        } else {
+            String::new()
+        };
+        let concl = if !q.old_claim.is_empty() && !q.new_claim.is_empty() {
+            format!("{prefix}{key_tag}：{}（原稿「{}」vs 新紀錄「{}」{}）", q.answer, q.old_claim, q.new_claim, note_suffix)
+        } else {
+            format!("{prefix}{key_tag}：{}{}", q.answer, note_suffix)
+        };
+
+        let is_non_numeric_use_new = q.kind == "conflict"
+            && q.resolution == "use_new"
+            && q.old_value.trim().is_empty();
+        for anchor in targets {
+            if q.ignored_para_ids.contains(&anchor) {
+                continue;
+            }
+            question_thread_entries.push((anchor.clone(), q.conflict_id.clone(), q.question.clone(), concl.clone()));
+            if (q.kind == "conflict" && q.resolution == "keep_both")
+                || q.resolution == "narrow_scope"
+                || is_non_numeric_use_new
+            {
+                if let Some(p) = sk.para_mut(&anchor) {
+                    p.update_badge = if q.resolution == "narrow_scope" {
+                        "主張收斂".into()
+                    } else if is_non_numeric_use_new {
+                        "依新紀錄更新".into()
+                    } else {
+                        "並存更新".into()
+                    };
+                    p.touched = true;
+                }
+                if !rewrite_para_ids.contains(&anchor) {
+                    rewrite_para_ids.push(anchor);
+                }
+            }
+        }
+    }
+
+    // Round-4 P0-1 + P0-3: Scoped, cross-question-aware consistency guard!
+    // 1. Collect legitimate chosen values per paragraph so A(0.78->0.80) is NEVER flagged as forbidden by B(0.80->0.82)!
+    // 2. Scope each question ONLY to:
+    //    - paragraphs in `q.affected_para_ids` (minus `q.ignored_para_ids`), OR
+    //    - paragraphs in `rewrite_para_ids` that NEWLY INTRODUCED a forbidden value (not present in `orig_sk`),
+    //    so unrelated integers like `"50 patients"` are NEVER falsely blocked!
+    // 3. Return structured `unaligned_items: [{ question_id, para_id, value }]` so UI has an escape hatch for every item.
+    // Round-5 P1-4: Exempt BOTH `use_new` chosen values AND `keep_old` preserved values on each paragraph!
+    let mut legit_chosen_by_para: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for q in &proposal.questions {
+        if q.status == "answered" && q.kind == "conflict" {
+            let legit_val = if q.resolution == "use_new" && !q.chosen_value.trim().is_empty() {
+                Some(q.chosen_value.clone())
+            } else if q.resolution == "keep_old" && !q.old_value.trim().is_empty() {
+                Some(q.old_value.clone())
+            } else {
+                None
+            };
+            if let Some(lv) = legit_val {
+                for pid in &q.affected_para_ids {
+                    if !q.ignored_para_ids.contains(pid) {
+                        legit_chosen_by_para
+                            .entry(pid.clone())
+                            .or_default()
+                            .push(lv.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut unaligned_details: Vec<String> = Vec::new();
+    let mut unaligned_para_ids: Vec<String> = Vec::new();
+    let mut unaligned_items: Vec<serde_json::Value> = Vec::new();
+    for q in &proposal.questions {
+        if q.kind != "conflict" || !matches!(q.resolution.as_str(), "use_new" | "keep_old") {
+            continue;
+        }
+        let mut forbidden: Vec<String> = Vec::new();
+        if q.resolution == "use_new" {
+            if !q.old_value.trim().is_empty() && !text_contains_value(&q.chosen_value, &q.old_value) {
+                forbidden.push(q.old_value.clone());
+                // Round-5 P0-5: Also check suspected CI point-estimate & `(%)` column variants!
+                for sv in suspected_value_variants(&q.old_value, q.metric_is_percent) {
+                    if !text_contains_value(&q.chosen_value, &sv) && !forbidden.contains(&sv) {
+                        forbidden.push(sv);
+                    }
+                }
+            }
+            for opt in &q.options {
+                let cv = opt.chosen_value.trim();
+                if !cv.is_empty() && !text_contains_value(&q.chosen_value, cv) && !forbidden.iter().any(|x| x == cv) {
+                    forbidden.push(cv.to_string());
+                }
+            }
+        } else {
+            for opt in &q.options {
+                let cv = opt.chosen_value.trim();
+                if !cv.is_empty() && !text_contains_value(&q.old_value, cv) && !forbidden.iter().any(|x| x == cv) {
+                    forbidden.push(cv.to_string());
+                }
+            }
+        }
+        if forbidden.is_empty() {
+            continue;
+        }
+        for p in sk.paras() {
+            if q.ignored_para_ids.contains(&p.id) {
+                continue;
+            }
+            let is_affected = q.affected_para_ids.contains(&p.id);
+            let in_rewrite = rewrite_para_ids.contains(&p.id);
+            if !is_affected && !in_rewrite {
+                continue;
+            }
+            let plan_body = format!(
+                "{}\n{}",
+                p.say,
+                p.points.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
+            );
+            let full_body = if in_rewrite {
+                plan_body
+            } else {
+                format!("{plan_body}\n{}", p.text)
+            };
+            let orig_body = orig_sk.para(&p.id).map(|op| {
+                format!(
+                    "{}\n{}\n{}",
+                    op.say,
+                    op.text,
+                    op.points.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
+                )
+            });
+
+            for bad_val in &forbidden {
+                // Exempt values legitimately chosen for THIS paragraph by another conflict question!
+                if legit_chosen_by_para
+                    .get(&p.id)
+                    .is_some_and(|legits| legits.iter().any(|lv| text_contains_value(lv, bad_val)))
+                {
+                    continue;
+                }
+                if !text_contains_value(&full_body, bad_val) {
+                    continue;
+                }
+                // If paragraph is NOT in `q.affected_para_ids`, flag ONLY if this edit NEWLY introduced `bad_val`!
+                if !is_affected {
+                    if let Some(ob) = &orig_body {
+                        if text_contains_value(ob, bad_val) {
+                            continue;
+                        }
+                    }
+                }
+                if !unaligned_para_ids.contains(&p.id) {
+                    unaligned_para_ids.push(p.id.clone());
+                }
+                let detail = format!("{}（仍含落選數值 {}）", p.id, bad_val);
+                if !unaligned_details.contains(&detail) {
+                    unaligned_details.push(detail);
+                    unaligned_items.push(json!({
+                        "question_id": q.id,
+                        "para_id": p.id,
+                        "value": bad_val,
+                    }));
+                }
+            }
+        }
+    }
+    if !unaligned_details.is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!(
+                    "衝突拍板與段落內容不一致：{}。請採用正確數值的修改、取消誤採用的修改，或將無關段落標記為「別的指標」後再套用。",
+                    unaligned_details.join("、")
+                ),
+                "unaligned_paras": unaligned_para_ids,
+                "unaligned_items": unaligned_items,
+            }),
+        ));
+    }
+
+    // Programmatic post-apply invariant: EVERY untouched paragraph MUST remain 100% identical!
+    let affected_set: BTreeSet<String> = rewrite_para_ids.iter().cloned().collect();
+    let unexpected = delta::verify_untouched_unchanged(&sk, &pre_apply_hashes, &affected_set);
+    if !unexpected.is_empty() {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "error": format!("內部驗證失敗：未涉及段落 {} 發生非預期變動，已中止存檔", unexpected.join("、")),
+            }),
+        ));
+    }
+
+    // Round-3 P1-2: Remove any previous decision for the SAME `[conflict_id]` across the ENTIRE skeleton
+    // before adding the new round's decision, so older paragraphs never keep stale contradictory rules!
+    let mut cleared_cids = BTreeSet::new();
+    for (anchor, cid, question, concl) in question_thread_entries {
+        if !cid.is_empty() && cleared_cids.insert(cid.clone()) {
+            let tag = format!("[{cid}]");
+            sk.threads.retain(|t| !t.conclusion.contains(&tag));
+        }
+        sk.add_thread(Thread {
+            id: String::new(),
+            anchor,
+            kind: "note".into(),
+            status: "done".into(),
+            question,
+            options: vec![],
+            messages: vec![],
+            conclusion: concl,
+            changes: vec![],
+            verify: None,
+        });
+    }
+
+    // Refresh inventory preserving existing equations
+    let existing_eqs: Vec<(String, String)> = sk
+        .inventory
+        .iter()
+        .filter(|x| x.kind == "equation" && !x.label.is_empty())
+        .map(|x| (x.label.clone(), x.title.clone()))
+        .collect();
+    inventory::merge(&mut sk, inventory::fresh(&work_sess, &existing_eqs));
+    sk.unused_results = inventory::unused_tables(&work_sess);
+    sk.ensure_point_ids();
+    sk.rev += 1;
+    work_sess.skeleton = Some(sk);
+    work_sess.applied_delta_ids.push(proposal.id.clone());
+
+    Ok(ApplyInMemoryOut {
+        work_sess,
+        applied_ops_count: accepted_ops.len(),
+        rewrite_para_ids,
+        added_plot_labels,
+        resolved_ready_labels,
+        warnings,
+    })
+}
+
+async fn post_apply(
+    State(s): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Json(req): Json<ApplyReq>,
+) -> impl IntoResponse {
+    let dir = match paper_dir(&s, &name).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let droot = draft_dir(&dir);
+
+    // P0-8: Acquire the SAME job hold used by skeleton write/plan/refine!
+    let Some(held) = crate::draft::skeleton::hold(&droot, "job") else {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "目前有其他骨架工作正在進行，請等完成後再套用" })),
+        )
+            .into_response();
     };
 
-    let now_ts = review::now();
+    // Perform ALL validation + in-memory mutation + persistence atomically under shared LOCK
+    let (
+        applied_ops_count,
+        rewrite_para_ids,
+        saved_files,
+        added_plot_labels,
+        added_todos,
+        warnings,
+        snap_id,
+    ) = {
+        let _g = crate::draft::LOCK.lock().await;
 
-    // ── Route 3: Skeleton ───────────────────────────────────────────
-    if route == "skeleton" {
-        let saved_files = match persist_records(&mut sess) {
-            Ok(v) => v,
+        let proposal = match delta::load(&droot) {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "目前沒有可套用的修改建議" })),
+                )
+                    .into_response();
+            }
             Err(e) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("儲存實驗紀錄失敗：{e}") })),
+                    Json(json!({ "error": e })),
                 )
                     .into_response();
             }
         };
-        let added_todos = if let Some(plan) = &sess.figures {
+
+        let orig_sess = match load_session_strict(&droot) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("讀取草稿資料失敗：{e}") })),
+                )
+                    .into_response();
+            }
+        };
+
+        let out = match apply_delta_in_memory(&orig_sess, &proposal) {
+            Ok(o) => o,
+            Err((code, body)) => {
+                if body.get("already_applied").and_then(|v| v.as_bool()) == Some(true) {
+                    let _ = delta::archive_and_remove(&droot, &proposal.id);
+                }
+                return (code, Json(body)).into_response();
+            }
+        };
+        let mut work_sess = out.work_sess;
+        let applied_ops_count = out.applied_ops_count;
+        let rewrite_para_ids = out.rewrite_para_ids;
+        let added_plot_labels = out.added_plot_labels;
+        let resolved_ready_labels = out.resolved_ready_labels;
+        let warnings = out.warnings;
+
+        // Mandatory backups BEFORE writing a single byte to disk
+        let snap = match snapshots::create_snapshot_in(&dir, "套用新實驗修改建議前") {
+            Ok(sn) => sn,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("建立論文快照失敗，已中止：{e}") })),
+                )
+                    .into_response();
+            }
+        };
+        if let Err(e) = snapshot_in(&droot) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("建立草稿備份失敗，已中止：{e}") })),
+            )
+                .into_response();
+        }
+
+        // Persist raw record files
+        let mut saved_files = Vec::new();
+        for f in &proposal.raw_files {
+            match save_record_if_new_in(&droot, &work_sess.records, &f.filename, f.content.as_bytes()) {
+                Ok(Some(mut rec)) => {
+                    rec.parsed = true;
+                    saved_files.push(rec.file.clone());
+                    work_sess.records.push(rec);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("儲存實驗紀錄失敗：{e}") })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+
+        // Sync todos (add awaiting plots, close newly ready plots — P1-15)
+        let now_ts = review::now();
+        let added_todos = if let Some(plan) = &work_sess.figures {
             let mut todo_list = todos::load(&dir);
+            let mut closed_any = false;
+            if !resolved_ready_labels.is_empty() {
+                for td in &mut todo_list.items {
+                    if resolved_ready_labels.iter().any(|lbl| td.id.contains(lbl) || td.title.contains(lbl))
+                        && td.status != todos::TodoStatus::Done
+                    {
+                        td.status = todos::TodoStatus::Done;
+                        closed_any = true;
+                    }
+                }
+            }
             let n = todos::sync_from_figure_plan(&mut todo_list, plan, &now_ts);
-            if n > 0 {
+            if n > 0 || closed_any {
                 if let Err(e) = todos::save(&dir, &todo_list) {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -1510,314 +4917,102 @@ async fn intake_execute(
             0
         };
 
-        let sections = open::sections(&dir);
-        if sess.skeleton.is_none() {
-            sess.skeleton = Some(build_skeleton_from_tex(&sections, &sess));
-        }
-        let mut updated_paras = 0usize;
-        if let Some(mut sk) = sess.skeleton.take() {
-            // Preserve existing equations in inventory when refreshing
-            let existing_eqs: Vec<(String, String)> = sk
-                .inventory
-                .iter()
-                .filter(|x| x.kind == "equation" && !x.label.is_empty())
-                .map(|x| (x.label.clone(), x.title.clone()))
-                .collect();
-            inventory::merge(&mut sk, inventory::fresh(&sess, &existing_eqs));
-            sk.unused_results = inventory::unused_tables(&sess);
-            updated_paras = mark_skeleton_updates(
-                &mut sk,
-                &sess,
-                &sections,
-                &req.affected_paras,
-                &added_plot_labels,
-            );
-            sk.rev += 1;
-            sess.skeleton = Some(sk);
-        }
-        if let Err(e) = sess.save_in(&droot) {
+        // Persist session.json FIRST, then IMMEDIATELY archive & remove delta.json (P0-9)!
+        if let Err(e) = work_sess.save_in(&droot) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": format!("儲存骨架失敗：{e}") })),
             )
                 .into_response();
         }
-        return Json(json!({
-            "ok": true,
-            "route": "skeleton",
-            "open_skeleton": true,
-            "saved_files": saved_files,
-            "updated_paras": updated_paras,
-            "added_figures": added_plot_labels.len(),
-            "added_todos": added_todos,
-            "conflicts": delta_conflicts,
-            "warnings": delta_warnings,
-            "snapshot_id": snap.id,
-        }))
-        .into_response();
-    }
-
-    // ── Routes 1 & 2: Patch / Revise → Batched Full-Paragraph LLM + lore-plot + Track Changes ──
-    let initial_sections = open::sections(&dir);
-    let m = meta::read_meta(&dir);
-    let ws_ref = ws.as_deref().unwrap_or(&dir);
-    let not_reg = notation::load(ws_ref, &dir);
-    let not_opt = notation::options(ws_ref, &dir);
-    let not_words = notation::ref_words(ws_ref, &dir);
-    let not_desc = notation::describe(&not_reg, not_words.as_ref());
-    let g_guard = guard::load(ws_ref, Some(&dir), &rules);
-
-    let target_coords: BTreeSet<(usize, usize)> = if !req.affected_paras.is_empty() {
-        req.affected_paras
-            .iter()
-            .filter(|a| route == "revise" || a.severity != "downstream")
-            .map(|a| (a.section_index, a.paragraph_index))
-            .collect()
-    } else {
-        scan_deterministic_affected(&initial_sections, sess.skeleton.as_ref())
-            .into_iter()
-            .map(|a| (a.section_index, a.paragraph_index))
-            .collect()
-    };
-
-    let (batches, sent_coords, before_snaps) =
-        build_full_paragraph_batches(&initial_sections, route, &target_coords, 16_000);
-
-    let mut new_data_ctx = String::new();
-    for f in &req.files {
-        new_data_ctx.push_str(&format!(
-            "\n=== {} ===\n{}\n",
-            f.filename,
-            f.content.chars().take(6_000).collect::<String>()
-        ));
-    }
-    if !req.note.trim().is_empty() {
-        new_data_ctx.push_str(&format!("\n=== Author Note ===\n{}\n", req.note.trim()));
-    }
-
-    let mode_instruction = if route == "patch" {
-        "Mode: PATCH (局部補值). ONLY fill missing `999` / `\\pending` values or update directly affected table cells and numbers. Keep surrounding sentences and narrative structure unchanged."
-    } else {
-        "Mode: REVISE (跨章修訂). Update Results, Discussion, and Conclusion paragraphs coherently to integrate the new findings and reference any newly planned data figures using `\\ref{fig:...}`."
-    };
-
-    let choice = llm::EngineChoice::parse(req.engine.as_deref());
-    let mut all_edits = Vec::new();
-    let mut warnings = delta_warnings;
-
-    for batch_ctx in batches {
-        let prompt = Prompt {
-            system: format!(
-                "You are a senior academic journal editor producing exact drop-in LaTeX updates.\n\
-{mode_instruction}\n\
-Mandatory rules:\n\
-1. NEVER invent numbers. Keep `999` for any metric still not present in the new records.\n\
-2. Follow notation rules strictly (use `\\ref{{...}}`, never hardcoded figure/table numbers):\n{}\n\
-3. Preserve all existing `\\cite{{...}}` keys and valid LaTeX syntax. Return the COMPLETE paragraph text (never truncate).\n\
-4. Captions (`\\caption{{...}}`) must describe what is shown without hardcoding result numbers.\n\
-5. Return ONLY a single valid JSON object (no markdown fences, no tools):\n\
-{{\"edits\":[{{\"section_index\":0,\"paragraph_index\":0,\"op\":\"replace_paragraph\",\"after\":\"full updated LaTeX\",\"reason\":\"繁體中文簡短說明\"}}]}}",
-                not_desc.chars().take(2_500).collect::<String>()
-            ),
-            user: format!(
-                "Paper Key Value: {}\nNewly planned figure labels to reference where appropriate: {:?}\n\n## New Experiment Records\n{}\n\n## Target Manuscript Paragraphs (COMPLETE)\n{}",
-                if m.key_value.trim().is_empty() { "(not set)" } else { m.key_value.trim() },
-                added_plot_labels,
-                new_data_ctx.chars().take(12_000).collect::<String>(),
-                batch_ctx,
-            ),
-        };
-        let raw = match s
-            .llm
-            .complete("pc-revision-propose", choice, &prompt, None, None)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": format!("修訂模型呼叫失敗（原檔未動，可重試）：{e}") })),
-                )
-                    .into_response();
-            }
-        };
-        let parsed = match extract_json_object(&raw)
-            .and_then(|js| serde_json::from_str::<LlmEditOut>(js).ok())
-        {
-            Some(p) => p,
-            None => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": "修訂模型未回傳可解析的 JSON（原檔未動，請重試）" })),
-                )
-                    .into_response();
-            }
-        };
-        all_edits.extend(parsed.edits);
-    }
-
-    // Generate ready plots via lore-plot (or placeholders for awaiting/failed plots so `\ref` never becomes `??`)
-    let mut plot_blocks: Vec<(String, String, String)> = Vec::new(); // (label, target_sec, latex_block)
-    let mut figures_built = Vec::new();
-    if let Some(plan) = &sess.figures {
-        for lbl in &added_plot_labels {
-            let Some(it) = plan.items.iter().find(|x| &x.label == lbl) else { continue };
-            let cand_sec = selected_plots
-                .iter()
-                .find(|c| c.label == *lbl)
-                .map(|c| c.target_section.as_str())
-                .unwrap_or("Results")
-                .to_string();
-            if it.readiness == FloatReadiness::Awaiting {
-                plot_blocks.push((lbl.clone(), cand_sec, dfig::placeholder(it)));
-                continue;
-            }
-            match autofloats::generate_plot_block_for_intake(&s, &sess, &dir, it, false).await {
-                Ok((_rel_pdf, block)) => {
-                    figures_built.push(lbl.clone());
-                    plot_blocks.push((lbl.clone(), cand_sec, block));
-                }
-                Err(e) => {
-                    warnings.push(format!("圖表 {lbl} 尚未自動出圖，已改放待補圖位：{e}"));
-                    plot_blocks.push((lbl.clone(), cand_sec, dfig::placeholder(it)));
-                }
-            }
-        }
-    }
-
-    // Re-read sections and review.json FRESH from disk after all awaits so no concurrent edits are lost!
-    let mut sections = open::sections(&dir);
-    let mut rev = review::load(&dir);
-    rev.tracking = true;
-    let batch_tag = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-        .to_string();
-
-    let (mut touched, applied, edit_warnings) = apply_validated_edits(
-        &dir,
-        &mut sections,
-        &mut rev,
-        all_edits,
-        &sent_coords,
-        &before_snaps,
-        &not_reg,
-        &not_opt,
-        &g_guard,
-        route,
-        &batch_tag,
-        &now_ts,
-    );
-    warnings.extend(edit_warnings);
-
-    // Insert generated figure blocks / placeholders (skipping labels already present in `.tex`)
-    let results_si = sections
-        .iter()
-        .position(|sec| infer_section_role(&sec.title) == "results")
-        .unwrap_or_else(|| sections.len().saturating_sub(1));
-    let mut figures_inserted = 0usize;
-    for (lbl, cand_sec, block) in plot_blocks {
-        if paper_has_label(&sections, &lbl) {
-            warnings.push(format!("論文已存在 \\label{{{lbl}}}，略過重複插入"));
-            continue;
-        }
-        if !sections.is_empty() {
-            let cand_role = infer_section_role(&cand_sec);
-            let target_si = sections
-                .iter()
-                .position(|sec| {
-                    sec.title.eq_ignore_ascii_case(&cand_sec)
-                        || (cand_role != "other" && infer_section_role(&sec.title) == cand_role)
-                })
-                .unwrap_or(results_si);
-            let sec = &mut sections[target_si];
-            let insert_at = sec.paragraphs.len();
-            sec.paragraphs.push(block.clone());
-            rev.changes.push(Change {
-                id: format!("intake-{batch_tag}-fig-{}", lore_plot::figure::stem_of(&lbl)),
-                author: "結果匯入（新增圖表）".into(),
-                at: now_ts.clone(),
-                file: sec.file.clone(),
-                index: insert_at,
-                before: None,
-                after: Some(block),
-                source: Some("result-intake-plot".into()),
-                extra: Default::default(),
-            });
-            touched.insert(target_si);
-            figures_inserted += 1;
-        }
-    }
-
-    // Persist records, todos, session, sections, and review.json with strict error propagation
-    let saved_files = match persist_records(&mut sess) {
-        Ok(v) => v,
-        Err(e) => {
+        if let Err(e) = delta::archive_and_remove(&droot, &proposal.id) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("儲存實驗紀錄失敗：{e}") })),
+                Json(json!({ "error": format!("骨架已更新但封存提案檔失敗：{e}") })),
             )
                 .into_response();
         }
-    };
-    let added_todos = if let Some(plan) = &sess.figures {
-        let mut todo_list = todos::load(&dir);
-        let n = todos::sync_from_figure_plan(&mut todo_list, plan, &now_ts);
-        if n > 0 {
-            if let Err(e) = todos::save(&dir, &todo_list) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("儲存待補清單失敗：{e}") })),
-                )
-                    .into_response();
-            }
-        }
-        n
-    } else {
-        0
-    };
-    if let Err(e) = sess.save_in(&droot) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("儲存 draft/session.json 失敗：{e}") })),
+
+        (
+            applied_ops_count,
+            rewrite_para_ids,
+            saved_files,
+            added_plot_labels,
+            added_todos,
+            warnings,
+            snap.id,
         )
-            .into_response();
+    };
+
+    // Spawn background plot generation asynchronously AFTER delta.json is safely archived (P0-9)
+    if req.build_plots && !added_plot_labels.is_empty() {
+        let s_bg = s.clone();
+        let dir_bg = dir.clone();
+        let droot_bg = droot.clone();
+        let labels_bg = added_plot_labels.clone();
+        tokio::spawn(async move {
+            let Ok(sess) = load_session_strict(&droot_bg) else { return };
+            let Some(plan) = &sess.figures else { return };
+            for lbl in &labels_bg {
+                let Some(it) = plan.items.iter().find(|x| &x.label == lbl) else { continue };
+                if it.readiness == FloatReadiness::Awaiting {
+                    continue;
+                }
+                let _ = autofloats::generate_plot_block_for_intake(&s_bg, &sess, &dir_bg, it, false).await;
+            }
+        });
     }
-    for si in &touched {
-        if let Err(e) = open::write_section(&dir, &sections[*si]) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("寫入章節 {} 失敗（可從快照 {} 還原）：{e}", sections[*si].file, snap.id) })),
-            )
-                .into_response();
-        }
-    }
-    if applied > 0 || figures_inserted > 0 {
-        if let Err(e) = review::save(&dir, &rev) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("儲存追蹤修訂失敗（可從快照 {} 還原）：{e}", snap.id) })),
-            )
-                .into_response();
+
+    // P0-10 & P1-8: Start selective rewrite DIRECTLY on the server using our held job lock!
+    let mut rewrite_started = false;
+    let mut final_warnings = warnings;
+    if req.auto_rewrite && !rewrite_para_ids.is_empty() {
+        match crate::draft::skeleton::start_selective_write(
+            &s,
+            &name,
+            rewrite_para_ids.clone(),
+            req.write_model,
+            held,
+        )
+        .await
+        {
+            Ok(n) if n > 0 => rewrite_started = true,
+            Ok(_) => {}
+            Err(e) => final_warnings.push(format!("骨架已套用，但自動更新受影響段落未啟動：{e}（可稍後點重寫）")),
         }
     }
 
     Json(json!({
         "ok": true,
-        "route": route,
-        "open_skeleton": false,
-        "open_review": applied > 0 || figures_inserted > 0,
+        "applied_ops": applied_ops_count,
+        "rewrite_para_ids": rewrite_para_ids,
+        "rewrite_started": rewrite_started,
         "saved_files": saved_files,
-        "applied": applied,
-        "figures_built": figures_built,
-        "figures_inserted": figures_inserted,
         "added_todos": added_todos,
-        "conflicts": delta_conflicts,
-        "warnings": warnings,
-        "snapshot_id": snap.id,
+        "warnings": final_warnings,
+        "snapshot_id": snap_id,
     }))
     .into_response()
+}
+
+async fn post_discard(
+    State(s): State<Shared>,
+    AxPath(name): AxPath<String>,
+) -> impl IntoResponse {
+    let dir = match paper_dir(&s, &name).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let droot = draft_dir(&dir);
+    let _g = crate::draft::LOCK.lock().await;
+    if let Err(e) = delta::remove(&droot) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("捨棄建議失敗：{e}") })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true })).into_response()
 }
 
 #[cfg(test)]
@@ -1825,253 +5020,1744 @@ mod tests {
     use super::*;
     use pc_core::paper::parse_section;
 
-    fn sample_sections() -> Vec<PaperSection> {
-        vec![
-            parse_section(
-                "sections/introduction.tex",
-                "\\section{Introduction}\n\nAutomated analysis remains challenging in low-contrast settings \\cite{smith2024}.\n",
-            ),
-            parse_section(
-                "sections/results.tex",
-                "\\section{Results}\n\n\\begin{table}[t]\\label{tab:main}\\end{table}\n\nTable~\\ref{tab:main} reports accuracy, with pending recall 999.\n\nExternal validation held steady across cohorts in 1999.\n",
-            ),
-            parse_section(
-                "sections/discussion.tex",
-                "\\section{Discussion}\n\nThese findings confirm the robustness of our approach.\n",
-            ),
-        ]
-    }
-
     #[test]
-    fn placeholder_999_uses_word_boundaries_and_ignores_years_and_decimals() {
-        assert!(has_placeholder_999("recall is 999% and F1 is 0.85"));
-        assert!(has_placeholder_999("Baseline & 999 \\\\"));
-        assert!(!has_placeholder_999("Published in 1999 with r = 0.999 \\cite{wang1999}."));
-    }
-
-    #[test]
-    fn reverse_skeleton_allocates_via_counters_preserves_cites_and_marks_by_para_id_even_with_tex_floats() {
-        let sections = sample_sections();
-        let sess = Session::default();
-        let mut sk = build_skeleton_from_tex(&sections, &sess);
-        assert_eq!(sk.sections.len(), 3);
-        // Standalone table environment in Results was NOT turned into a duplicate prose paragraph
-        assert_eq!(sk.sections[1].blocks[0].paras.len(), 2);
-        // Counters were advanced so new_id never collides with p1
-        assert_ne!(sk.new_id("p"), "p1");
-        // Cites extracted cleanly
-        assert_eq!(sk.sections[0].blocks[0].paras[0].cites, vec!["smith2024"]);
-
-        // Results para index 1 in `.tex` (AFTER the \begin{table} at index 0!) maps to the right skeleton para!
-        let affected = vec![
-            AffectedPara {
-                section_index: 1,
-                section_title: "Results".into(),
-                paragraph_index: 1,
-                para_id: String::new(),
-                reason: "999 filled".into(),
-                severity: "direct".into(),
-            },
-            AffectedPara {
-                section_index: 2,
-                section_title: "Discussion".into(),
-                paragraph_index: 0,
-                para_id: sk.sections[2].blocks[0].paras[0].id.clone(),
-                reason: "downstream implication".into(),
-                severity: "downstream".into(),
-            },
-        ];
-
-        let marked = mark_skeleton_updates(&mut sk, &sess, &sections, &affected, &[]);
-        assert_eq!(marked, 2);
-        assert!(sk.sections[0].blocks[0].paras[0].update_badge.is_empty());
-        assert_eq!(sk.sections[1].blocks[0].paras[0].update_badge, "有更新");
-        assert!(sk.sections[1].blocks[0].paras[1].update_badge.is_empty());
-        // Downstream severity preserved as "待核" even when para_id was explicitly provided
-        assert_eq!(sk.sections[2].blocks[0].paras[0].update_badge, "待核");
-    }
-
-    #[test]
-    fn full_paragraph_batches_never_truncate_long_paragraphs_over_1800_chars() {
-        let long_para = "A".repeat(2500);
-        let secs = vec![parse_section(
-            "sections/results.tex",
-            &format!("\\section{{Results}}\n\n{long_para}\n"),
-        )];
-        let mut coords = BTreeSet::new();
-        coords.insert((0, 0));
-        let (batches, sent, snaps) = build_full_paragraph_batches(&secs, "patch", &coords, 16_000);
-        assert_eq!(batches.len(), 1);
-        assert!(batches[0].contains(&long_para));
-        assert!(sent.contains(&(0, 0)));
-        assert_eq!(snaps.get(&(0, 0)).unwrap().len(), 2500);
-    }
-
-    #[test]
-    fn apply_validated_edits_rejects_stale_and_blocking_and_shifts_review_indices() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut secs = vec![parse_section(
-            "sections/results.tex",
-            "\\section{Results}\n\nPara zero.\n\nPara one.\n\nPara two.\n",
-        )];
-        let mut sent = BTreeSet::new();
-        sent.insert((0, 0));
-        sent.insert((0, 1));
-        sent.insert((0, 2));
-        let mut snaps = BTreeMap::new();
-        snaps.insert((0, 0), "Para zero.".into());
-        snaps.insert((0, 1), "Para one (EDITED BY AUTHOR IN FLIGHT).".into()); // mismatch -> stale!
-        snaps.insert((0, 2), "Para two.".into());
-
-        let mut rev = review::Review::default();
-        rev.changes.push(Change {
-            id: "old-ch".into(),
-            author: "me".into(),
-            at: "t0".into(),
-            file: "sections/results.tex".into(),
-            index: 2,
-            before: Some("old".into()),
-            after: Some("Para two.".into()),
-            source: None,
-            extra: Default::default(),
-        });
-
-        let edits = vec![
-            // Insert after para 0 -> shifts para 1..2 and old-ch from 2 to 3!
-            LlmEditItem {
-                section_index: 0,
-                paragraph_index: 0,
-                op: "insert_after".into(),
-                after: "Inserted after zero.".into(),
-                reason: "add finding".into(),
-            },
-            // Stale edit on para 1 -> must be rejected!
-            LlmEditItem {
-                section_index: 0,
-                paragraph_index: 1,
-                op: "replace_paragraph".into(),
-                after: "Would overwrite author.".into(),
-                reason: "".into(),
-            },
-            // Blocking hardcoded reference "Figure 1" -> must be rejected!
-            LlmEditItem {
-                section_index: 0,
-                paragraph_index: 2,
-                op: "replace_paragraph".into(),
-                after: "As shown in Figure 1, accuracy improved.".into(),
-                reason: "".into(),
-            },
-        ];
-
-        let reg = lore_notation::Notation::default();
-        let opt = lore_notation::CheckOptions::default();
-        let gd = lore_notation::punct::Guard::default();
-        let (_touched, applied, warns) = apply_validated_edits(
-            dir.path(),
-            &mut secs,
-            &mut rev,
-            edits,
-            &sent,
-            &snaps,
-            &reg,
-            &opt,
-            &gd,
-            "revise",
-            "b1",
-            "t1",
+    fn splits_subsection_with_optional_short_title_and_consecutive_headers() {
+        let sec = parse_section(
+            "sections/methods.tex",
+            "\\section{Methods}\n\n\\subsection[Study Design]{Study Design and Protocol Governance}\\label{subsec:design}\n\\subsubsection{Cohort Selection}\n\nThis retrospective cohort study separates internal and external cohorts \\cite[see][]{lin2024}.\n\n\\subsection{Model Architecture}\n\nAs shown in \\cref{fig:overview}, the pipeline runs in three stages (et al. baseline).\n",
         );
+        let sess = Session::default();
+        let sk = build_skeleton_from_tex(&[sec], &sess);
+        assert_eq!(sk.sections.len(), 1);
+        let blocks = &sk.sections[0].blocks;
+        assert_eq!(blocks.len(), 2, "must create 2 subsection blocks");
+        assert_eq!(
+            blocks[0].raw_headings,
+            vec![
+                "\\subsection[Study Design]{Study Design and Protocol Governance}\\label{subsec:design}",
+                "\\subsubsection{Cohort Selection}"
+            ]
+        );
+        assert_eq!(blocks[1].raw_headings, vec!["\\subsection{Model Architecture}"]);
+        assert_eq!(blocks[0].paras[0].cites, vec!["lin2024"]);
+        assert_eq!(blocks[1].paras[0].floats, vec!["fig:overview"]);
+        assert!(!blocks[1].paras[0].say.ends_with("et al."));
 
-        assert_eq!(applied, 1, "only the valid insert_after should apply; warnings={warns:?}");
-        assert_eq!(secs[0].paragraphs[1], "Inserted after zero.");
-        assert_eq!(secs[0].paragraphs[2], "Para one.");
-        assert_eq!(secs[0].paragraphs[3], "Para two.");
-        // Existing Track Change on index 2 was shifted to 3!
-        assert_eq!(rev.changes[0].index, 3);
-        assert!(warns.iter().any(|w| w.contains("已被手動修改")));
-        assert!(warns.iter().any(|w| w.contains("符號規則已拒收")));
+        // Round-trip through `project::project` AND `topaper::section_paragraphs` preserves verbatim headings + hierarchy + `\label`!
+        let mut sess_rt = Session::default();
+        sess_rt.skeleton = Some(sk.clone());
+        let proj = pc_core::draft::skeleton::project::project(&sess_rt).expect("projected session");
+        let rendered = crate::draft::topaper::section_paragraphs(&proj, &proj.drafts[0], true);
+        assert!(rendered.contains(&"\\subsection[Study Design]{Study Design and Protocol Governance}\\label{subsec:design}".to_string()));
+        assert!(rendered.contains(&"\\subsubsection{Cohort Selection}".to_string()));
+        assert!(rendered.contains(&"\\subsection{Model Architecture}".to_string()));
+
+        // Verify float followed by prose is NOT dropped (P0-I)
+        assert!(!is_float_only_block("\\begin{table}\n\\caption{T}\n\\end{table}\n\nImportant prose right after table."));
+        assert!(is_float_only_block("\\begin{table}\n\\caption{T}\n\\end{table}"));
+    }
+
+    // Round-4 Test 7 (P0-5): Single subsection, table-only subsection, and \subsubsection round-trip verbatim!
+    #[test]
+    fn e2e_r4_p05_single_sub_table_only_sub_and_subsubsection_round_trip_verbatim() {
+        // Case A: Single `\subsection{Primary Outcome}` in Results MUST NOT vanish!
+        let sec_single = parse_section(
+            "sections/results.tex",
+            "\\section{Results}\n\n\\subsection{Primary Outcome}\\label{subsec:primary}\n\nPrimary AUROC reached 0.91.\n",
+        );
+        let sk_single = build_skeleton_from_tex(&[sec_single], &Session::default());
+        let mut s_single = Session { skeleton: Some(sk_single), ..Default::default() };
+        let proj_s = pc_core::draft::skeleton::project::project(&s_single).unwrap();
+        let out_s = crate::draft::topaper::section_paragraphs(&proj_s, &proj_s.drafts[0], true);
+        assert_eq!(out_s[0], "\\subsection{Primary Outcome}\\label{subsec:primary}");
+        assert!(out_s[1].contains("Primary AUROC reached 0.91."));
+        s_single.skeleton = None; // suppress unused mut warning
+
+        // Case B: Table-only `\subsection{B}` followed by `\subsection{C}` MUST NOT merge into `B — C`!
+        let sec_tbl = parse_section(
+            "sections/results.tex",
+            "\\section{Results}\n\n\\subsection{Table Summary}\\label{subsec:b}\n\n\\begin{table}\n\\caption{T}\n\\end{table}\n\n\\subsection{Error Analysis}\\label{subsec:c}\n\nProse under C.\n",
+        );
+        let sk_tbl = build_skeleton_from_tex(&[sec_tbl], &Session::default());
+        assert_eq!(sk_tbl.sections[0].blocks.len(), 2);
+        assert_eq!(sk_tbl.sections[0].blocks[0].raw_headings, vec!["\\subsection{Table Summary}\\label{subsec:b}"]);
+        assert!(sk_tbl.sections[0].blocks[0].paras.is_empty());
+        assert_eq!(sk_tbl.sections[0].blocks[1].raw_headings, vec!["\\subsection{Error Analysis}\\label{subsec:c}"]);
+        let proj_t = pc_core::draft::skeleton::project::project(&Session { skeleton: Some(sk_tbl), ..Default::default() }).unwrap();
+        let out_t = crate::draft::topaper::section_paragraphs(&proj_t, &proj_t.drafts[0], true);
+        assert_eq!(
+            out_t,
+            vec![
+                "\\subsection{Table Summary}\\label{subsec:b}",
+                "\\subsection{Error Analysis}\\label{subsec:c}",
+                "Prose under C."
+            ]
+        );
     }
 
     #[test]
-    fn float_balance_and_server_verified_readiness() {
-        let sections = sample_sections();
-        let mut sess = Session::default();
-        sess.figures = Some(FigurePlan {
-            items: vec![PlannedFloat {
-                label: "fig:ablation".into(),
-                kind: "figure".into(),
-                tool: "plot".into(),
-                title: "Ablation comparison".into(),
-                status: FloatStatus::Kept,
+    fn repairs_raw_subsection_in_place_without_wiping_other_paragraphs() {
+        let mut sk = Skeleton::default();
+        sk.sections.push(SkSection {
+            id: "s1".into(),
+            title: "Methods".into(),
+            role: "methods".into(),
+            blocks: vec![Block {
+                id: "b1".into(),
+                title: "原有小節".into(),
+                heading: Some("Original".into()),
+                raw_headings: vec![],
+                purpose: "".into(),
+                of: None,
+                paras: vec![
+                    Para {
+                        id: "p1".into(),
+                        say: "作者微調過的中文標題".into(),
+                        points: vec![Point { id: "pt1".into(), text: "保留這步".into(), ..Default::default() }],
+                        ..Default::default()
+                    },
+                    Para {
+                        id: "p2".into(),
+                        say: "\\subsection{New Sub}".into(),
+                        text: "\\subsection{New Sub}\n\nBody text here.".into(),
+                        ..Default::default()
+                    },
+                ],
+            }],
+        });
+        let fixed = repair_raw_subsections_in_place(&mut sk);
+        assert_eq!(fixed, 1);
+        assert_eq!(sk.sections[0].blocks.len(), 2);
+        assert_eq!(sk.sections[0].blocks[0].paras[0].say, "作者微調過的中文標題");
+        assert_eq!(sk.sections[0].blocks[0].paras[0].points[0].text, "保留這步");
+        assert_eq!(sk.sections[0].blocks[1].heading.as_deref(), Some("New Sub"));
+        assert_eq!(sk.sections[0].blocks[1].paras[0].text, "Body text here.");
+    }
+
+    #[test]
+    fn canonicalize_float_prevents_empty_label_collision_and_numeric_captions() {
+        let mut existing: BTreeSet<String> = ["fig:main".into()].into_iter().collect();
+        let mut warnings = Vec::new();
+
+        // 1. Empty label -> gets valid slug, never `fig:`
+        let mut fs1 = DeltaFloatSpec {
+            label: "".into(),
+            title: "Ablation Chart".into(),
+            caption: "Ablation reaches 0.91 AUROC (p < 0.05).".into(),
+            motive: "ablation".into(),
+            readiness: "ready".into(),
+            source_tables: vec!["R99".into()],
+            ..Default::default()
+        };
+        let mut k1 = "add_float".into();
+        canonicalize_float_spec(&mut fs1, &mut k1, &mut existing, &[], &mut warnings);
+        assert_eq!(fs1.label, "fig:ablation_chart");
+        assert_eq!(fs1.readiness, "awaiting");
+        assert!(!caption_has_result_numbers(&fs1.caption));
+
+        // 2. Collision with `fig:main` -> renamed to `fig:main_2`
+        let mut fs2 = DeltaFloatSpec {
+            label: "fig:main".into(),
+            title: "Main Plot".into(),
+            caption: "Comparison of evaluated configurations.".into(),
+            readiness: "awaiting".into(),
+            ..Default::default()
+        };
+        let mut k2 = "add_float".into();
+        canonicalize_float_spec(&mut fs2, &mut k2, &mut existing, &[], &mut warnings);
+        assert_eq!(fs2.label, "fig:main_2");
+    }
+
+    #[test]
+    fn prepare_files_accounts_for_three_files_including_long_file_without_silent_drop() {
+        let long_body = (0..400)
+            .map(|i| format!("Line {i} narrative explanation without numbers repeated filler text here.\n"))
+            .collect::<String>()
+            + "\n## Final Results\n| Model | AUROC |\n|---|---|\n| Ours | 0.942 |\n";
+        assert!(long_body.chars().count() > 12_000);
+        let files = vec![
+            RawIntakeFile { filename: "a.md".into(), content: "Short file A with 0.88.".into() },
+            RawIntakeFile { filename: "long.md".into(), content: long_body },
+            RawIntakeFile { filename: "c.csv".into(), content: "Method,F1\nOurs,0.91\n".into() },
+        ];
+        let (blob, truncated) = prepare_files_for_prompt(&files);
+        assert!(blob.contains("FILE: a.md"));
+        assert!(blob.contains("FILE: long.md"));
+        assert!(blob.contains("0.942"), "numeric table at tail of long file MUST be retained");
+        assert!(blob.contains("FILE: c.csv"));
+        assert_eq!(truncated.len(), 1);
+        assert!(truncated[0].contains("long.md"));
+    }
+
+    #[test]
+    fn ungrounded_numbers_are_flagged_and_hallucinated_experiments_dropped() {
+        let files = vec![RawIntakeFile {
+            filename: "exp.md".into(),
+            content: "Our model reached 0.912 AUROC and 0.885 F1.".into(),
+        }];
+        let grounded = collect_grounded_numbers(&files, &Session::default(), "");
+        assert!(find_ungrounded_numbers("F1 improved to 0.885 and AUROC to 0.912.", &grounded).is_empty());
+        let bad = find_ungrounded_numbers("F1 jumped to 0.994 with 47.3% gain.", &grounded);
+        assert!(bad.contains(&"0.994".to_string()));
+        assert!(bad.contains(&"47.3".to_string()));
+    }
+
+    #[test]
+    fn normalize_proposal_routes_op_anchored_questions_and_creates_per_conflict_questions() {
+        let mut sk = Skeleton::default();
+        sk.sections.push(SkSection {
+            id: "s1".into(),
+            title: "Results".into(),
+            role: "results".into(),
+            blocks: vec![Block {
+                id: "b1".into(),
+                title: "主結果".into(),
+                heading: Some("Main".into()),
+                raw_headings: vec![],
+                purpose: "".into(),
+                of: None,
+                paras: vec![Para {
+                    id: "p1".into(),
+                    say: "主結果摘要".into(),
+                    points: vec![Point { id: "pt1".into(), text: "報告主指標".into(), ..Default::default() }],
+                    ..Default::default()
+                }],
+            }],
+        });
+        let llm_out = LlmDeltaOut {
+            summary: "測試建議".into(),
+            key_value_verdict: "strengthened".into(),
+            facts: vec![],
+            ops: vec![LlmDeltaOp {
+                id: "op_x".into(),
+                kind: "edit_points".into(),
+                para_id: "p1".into(),
+                block_id: "b1".into(),
+                after_para_id: "".into(),
+                section_title: "Results".into(),
+                after_say: None,
+                point_patches: vec![LlmPointPatch {
+                    op: "replace".into(),
+                    point_id: "pt1".into(),
+                    after_point_id: "".into(),
+                    text: "報告主指標 0.912".into(),
+                    detail: None,
+                    floats: None,
+                    sources: None,
+                }],
+                after_points: vec![],
+                link_prev: None,
+                link_next: None,
+                float_spec: None,
+                facts: vec![],
+                why: "補入數值".into(),
+                cascade_from: String::new(),
+            }],
+            questions: vec![DeltaQuestion {
+                id: "q_raw".into(),
+                anchor: "op_x".into(), // anchored on non-insert op!
+                kind: "choice".into(),
+                conflict_id: "".into(),
+                question: "要保留舊標記嗎？".into(),
+                options: vec![],
+                status: "open".into(),
+                ..Default::default()
+            }],
+            seam_warnings: vec![],
+            experiments: vec![Experiment {
+                id: "".into(),
+                title: "Fake".into(),
+                result: "AUROC: 0.9999".into(),
+                ..Default::default()
+            }],
+        };
+        let files = vec![RawIntakeFile {
+            filename: "exp.md".into(),
+            content: "AUROC: 0.912".into(),
+        }];
+        let conflicts = vec![
+            RecordConflict { entity: "R1 (A)".into(), metric: "F1".into(), old_value: "0.78".into(), new_value: "0.80".into(), source_file: "exp.md".into() },
+            RecordConflict { entity: "R1 (B)".into(), metric: "AUC".into(), old_value: "0.85".into(), new_value: "0.89".into(), source_file: "exp.md".into() },
+        ];
+        let delta = normalize_proposal(
+            &sk,
+            &Session::default(),
+            &Session::default(),
+            llm_out,
+            &files,
+            vec!["exp.md".into()],
+            vec![],
+            vec![],
+            vec![FactUse { id: "F1".into(), file: "exp.md".into(), summary: "exp.md".into(), disposition: "unused".into(), ..Default::default() }],
+            conflicts,
+            vec![],
+            vec![],
+            BTreeSet::new(),
+            "Claude Opus".into(),
+            String::new(),
+        );
+        // 1. Question anchored to non-insert `op_x` routed to `p1` (never invisible!)
+        assert_eq!(delta.questions[0].anchor, "p1");
+        // 2. BOTH conflicts generated dedicated 3-option questions with old_claim/new_claim!
+        let conflict_qs: Vec<&DeltaQuestion> = delta.questions.iter().filter(|q| q.kind == "conflict").collect();
+        assert_eq!(conflict_qs.len(), 2);
+        assert_eq!(conflict_qs[0].options.len(), 3);
+        assert_eq!(conflict_qs[0].conflict_category, "numeric");
+        assert!(!conflict_qs[0].old_claim.is_empty() && !conflict_qs[0].new_claim.is_empty());
+        // 3. Ungrounded hallucinated experiment dropped!
+        assert!(delta.extracted_experiments.is_empty());
+        // 4. Deterministic base fact preserved!
+        assert_eq!(delta.facts.len(), 1);
+        assert_eq!(delta.facts[0].file, "exp.md");
+    }
+
+    #[test]
+    fn prose_facts_and_confirmed_conflict_decisions_flow_into_context_and_writer() {
+        let mut sk = Skeleton::default();
+        sk.sections.push(SkSection {
+            id: "s1".into(),
+            title: "Results".into(),
+            role: "results".into(),
+            blocks: vec![Block {
+                id: "b1".into(),
+                title: "主結果".into(),
+                heading: Some("Main Results".into()),
+                raw_headings: vec![],
+                purpose: "報告效能".into(),
+                of: None,
+                paras: vec![Para {
+                    id: "p1".into(),
+                    say: "主模型效能".into(),
+                    points: vec![Point { id: "pt1".into(), text: "比較各模型指標".into(), ..Default::default() }],
+                    text: "Our model consistently outperformed all baselines across 312 patients with 0.78 baseline F1.".into(),
+                    ..Default::default()
+                }],
+            }],
+        });
+        // Even with non-empty points, existing prose facts MUST be visible to conflict detector
+        let (ctx, _) = build_skeleton_context_for_delta(&sk);
+        assert!(ctx.contains("prose_facts:"));
+        assert!(ctx.contains("312 patients"));
+        assert!(ctx.contains("0.78"));
+
+        // Confirmed conflict decision thread MUST flow into skeleton::plan::write_more!
+        sk.add_thread(Thread {
+            id: String::new(),
+            anchor: "p1".into(),
+            kind: "note".into(),
+            status: "done".into(),
+            conclusion: "衝突拍板：兩版並存註記（原稿「0.78」vs 新紀錄「0.80」）".into(),
+            ..Default::default()
+        });
+        let more = pc_core::draft::skeleton::plan::write_more(&sk, "p1");
+        assert!(more.contains("Mandatory author conflict/stance decisions"));
+        assert!(more.contains("兩版並存註記"));
+    }
+
+    fn sample_two_para_session() -> Session {
+        let mut sk = Skeleton::default();
+        sk.sections.push(SkSection {
+            id: "s1".into(),
+            title: "Introduction".into(),
+            role: "introduction".into(),
+            blocks: vec![Block {
+                id: "b1".into(),
+                title: "背景".into(),
+                heading: None,
+                raw_headings: vec![],
+                purpose: "".into(),
+                of: None,
+                paras: vec![Para {
+                    id: "p1".into(),
+                    say: "研究動機".into(),
+                    points: vec![Point { id: "pt1".into(), text: "說明臨床痛點".into(), ..Default::default() }],
+                    text: "Automated triage remains difficult in trauma centers.".into(),
+                    ..Default::default()
+                }],
+            }],
+        });
+        sk.sections.push(SkSection {
+            id: "s2".into(),
+            title: "Results".into(),
+            role: "results".into(),
+            blocks: vec![Block {
+                id: "b2".into(),
+                title: "主結果".into(),
+                heading: Some("Main Results".into()),
+                raw_headings: vec![],
+                purpose: "".into(),
+                of: None,
+                paras: vec![
+                    Para {
+                        id: "p2".into(),
+                        say: "模型 A 表現".into(),
+                        points: vec![Point { id: "pt2".into(), text: "模型 A 達 0.78 F1".into(), ..Default::default() }],
+                        text: "Model A achieved 0.78 F1 on the benchmark.".into(),
+                        sources: vec!["R1".into()],
+                        ..Default::default()
+                    },
+                    Para {
+                        id: "p3".into(),
+                        say: "模型 B 表現".into(),
+                        points: vec![Point { id: "pt3".into(), text: "模型 B 達 0.85 AUC".into(), ..Default::default() }],
+                        text: "Model B achieved 0.85 AUC on the external cohort.".into(),
+                        sources: vec!["R1".into()],
+                        ..Default::default()
+                    },
+                ],
+            }],
+        });
+        Session {
+            skeleton: Some(sk),
+            tables: vec![ResultTable {
+                id: "R1".into(),
+                caption: "Main Benchmark".into(),
+                columns: vec!["Model".into(), "F1".into(), "AUC".into()],
+                rows: vec![
+                    vec!["Model A".into(), "0.78".into(), "0.81".into()],
+                    vec!["Model B".into(), "0.75".into(), "0.85".into()],
+                ],
                 ..Default::default()
             }],
             ..Default::default()
-        });
-        let fb = compute_float_balance(None, "", &sections, &sess);
-        assert_eq!(fb.current_tables, 1);
-        assert_eq!(fb.current_figures, 1);
-        assert_eq!(fb.current_data_plots, 1);
+        }
+    }
 
-        // Server downgrades a candidate claiming "ready" when source_tables doesn't exist
-        let mut cands = vec![PlotCandidate {
-            id: "p1".into(),
-            label: "fig:ghost".into(),
-            title: "Ghost plot".into(),
-            readiness: "ready".into(),
-            source_tables: vec!["R99".into()],
-            selected: true,
+    // E2E Test 1 (P0-A): Two files conflicting on the same cell (0.78 vs A=0.80, B=0.82)
+    #[test]
+    fn e2e_p0a_two_files_same_cell_writes_exact_chosen_value() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![
+            RawIntakeFile {
+                filename: "file_a.md".into(),
+                content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+            },
+            RawIntakeFile {
+                filename: "file_b.md".into(),
+                content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.82 | 0.81 |\n".into(),
+            },
+        ];
+        let mut dry = sess.clone();
+        let mut conflicts = Vec::new();
+        for f in &files {
+            let tabs = extract_structured_tables(&f.filename, &f.content);
+            let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, &f.filename, &BTreeMap::new());
+            conflicts.extend(rep.conflicts);
+        }
+        assert_eq!(conflicts.len(), 2, "both files conflict with 0.78");
+
+        let llm_out = LlmDeltaOut {
+            summary: "更新模型 A F1".into(),
+            key_value_verdict: "strengthened".into(),
+            facts: vec![],
+            ops: vec![LlmDeltaOp {
+                id: "op1".into(),
+                kind: "fill_value".into(),
+                para_id: "p2".into(),
+                block_id: "b2".into(),
+                after_para_id: "".into(),
+                section_title: "Results".into(),
+                after_say: None,
+                point_patches: vec![LlmPointPatch {
+                    op: "replace".into(),
+                    point_id: "pt2".into(),
+                    after_point_id: "".into(),
+                    text: "模型 A 達 0.80 F1".into(),
+                    detail: None,
+                    floats: None,
+                    sources: None,
+                }],
+                after_points: vec![],
+                link_prev: None,
+                link_next: None,
+                float_spec: None,
+                facts: vec![],
+                why: "更新為 file_a 的 0.80".into(),
+                cascade_from: String::new(),
+            }],
+            questions: vec![],
+            seam_warnings: vec![],
+            experiments: vec![],
+        };
+
+        let delta = normalize_proposal(
+            sk, &sess, &dry, llm_out, &files,
+            vec!["file_a.md".into(), "file_b.md".into()], vec![], vec![],
+            vec![], conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        // Must merge into ONE conflict question with 4 options (use_new_1=0.80, use_new_2=0.82, keep_old, keep_both)
+        assert_eq!(delta.questions.len(), 1);
+        let qid = delta.questions[0].id.clone();
+        assert_eq!(delta.questions[0].options.len(), 4);
+        assert_eq!(delta.questions[0].options[0].chosen_value, "0.80");
+        assert_eq!(delta.questions[0].options[1].chosen_value, "0.82");
+
+        // Author picks file_a's 0.80 (`use_new_1`)
+        let mut delta_a = delta.clone();
+        apply_decision_to_delta(&mut delta_a, Some(sk), &DecideReq {
+            question_id: Some(qid.clone()),
+            picked: Some("use_new_1".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(delta_a.ops[0].decision, "accepted");
+        let out_a = apply_delta_in_memory(&sess, &delta_a).expect("apply use_new_1 must succeed");
+        assert_eq!(out_a.work_sess.tables[0].rows[0][1], "0.80");
+
+        // Round-4 Test 1 (P0-1 Repro A): Author picks file_b's 0.82 (`use_new_2`) even though LLM op wrote 0.80!
+        // System rejects the 0.80 op, synthesizes an exact 0.82 patch, and BOTH table AND step become 0.82!
+        let mut delta_b = delta;
+        apply_decision_to_delta(&mut delta_b, Some(sk), &DecideReq {
+            question_id: Some(qid),
+            picked: Some("use_new_2".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(delta_b.ops[0].decision, "rejected", "stale 0.80 op MUST be rejected");
+        let out_b = apply_delta_in_memory(&sess, &delta_b).expect("apply use_new_2 must succeed cleanly");
+        assert_eq!(out_b.work_sess.tables[0].rows[0][1], "0.82");
+        let p2_step = &out_b.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap().points[0].text;
+        assert!(p2_step.contains("0.82") && !p2_step.contains("0.80"), "step MUST be 0.82, not 0.80: {p2_step}");
+    }
+
+    // E2E Test 2 (P0-B): Two conflicts with opposite answers never clobber each other
+    #[test]
+    fn e2e_p0b_two_conflicts_opposite_answers_and_disagreement_guard() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n| Model B | 0.75 | 0.89 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        assert_eq!(rep.conflicts.len(), 2);
+
+        let llm_out = LlmDeltaOut {
+            summary: "兩段更新".into(),
+            key_value_verdict: "unchanged".into(),
+            facts: vec![],
+            ops: vec![
+                LlmDeltaOp {
+                    id: "opA".into(), kind: "fill_value".into(), para_id: "p2".into(),
+                    block_id: "b2".into(), after_para_id: "".into(), section_title: "Results".into(),
+                    after_say: None,
+                    point_patches: vec![LlmPointPatch {
+                        op: "replace".into(), point_id: "pt2".into(), after_point_id: "".into(),
+                        text: "模型 A 達 0.80 F1".into(), detail: None, floats: None, sources: None,
+                    }],
+                    after_points: vec![], link_prev: None, link_next: None, float_spec: None,
+                    facts: vec![], why: "".into(), cascade_from: String::new(),
+                },
+                LlmDeltaOp {
+                    id: "opB".into(), kind: "fill_value".into(), para_id: "p3".into(),
+                    block_id: "b2".into(), after_para_id: "".into(), section_title: "Results".into(),
+                    after_say: None,
+                    point_patches: vec![LlmPointPatch {
+                        op: "replace".into(), point_id: "pt3".into(), after_point_id: "".into(),
+                        text: "模型 B 達 0.89 AUC".into(), detail: None, floats: None, sources: None,
+                    }],
+                    after_points: vec![], link_prev: None, link_next: None, float_spec: None,
+                    facts: vec![], why: "".into(), cascade_from: String::new(),
+                },
+            ],
+            questions: vec![],
+            seam_warnings: vec![],
+            experiments: vec![],
+        };
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        assert_eq!(delta.questions.len(), 2);
+        let q_a = delta.questions.iter().find(|q| q.old_value == "0.78").unwrap().id.clone();
+        let q_b = delta.questions.iter().find(|q| q.old_value == "0.85").unwrap().id.clone();
+
+        // Answer A = use_new, B = keep_old
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(q_a), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(q_b), picked: Some("keep_old".into()), ..Default::default()
+        }).unwrap();
+
+        assert_eq!(delta.ops[0].decision, "accepted", "Model A op stays accepted");
+        assert_eq!(delta.ops[1].decision, "rejected", "Model B op stays rejected");
+
+        let out = apply_delta_in_memory(&sess, &delta).expect("opposite conflict answers must apply cleanly");
+        assert_eq!(out.work_sess.tables[0].rows[0][1], "0.80");
+        assert_eq!(out.work_sess.tables[0].rows[1][2], "0.85");
+        assert_eq!(out.rewrite_para_ids, vec!["p2"]);
+    }
+
+    // E2E Test 3 (P0-C): Custom text on conflict question rejected without resolution; preserved as note once picked
+    #[test]
+    fn e2e_p0c_custom_text_on_conflict_requires_explicit_resolution() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+
+        // Free text without picking a resolution MUST return 400 (NEVER silently become keep_both!)
+        let err = apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid.clone()),
+            picked: Some("".into()),
+            answer: Some("以原稿 0.78 為準".into()),
+            ..Default::default()
+        }).unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert_eq!(delta.questions[0].status, "open");
+        assert!(delta.questions[0].resolution.is_empty());
+
+        // Picking `keep_old` then adding a custom note succeeds and preserves `keep_old`!
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid.clone()),
+            picked: Some("keep_old".into()),
+            ..Default::default()
+        }).unwrap();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid),
+            picked: Some("".into()),
+            answer: Some("待確認隨機種子後再更新".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(delta.questions[0].resolution, "keep_old");
+        assert_eq!(delta.questions[0].custom_note, "待確認隨機種子後再更新");
+    }
+
+    // E2E Test 4 (P0-D): Zero accepted ops + keep_both rewrites ONLY affected para (never Intro p1) & checks drift
+    #[test]
+    fn e2e_p0d_zero_ops_keep_both_targets_exact_para_and_blocks_drift() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("keep_both".into()), ..Default::default()
+        }).unwrap();
+
+        // 1. Clean apply: rewrites STRICTLY ONLY p2 (NEVER Intro p1 AND NEVER Model B p3 which only cites R1!)
+        let out = apply_delta_in_memory(&sess, &delta).expect("keep_both with 0 ops succeeds cleanly");
+        assert_eq!(out.applied_ops_count, 0);
+        assert_eq!(out.rewrite_para_ids, vec!["p2"]);
+
+        // 2. If author manually edited p2 during review, drift check MUST block with 409!
+        let mut drifted = sess.clone();
+        drifted.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Author manually rewrote Model A.".into();
+        let err = apply_delta_in_memory(&drifted, &delta).err().expect("drifted keep_both target MUST fail");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert!(err.1["stale_targets"].as_array().unwrap().iter().any(|v| v == "p2"));
+
+        // 3. When NO paragraph mentions the conflicted value, keep_both rewrites ZERO paragraphs (NEVER Intro p1!)
+        let mut unanchored_delta = delta.clone();
+        unanchored_delta.questions[0].anchor.clear();
+        unanchored_delta.questions[0].affected_para_ids.clear();
+        let out_none = apply_delta_in_memory(&sess, &unanchored_delta).unwrap();
+        assert!(out_none.rewrite_para_ids.is_empty(), "empty targets MUST NOT rewrite Intro p1");
+    }
+
+    // E2E Test 5 (P0-E): use_new with no accepted op updating a para still containing 0.78 MUST return 409
+    #[test]
+    fn e2e_p0e_use_new_without_updating_op_blocks_table_prose_contradiction() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        // Auto-synthesized patch exists; if author explicitly rejects it, 409 guard STILL blocks table-vs-prose contradiction!
+        let sync_id = delta.ops.iter().find(|o| o.id.starts_with("op_sync_")).expect("auto-synthesized patch").id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            op_id: Some(sync_id), decision: Some("rejected".into()), ..Default::default()
+        }).unwrap();
+
+        let err = apply_delta_in_memory(&sess, &delta).err().expect("use_new with rejected op MUST be blocked");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert!(err.1["unaligned_paras"].as_array().unwrap().iter().any(|v| v == "p2"));
+    }
+
+    // E2E Test 6 (P0-F): Unresolved conflict at apply time returns 409 and never silently drops it
+    #[test]
+    fn e2e_p0f_unresolved_conflict_at_apply_time_returns_409() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        // Construct a delta whose raw_files contain a conflict that has NO resolution entry (e.g. missed/changed)
+        let delta = SkeletonDelta {
+            id: "delta-p0f".into(),
+            base_hashes: delta::snapshot_base_hashes(sk),
+            raw_files: vec![RawIntakeFile {
+                filename: "surprise.md".into(),
+                content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.91 | 0.81 |\n".into(),
+            }],
+            ..Default::default()
+        };
+        let err = apply_delta_in_memory(&sess, &delta).err().expect("unresolved apply-time conflict MUST return 409");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert!(!err.1["unresolved_conflicts"].as_array().unwrap().is_empty());
+    }
+
+    // E2E Test 7 (P0-G): Source with `100 epochs` MUST NOT approve fabricated `0.942`
+    #[test]
+    fn e2e_p0g_tolerance_does_not_approve_fabricated_0942_from_100_epochs() {
+        let files = vec![RawIntakeFile {
+            filename: "train.md".into(),
+            content: "Trained for 100 epochs with batch size 80, achieving 0.880 AUROC.".into(),
+        }];
+        let grounded = collect_grounded_numbers(&files, &Session::default(), "");
+        let bad = find_ungrounded_numbers("Our model achieved 0.942 AUROC and 0.750 F1.", &grounded);
+        assert!(bad.contains(&"0.942".to_string()), "0.942 MUST be flagged even when 100 is present: {bad:?}");
+        assert!(bad.contains(&"0.75".to_string()), "0.750 MUST be flagged even when 80 is present: {bad:?}");
+        assert!(find_ungrounded_numbers("AUROC reached 0.880 (88.0%).", &grounded).is_empty());
+    }
+
+    // E2E Test 8 (P0-H): Conflict number after char 360 is caught by BOTH extract_prose_facts and find_conflict_affected_paras
+    #[test]
+    fn e2e_p0h_conflict_number_past_char_360_is_detected() {
+        let filler = "This introductory methodological sentence explains cohort preparation and clinical quality checks without any numeric measurements at all. ".repeat(4);
+        assert!(filler.chars().count() > 450);
+        let long_prose = format!("{filler}Finally, Model A achieved 0.78 F1 on the held-out set.");
+        let facts = extract_prose_facts(&long_prose);
+        assert!(facts.contains("0.78"), "extract_prose_facts MUST retain numeric sentences past char 360: {facts}");
+
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points.clear();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = long_prose;
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().sources.clear();
+        let (affected, _table_only) = find_conflict_affected_paras(sess.skeleton.as_ref().unwrap(), "0.78", "");
+        assert_eq!(affected, vec!["p2"]);
+    }
+
+    // Round-4 Test 2 (P0-1 Repro B & C): Manual accept op + keep_old AND insert_para with rejected value MUST both 409!
+    #[test]
+    fn e2e_r4_p01_manual_accept_and_insert_para_with_rejected_value_blocked() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let llm_out = LlmDeltaOut {
+            summary: "".into(),
+            key_value_verdict: "unchanged".into(),
+            facts: vec![],
+            ops: vec![
+                LlmDeltaOp {
+                    id: "op1".into(), kind: "fill_value".into(), para_id: "p2".into(),
+                    block_id: "b2".into(), after_para_id: "".into(), section_title: "Results".into(),
+                    after_say: None,
+                    point_patches: vec![LlmPointPatch {
+                        op: "replace".into(), point_id: "pt2".into(), after_point_id: "".into(),
+                        text: "模型 A 達 0.80 F1".into(), detail: None, floats: None, sources: None,
+                    }],
+                    after_points: vec![], link_prev: None, link_next: None, float_spec: None,
+                    facts: vec![], why: "".into(), cascade_from: String::new(),
+                },
+                LlmDeltaOp {
+                    id: "op2".into(), kind: "insert_para".into(), para_id: "".into(),
+                    block_id: "b2".into(), after_para_id: "p2".into(), section_title: "Results".into(),
+                    after_say: Some("補充 Model A 達 0.80".into()),
+                    point_patches: vec![],
+                    after_points: vec![LlmRawPoint::Plain("重申模型 A 達 0.80 F1".into())],
+                    link_prev: None, link_next: None, float_spec: None,
+                    facts: vec![], why: "".into(), cascade_from: String::new(),
+                },
+            ],
+            questions: vec![],
+            seam_warnings: vec![],
+            experiments: vec![],
+        };
+        let base_delta = normalize_proposal(
+            sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = base_delta.questions[0].id.clone();
+
+        // Repro B: Author manually accepts op1 (0.80), then answers keep_old (0.78) -> MUST 409!
+        let mut d_b = base_delta.clone();
+        apply_decision_to_delta(&mut d_b, Some(sk), &DecideReq {
+            op_id: Some("op1".into()), decision: Some("accepted".into()), ..Default::default()
+        }).unwrap();
+        apply_decision_to_delta(&mut d_b, Some(sk), &DecideReq {
+            question_id: Some(qid.clone()), picked: Some("keep_old".into()), ..Default::default()
+        }).unwrap();
+        let err_b = apply_delta_in_memory(&sess, &d_b).err().expect("manual accept 0.80 + keep_old MUST 409");
+        assert_eq!(err_b.0, StatusCode::CONFLICT);
+
+        // Repro C: Author answers keep_old (auto-rejects BOTH op1 AND insert_para op2!),
+        // AND even if author manually forces insert_para op2 to accepted, apply STILL returns 409!
+        let mut d_c = base_delta;
+        apply_decision_to_delta(&mut d_c, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("keep_old".into()), ..Default::default()
+        }).unwrap();
+        assert_eq!(d_c.ops[1].decision, "rejected", "keep_old MUST reject insert_para containing 0.80");
+        apply_decision_to_delta(&mut d_c, Some(sk), &DecideReq {
+            op_id: Some("op2".into()), decision: Some("accepted".into()), ..Default::default()
+        }).unwrap();
+        let err_c = apply_delta_in_memory(&sess, &d_c).err().expect("accepted insert_para with 0.80 + keep_old MUST 409");
+        assert_eq!(err_c.0, StatusCode::CONFLICT);
+    }
+
+    // Round-4 Test 4 (P0-2): `0.8` does NOT match `0.85`, `5` does NOT match `2015`, `0.78` DOES match `78.0%`!
+    #[test]
+    fn e2e_r4_p02_exact_token_and_percent_matching() {
+        assert!(!text_contains_value("Model B achieved 0.85 AUC.", "0.8"));
+        assert!(!text_contains_value("Published in 2015 across cohorts.", "5"));
+        assert!(text_contains_value("Model A achieved 78.0% F1 on the benchmark.", "0.78"));
+        assert!(text_contains_value("Model A achieved 78\\% F1 on the benchmark.", "0.78"));
+        assert!(text_contains_value("Baseline reached 0.78 F1.", "78.0%"));
+
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A achieved 78.0% F1 on the benchmark.".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points.clear();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().sources.clear();
+        let (matched, _tab_only) = find_conflict_affected_paras(sess.skeleton.as_ref().unwrap(), "0.78", "R1 (Model A)");
+        assert_eq!(matched, vec!["p2"]);
+    }
+
+    // Round-4 Test 5 (P0-3): Optionless conflict question & blank option IDs never deadlock!
+    #[test]
+    fn e2e_r4_p03_optionless_conflict_question_and_blank_option_ids_never_deadlock() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let llm_out = LlmDeltaOut {
+            summary: "".into(),
+            key_value_verdict: "unchanged".into(),
+            facts: vec![],
+            ops: vec![],
+            questions: vec![
+                DeltaQuestion {
+                    id: "q1".into(),
+                    anchor: "p2".into(),
+                    kind: "conflict".into(),
+                    conflict_category: "method".into(),
+                    question: "新實驗採 10-fold，原稿方法寫 5-fold，要如何處理？".into(),
+                    options: vec![], // empty options!
+                    ..Default::default()
+                },
+                DeltaQuestion {
+                    id: "q2".into(),
+                    anchor: "p1".into(),
+                    kind: "choice".into(),
+                    question: "要補充哪段背景？".into(),
+                    options: vec![
+                        DeltaOption { id: "".into(), label: "方案甲".into(), ..Default::default() },
+                        DeltaOption { id: "".into(), label: "方案乙".into(), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            seam_warnings: vec![],
+            experiments: vec![],
+        };
+        let mut delta = normalize_proposal(
+            sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
+            vec![], vec![], vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        // q1 gets 3 standard clickable options; q2 gets distinct non-empty IDs `opt1`, `opt2`!
+        assert_eq!(delta.questions[0].options.len(), 3);
+        assert_eq!(delta.questions[1].options[0].id, "opt1");
+        assert_eq!(delta.questions[1].options[1].id, "opt2");
+
+        let q0_id = delta.questions[0].id.clone();
+        let q1_id = delta.questions[1].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(q0_id),
+            picked: Some("keep_old".into()),
+            ..Default::default()
+        }).unwrap();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(q1_id),
+            picked: Some("opt2".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(delta.questions[1].answer, "方案乙");
+        apply_delta_in_memory(&sess, &delta).expect("optionless conflict question applies cleanly");
+    }
+
+    // Round-4 Test 6 (P0-4): Choosing `narrow_scope` on `reversed` anchors to claim paragraphs, adds threads, and schedules rewrites!
+    #[test]
+    fn e2e_r4_p04_narrow_scope_records_thread_and_schedules_rewrite() {
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().sections.push(SkSection {
+            id: "s3".into(),
+            title: "Conclusion".into(),
+            role: "conclusion".into(),
+            blocks: vec![Block {
+                id: "b3".into(),
+                title: "結論".into(),
+                heading: None,
+                raw_headings: vec![],
+                purpose: "".into(),
+                of: None,
+                paras: vec![Para {
+                    id: "p4".into(),
+                    say: "結論總結主模型全面領先".into(),
+                    text: "Our method consistently outperformed all baselines across cohorts.".into(),
+                    ..Default::default()
+                }],
+            }],
+        });
+        let sk = sess.skeleton.as_ref().unwrap();
+        let llm_out = LlmDeltaOut {
+            summary: "新結果反轉原主張".into(),
+            key_value_verdict: "reversed".into(),
+            facts: vec![],
+            ops: vec![],
+            questions: vec![],
+            seam_warnings: vec![],
+            experiments: vec![],
+        };
+        let mut delta = normalize_proposal(
+            sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
+            vec![], vec![], vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let q = &delta.questions[0];
+        assert!(q.affected_para_ids.contains(&"p4".to_string()), "must target Conclusion p4: {:?}", q.affected_para_ids);
+        let qid = q.id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("narrow_scope".into()), ..Default::default()
+        }).unwrap();
+
+        let out = apply_delta_in_memory(&sess, &delta).expect("narrow_scope must apply cleanly");
+        assert!(out.rewrite_para_ids.contains(&"p4".to_string()), "p4 MUST be scheduled for rewrite");
+        let threads = &out.work_sess.skeleton.as_ref().unwrap().threads;
+        assert!(threads.iter().any(|t| t.anchor == "p4" && t.conclusion.contains("收斂主張")));
+    }
+
+    // Round-5 Test 1 (P0-1): "A 與 B 都是 0.78" only A changes to 0.80 -> refuses silent overwrite of B!
+    #[test]
+    fn e2e_r5_t1_duplicate_old_value_in_same_para_refuses_silent_overwrite() {
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text =
+            "模型 A 達 0.78，模型 B 也達 0.78".into();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        assert!(!delta.ops.iter().any(|o| o.id.starts_with("op_sync_")), "MUST NOT auto-overwrite ambiguous duplicate 0.78");
+        assert!(delta.warnings.iter().any(|w| w.contains("自動同步略過") && w.contains("0.78")));
+    }
+
+    // Round-5 Test 2 (P0-1): Two conflicts in same step -> order-independent for both (use_new/use_new) and (use_new/keep_old)!
+    #[test]
+    fn e2e_r5_t2_two_conflicts_same_step_order_independent() {
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text =
+            "模型 A 達 0.78 F1 與 0.81 AUC".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text =
+            "Model A achieved 0.78 F1 and 0.81 AUC.".into();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.84 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        assert_eq!(rep.conflicts.len(), 2);
+
+        // Include an LLM op changing BOTH values so (use_new + keep_old) triggers voting conflict on it!
+        let llm_out = LlmDeltaOut {
+            summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![],
+            ops: vec![LlmDeltaOp {
+                id: "op_both".into(), kind: "fill_value".into(), para_id: "p2".into(),
+                block_id: "b2".into(), after_para_id: "".into(), section_title: "Results".into(),
+                after_say: None,
+                point_patches: vec![LlmPointPatch {
+                    op: "replace".into(), point_id: "pt2".into(), after_point_id: "".into(),
+                    text: "模型 A 達 0.80 F1 與 0.84 AUC".into(), detail: None, floats: None, sources: None,
+                }],
+                after_points: vec![], link_prev: None, link_next: None, float_spec: None,
+                facts: vec![], why: "".into(), cascade_from: String::new(),
+            }],
+            questions: vec![], seam_warnings: vec![], experiments: vec![],
+        };
+        let base = normalize_proposal(
+            sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let q_f1 = base.questions.iter().find(|q| q.old_value == "0.78").unwrap().id.clone();
+        let q_auc = base.questions.iter().find(|q| q.old_value == "0.81").unwrap().id.clone();
+
+        // Case A: Both `use_new` in both orders -> BOTH 0.80 and 0.84 land cleanly!
+        for order in [(&q_f1, &q_auc), (&q_auc, &q_f1)] {
+            let mut d = base.clone();
+            for qid in [order.0, order.1] {
+                apply_decision_to_delta(&mut d, Some(sk), &DecideReq {
+                    question_id: Some(qid.clone()), picked: Some("use_new".into()), ..Default::default()
+                }).unwrap();
+            }
+            let out = apply_delta_in_memory(&sess, &d).expect("use_new/use_new MUST apply");
+            let step = &out.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap().points[0].text;
+            assert!(step.contains("0.80") && step.contains("0.84"), "step={step}");
+        }
+
+        // Case B: F1=`use_new` (0.80), AUC=`keep_old` (0.81) in BOTH answer orders -> identical result & applies cleanly!
+        let mut results = Vec::new();
+        for first_f1 in [true, false] {
+            let mut d = base.clone();
+            let seq = if first_f1 {
+                [(q_f1.clone(), "use_new"), (q_auc.clone(), "keep_old")]
+            } else {
+                [(q_auc.clone(), "keep_old"), (q_f1.clone(), "use_new")]
+            };
+            for (qid, pick) in seq {
+                apply_decision_to_delta(&mut d, Some(sk), &DecideReq {
+                    question_id: Some(qid), picked: Some(pick.into()), ..Default::default()
+                }).unwrap();
+            }
+            let out = apply_delta_in_memory(&sess, &d).expect("use_new/keep_old MUST apply in both orders");
+            let step = out.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap().points[0].text.clone();
+            assert!(step.contains("0.80") && step.contains("0.81") && !step.contains("0.84"), "step={step}");
+            results.push(step);
+        }
+        assert_eq!(results[0], results[1], "both answer orders MUST produce identical step");
+    }
+
+    // Round-5 Test 3 (P0-1): Accepted edit on same step is NEVER clobbered by sync op!
+    #[test]
+    fn e2e_r5_t3_accepted_same_step_edit_not_clobbered_by_sync_op() {
+        let sess = sample_two_para_session();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let llm_out = LlmDeltaOut {
+            summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![],
+            ops: vec![LlmDeltaOp {
+                id: "op_wording".into(), kind: "edit_points".into(), para_id: "p2".into(),
+                block_id: "b2".into(), after_para_id: "".into(), section_title: "Results".into(),
+                after_say: None,
+                point_patches: vec![LlmPointPatch {
+                    op: "replace".into(), point_id: "pt2".into(), after_point_id: "".into(),
+                    text: "模型 A 於獨立測試集達 0.78 F1".into(), detail: None, floats: None, sources: None,
+                }],
+                after_points: vec![], link_prev: None, link_next: None, float_spec: None,
+                facts: vec![], why: "補充測試集名稱".into(), cascade_from: String::new(),
+            }],
+            questions: vec![], seam_warnings: vec![], experiments: vec![],
+        };
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            op_id: Some("op1".into()), decision: Some("accepted".into()), ..Default::default()
+        }).unwrap();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let out = apply_delta_in_memory(&sess, &delta).expect("accepted edit + sync op MUST merge cleanly");
+        let step = &out.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap().points[0].text;
+        assert!(step.contains("獨立測試集") && step.contains("0.80") && !step.contains("0.78"), "step={step}");
+    }
+
+    // Round-5 Test 4 (P0-2): `.tex`-imported para with empty `points` and value only in `text` applies cleanly without self-409!
+    #[test]
+    fn e2e_r5_t4_tex_imported_empty_points_use_new_applies_cleanly_without_old_value() {
+        let mut sess = sample_two_para_session();
+        {
+            let p2 = sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap();
+            p2.say = "Table 2 summarises the benchmark.".into();
+            p2.points.clear();
+            p2.text = "Table 2 summarises the benchmark. Model A achieved 0.78 F1.".into();
+            p2.sources.clear();
+        }
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let out = apply_delta_in_memory(&sess, &delta).expect("imported .tex para with empty points MUST apply without self-409");
+        let p2 = out.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap();
+        assert!(p2.text.contains("0.80") && !p2.text.contains("0.78"), "p2.text={}", p2.text);
+        assert!(p2.points.iter().all(|pt| !pt.text.contains("0.78") && pt.text.contains("0.80")));
+    }
+
+    // Round-5 Test 5 (P0-3): `50 epochs` vs `50 patients`, AND shifted `0.78->0.80` + `0.80->0.82` produce ZERO false 409!
+    #[test]
+    fn e2e_r5_t5_50_epochs_vs_50_patients_and_shifted_values_no_false_409() {
+        // Part A: 50 epochs -> 60 epochs with unrelated para "Evaluated on 50 patients."
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().para_mut("p1").unwrap().text = "Evaluated on 50 patients across sites.".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "Model A trained for 50 epochs".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A was trained for 50 epochs.".into();
+        sess.tables[0] = ResultTable {
+            id: "R1".into(), caption: "Training Config".into(),
+            columns: vec!["Model".into(), "Epochs".into()],
+            rows: vec![vec!["Model A".into(), "50".into()]],
+            ..Default::default()
+        };
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "cfg.md".into(),
+            content: "### Training Config\n| Model | Epochs |\n|---|---|\n| Model A | 60 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("cfg.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "cfg.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["cfg.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        apply_delta_in_memory(&sess, &delta).expect("unrelated '50 patients' MUST NOT trigger 409");
+
+        // Part B: Value shift A(0.78 -> 0.80) on p2 AND B(0.80 -> 0.82) on p3 -> ZERO false 409!
+        let mut s2 = sample_two_para_session();
+        s2.tables[0].rows[1][2] = "0.80".into();
+        s2.skeleton.as_mut().unwrap().para_mut("p3").unwrap().points[0].text = "模型 B 達 0.80 AUC".into();
+        s2.skeleton.as_mut().unwrap().para_mut("p3").unwrap().text = "Model B achieved 0.80 AUC.".into();
+        let sk2 = s2.skeleton.as_ref().unwrap();
+        let f2 = vec![RawIntakeFile {
+            filename: "shift.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n| Model B | 0.75 | 0.82 |\n".into(),
+        }];
+        let mut dry2 = s2.clone();
+        let tabs2 = extract_structured_tables("shift.md", &f2[0].content);
+        let rep2 = merge_record_delta_resolved(&mut dry2, vec![], tabs2, "shift.md", &BTreeMap::new());
+        let mut d2 = normalize_proposal(
+            sk2, &s2, &dry2,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &f2, vec!["shift.md".into()], vec![], vec![],
+            vec![], rep2.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        for qid in d2.questions.iter().map(|q| q.id.clone()).collect::<Vec<_>>() {
+            apply_decision_to_delta(&mut d2, Some(sk2), &DecideReq {
+                question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+            }).unwrap();
+        }
+        let out2 = apply_delta_in_memory(&s2, &d2).expect("shifted 0.78->0.80 and 0.80->0.82 MUST NOT trigger false 409");
+        assert!(out2.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap().points[0].text.contains("0.80"));
+        assert!(out2.work_sess.skeleton.as_ref().unwrap().para("p3").unwrap().points[0].text.contains("0.82"));
+    }
+
+    // Round-5 Test 6 (P0-4): CI, ±, exact integer 1500 vs 1501, thousands comma 1,024 vs 1024, and dynamic % precision!
+    #[test]
+    fn e2e_r5_t6_ci_pm_exact_int_and_thousands_comma() {
+        // Composite CI replacement leaves ZERO leftover old CI
+        let ci_out = replace_all_simultaneous(
+            "Model A achieved 0.78 (0.75-0.81) F1.",
+            &[("0.78 (0.75-0.81)".into(), "0.80 (0.77-0.83)".into())],
+        ).unwrap();
+        assert_eq!(ci_out, "Model A achieved 0.80 (0.77-0.83) F1.");
+
+        // Composite ± replacement leaves ZERO leftover old ±
+        let pm_out = replace_all_simultaneous(
+            "Baseline reached 0.78 ± 0.02 F1.",
+            &[("0.78 ± 0.02".into(), "0.80 ± 0.01".into())],
+        ).unwrap();
+        assert_eq!(pm_out, "Baseline reached 0.80 ± 0.01 F1.");
+
+        // Exact integer comparison: 1500 != 1501, 2015 != 2016
+        assert!(!text_contains_value("Cohort size was 1501 patients.", "1500"));
+        assert!(!text_contains_value("Collected in 2016.", "2015"));
+
+        // Thousands comma matching: 1,024 == 1024
+        assert!(text_contains_value("We evaluated 1,024 scans.", "1024"));
+        let k_out = replace_all_simultaneous("We evaluated 1,024 scans.", &[("1024".into(), "2,048".into())]).unwrap();
+        assert_eq!(k_out, "We evaluated 2,048 scans.");
+
+        // Dynamic % precision (P1-4): 0.8025 replaces 78.0% as 80.25%
+        let pct_out = replace_all_simultaneous("F1 reached 78.0%.", &[("0.78".into(), "0.8025".into())]).unwrap();
+        assert_eq!(pct_out, "F1 reached 80.25%.");
+    }
+
+    // Round-5 Test 7 (P0-5): Method conflict `use_new` AND LLM-originated claim question BOTH schedule rewrites!
+    #[test]
+    fn e2e_r5_t7_method_conflict_use_new_and_llm_claim_question_schedule_rewrites() {
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().sections.push(SkSection {
+            id: "s3".into(), title: "Conclusion".into(), role: "conclusion".into(),
+            blocks: vec![Block {
+                id: "b3".into(), title: "結論".into(), heading: None, raw_headings: vec![],
+                purpose: "".into(), of: None,
+                paras: vec![Para {
+                    id: "p4".into(), say: "結論".into(),
+                    text: "Our method outperformed all baselines.".into(),
+                    ..Default::default()
+                }],
+            }],
+        });
+        let sk = sess.skeleton.as_ref().unwrap();
+        let llm_out = LlmDeltaOut {
+            summary: "".into(),
+            key_value_verdict: "reversed".into(),
+            facts: vec![],
+            ops: vec![],
+            questions: vec![
+                DeltaQuestion {
+                    id: "q_meth".into(), anchor: "p1".into(), kind: "conflict".into(),
+                    conflict_category: "method".into(),
+                    question: "新實驗改採 10-fold，原稿方法寫 5-fold，請問如何處理？".into(),
+                    options: vec![],
+                    ..Default::default()
+                },
+                DeltaQuestion {
+                    id: "q_claim".into(), anchor: "".into(), kind: "choice".into(),
+                    conflict_category: "claim".into(),
+                    question: "核心主張受挑戰，請問要如何處理？".into(),
+                    options: vec![
+                        DeltaOption { id: "".into(), label: "收斂主張適用範圍".into(), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            seam_warnings: vec![],
+            experiments: vec![],
+        };
+        let mut delta = normalize_proposal(
+            sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
+            vec![], vec![], vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let q0 = delta.questions[0].id.clone();
+        let q1 = delta.questions[1].id.clone();
+        let q1_opt = delta.questions[1].options[0].id.clone();
+
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(q0), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(q1), picked: Some(q1_opt), ..Default::default()
+        }).unwrap();
+
+        let out = apply_delta_in_memory(&sess, &delta).expect("method use_new + LLM claim question MUST apply");
+        assert!(out.rewrite_para_ids.contains(&"p1".to_string()), "method conflict use_new MUST rewrite p1");
+        assert!(out.rewrite_para_ids.contains(&"p4".to_string()), "LLM claim question MUST rewrite Conclusion p4");
+
+        // Also verify `write_more` injects `[conflict_id]` thread AND preserves existing prose!
+        let more_p1 = pc_core::draft::skeleton::plan::write_more(out.work_sess.skeleton.as_ref().unwrap(), "p1");
+        assert!(more_p1.contains("Mandatory author conflict/stance decisions"));
+        assert!(more_p1.contains("Existing paragraph prose to preserve"));
+    }
+
+    // Round-6 Test 1 (P0-1): Scientific notation `1e-4`, mixed literal `ResNet-50`, and comparator `<0.001`
+    #[test]
+    fn e2e_r6_t1_sci_mixed_and_comparator_values() {
+        assert!(!text_contains_value("learning rate of 3e-4", "1e-4"), "1e-4 MUST NOT equal 3e-4");
+        let sci = replace_all_simultaneous(
+            "We used a learning rate of 1e-4 during pretraining.",
+            &[("1e-4".into(), "3e-4".into())],
+        ).unwrap();
+        assert_eq!(sci, "We used a learning rate of 3e-4 during pretraining.");
+
+        let mixed = replace_all_simultaneous(
+            "We adopted a ResNet-50 backbone for feature extraction.",
+            &[("ResNet-50".into(), "ResNet-101".into())],
+        ).unwrap();
+        assert_eq!(mixed, "We adopted a ResNet-101 backbone for feature extraction.");
+
+        let cmp = replace_all_simultaneous(
+            "The improvement was significant (p < 0.001).",
+            &[("<0.001".into(), "0.003".into())],
+        ).unwrap();
+        assert_eq!(cmp, "The improvement was significant (p = 0.003).");
+    }
+
+    // Round-6 Test 2 (P0-2): Cross-paragraph sibling entity stays `pending` (NOT auto-accepted), and `95% 信賴區間` is NEVER touched!
+    #[test]
+    fn e2e_r6_t2_cross_para_entity_gating_and_95pct_ci_exclusion() {
+        let mut sess = sample_two_para_session();
+        // p3 discusses Model B with 0.78 (same number as Model A!)
+        sess.skeleton.as_mut().unwrap().para_mut("p3").unwrap().points[0].text = "Model B reached 0.78 F1".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p3").unwrap().text = "Model B reached 0.78 F1 on external cohort.".into();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let op_p2 = delta.ops.iter().find(|o| o.id == "op_sync_p2").expect("sync op for Model A p2");
+        let op_p3 = delta.ops.iter().find(|o| o.id == "op_sync_p3").expect("sync op for Model B p3");
+        assert_eq!(op_p2.decision, "accepted", "unambiguous Model A paragraph auto-accepted");
+        assert_eq!(op_p3.decision, "pending", "Model B paragraph MUST stay pending, NEVER silently auto-accepted!");
+
+        // 95% CI / 95% 信賴區間 MUST NEVER match or be replaced by AUC 0.95 -> 0.97!
+        assert!(!text_contains_value("以 95% 信賴區間報告效能", "0.95"));
+        assert!(!text_contains_value("Reported with 95% CI across folds.", "0.95"));
+        assert!(replace_all_simultaneous("以 95% 信賴區間報告效能", &[("0.95".into(), "0.97".into())]).is_none());
+    }
+
+    // Round-6 Test 3 (P0-3): Step 1 hit + prose 2 hits -> B's 0.78 in prose stays intact AND emits warning!
+    #[test]
+    fn e2e_r6_t3_step_single_hit_prose_double_hit_preserves_b_and_warns() {
+        let mut sess = sample_two_para_session();
+        {
+            let p2 = sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap();
+            p2.points[0].text = "Model A 達 0.78 F1".into();
+            p2.text = "Model A achieved 0.78, matching baseline at 0.78.".into();
+        }
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let out = apply_delta_in_memory(&sess, &delta).expect("applies safely without corrupting second 0.78 in prose");
+        let p2 = out.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap();
+        assert!(p2.text.contains("matching baseline at 0.78"), "baseline 0.78 MUST NOT be silently overwritten: {}", p2.text);
+        assert!(out.warnings.iter().any(|w| w.contains("出現 2 次")));
+    }
+
+    // Round-6 Test 4 (P0-4): Non-empty `points` without number, old value ONLY in `p.text` -> applies cleanly!
+    #[test]
+    fn e2e_r6_t4_non_empty_points_old_val_only_in_prose_applies_cleanly() {
+        let mut sess = sample_two_para_session();
+        {
+            let p2 = sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap();
+            p2.points[0].text = "比較 Model A 的主要效能".into(); // non-empty step without 0.78!
+            p2.text = "Model A achieved 0.78 F1 on the benchmark.".into();
+        }
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "new.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let tabs = extract_structured_tables("new.md", &files[0].content);
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &files, vec!["new.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = delta.questions[0].id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let out = apply_delta_in_memory(&sess, &delta).expect("non-empty points with prose-only old value MUST apply cleanly");
+        let p2 = out.work_sess.skeleton.as_ref().unwrap().para("p2").unwrap();
+        assert!(p2.text.contains("0.80") && !p2.text.contains("0.78"), "p2.text={}", p2.text);
+    }
+
+    // Round-6 Test 5 (P0-5): CI cell point-estimate AND `(%)` column prose leftovers are surfaced & guarded before apply!
+    #[test]
+    fn e2e_r6_t5_ci_point_estimate_and_percent_column_leftovers_flagged() {
+        // Case A: Table cell `0.78 (0.75-0.81)`, prose only writes `achieved 0.78` (point estimate)
+        let mut sess_ci = sample_two_para_session();
+        sess_ci.tables[0].rows[0][1] = "0.78 (0.75-0.81)".into();
+        sess_ci.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "模型 A 摘要".into();
+        sess_ci.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A achieved 0.78 on the cohort.".into();
+        let sk_ci = sess_ci.skeleton.as_ref().unwrap();
+        let f_ci = vec![RawIntakeFile {
+            filename: "ci.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 (0.77-0.83) | 0.81 |\n".into(),
+        }];
+        let mut dry_ci = sess_ci.clone();
+        let rep_ci = merge_record_delta_resolved(&mut dry_ci, vec![], extract_structured_tables("ci.md", &f_ci[0].content), "ci.md", &BTreeMap::new());
+        let mut d_ci = normalize_proposal(
+            sk_ci, &sess_ci, &dry_ci,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &f_ci, vec!["ci.md".into()], vec![], vec![],
+            vec![], rep_ci.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        assert!(d_ci.questions[0].affected_para_ids.contains(&"p2".to_string()), "CI point-estimate para MUST be surfaced");
+        assert!(d_ci.warnings.iter().any(|w| w.contains("疑似殘留提醒") && w.contains("p2")));
+        let qid_ci = d_ci.questions[0].id.clone();
+        apply_decision_to_delta(&mut d_ci, Some(sk_ci), &DecideReq {
+            question_id: Some(qid_ci), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let err_ci = apply_delta_in_memory(&sess_ci, &d_ci).err().expect("unaddressed CI point-estimate leftover MUST 409");
+        assert_eq!(err_ci.0, StatusCode::CONFLICT);
+
+        // Case B: Column `Accuracy (%)`, cell `78.0`, prose writes `78.0%`
+        let mut sess_pct = sample_two_para_session();
+        sess_pct.tables[0] = ResultTable {
+            id: "R1".into(), caption: "Accuracy Table".into(),
+            columns: vec!["Model".into(), "Accuracy (%)".into()],
+            rows: vec![vec!["Model A".into(), "78.0".into()]],
+            ..Default::default()
+        };
+        sess_pct.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "準確率摘要".into();
+        sess_pct.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A reached 78.0% accuracy.".into();
+        let sk_pct = sess_pct.skeleton.as_ref().unwrap();
+        let f_pct = vec![RawIntakeFile {
+            filename: "acc.md".into(),
+            content: "### Accuracy Table\n| Model | Accuracy (%) |\n|---|---|\n| Model A | 81.5 |\n".into(),
+        }];
+        let mut dry_pct = sess_pct.clone();
+        let rep_pct = merge_record_delta_resolved(&mut dry_pct, vec![], extract_structured_tables("acc.md", &f_pct[0].content), "acc.md", &BTreeMap::new());
+        let mut d_pct = normalize_proposal(
+            sk_pct, &sess_pct, &dry_pct,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &f_pct, vec!["acc.md".into()], vec![], vec![],
+            vec![], rep_pct.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        assert!(d_pct.questions[0].affected_para_ids.contains(&"p2".to_string()), "(%) column leftover para MUST be surfaced");
+        assert!(d_pct.warnings.iter().any(|w| w.contains("疑似殘留提醒") && w.contains("p2")));
+        let qid_pct = d_pct.questions[0].id.clone();
+        apply_decision_to_delta(&mut d_pct, Some(sk_pct), &DecideReq {
+            question_id: Some(qid_pct), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let err_pct = apply_delta_in_memory(&sess_pct, &d_pct).err().expect("unaddressed (%) leftover MUST 409");
+        assert_eq!(err_pct.0, StatusCode::CONFLICT);
+    }
+
+    // Round-6 Test 6 (P1-1 & P1-2): Anchor outside `affected_para_ids` stays consistent across rewrite & drift; negated option does NOT rewrite!
+    #[test]
+    fn e2e_r6_t6_anchor_outside_affected_and_negated_claim_option() {
+        let mut sess = sample_two_para_session();
+        sess.skeleton.as_mut().unwrap().sections.push(SkSection {
+            id: "s3".into(), title: "Conclusion".into(), role: "conclusion".into(),
+            blocks: vec![Block {
+                id: "b3".into(), title: "結論".into(), heading: None, raw_headings: vec![],
+                purpose: "".into(), of: None,
+                paras: vec![Para {
+                    id: "p4".into(), say: "結論".into(),
+                    text: "Our method outperformed all baselines.".into(),
+                    ..Default::default()
+                }],
+            }],
+        });
+        let sk = sess.skeleton.as_ref().unwrap();
+        let llm_out = LlmDeltaOut {
+            summary: "".into(), key_value_verdict: "reversed".into(), facts: vec![], ops: vec![],
+            questions: vec![DeltaQuestion {
+                id: "q_c".into(), anchor: "p2".into(), kind: "choice".into(),
+                conflict_category: "claim".into(),
+                affected_para_ids: vec!["p4".into()], // anchor p2 is OUTSIDE affected_para_ids [p4]!
+                question: "核心主張受挑戰，如何處理？".into(),
+                options: vec![
+                    DeltaOption { id: "keep".into(), label: "維持原主張，不調整".into(), ..Default::default() },
+                    DeltaOption { id: "narrow".into(), label: "收斂主張適用範圍".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }],
+            seam_warnings: vec![], experiments: vec![],
+        };
+        let base = normalize_proposal(
+            sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
+            vec![], vec![], vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = base.questions[0].id.clone();
+
+        // Negated option `"維持原主張，不調整"` MUST NOT get `narrow_scope` and triggers ZERO rewrites!
+        assert!(base.questions[0].options[0].resolution.is_empty());
+        let mut d_keep = base.clone();
+        apply_decision_to_delta(&mut d_keep, Some(sk), &DecideReq {
+            question_id: Some(qid.clone()), picked: Some("keep".into()), ..Default::default()
+        }).unwrap();
+        let out_keep = apply_delta_in_memory(&sess, &d_keep).unwrap();
+        assert!(out_keep.rewrite_para_ids.is_empty(), "negated option MUST trigger zero rewrites");
+
+        // Picking `narrow` -> BOTH anchor `p2` AND affected `p4` enter `rewrite_para_ids` AND `find_stale_targets`!
+        let mut d_narrow = base;
+        apply_decision_to_delta(&mut d_narrow, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("narrow".into()), ..Default::default()
+        }).unwrap();
+        let out_narrow = apply_delta_in_memory(&sess, &d_narrow).unwrap();
+        assert!(out_narrow.rewrite_para_ids.contains(&"p2".to_string()));
+        assert!(out_narrow.rewrite_para_ids.contains(&"p4".to_string()));
+
+        // Editing anchor `p2` manually MUST be caught by `find_stale_targets`!
+        let mut drifted = sess.clone();
+        drifted.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Manually edited anchor p2.".into();
+        let stale = delta::find_stale_targets(drifted.skeleton.as_ref().unwrap(), &d_narrow);
+        assert!(stale.contains(&"p2".to_string()), "anchor p2 outside affected_para_ids MUST be drift-checked: {stale:?}");
+    }
+
+    // Round-7 Test 1 (P0-1): Multi-key table (`Model | Dataset | F1`) + experiment conflict (`E1`) apply cleanly, while real cell drift still 409s!
+    #[test]
+    fn e2e_r7_t1_multi_key_table_and_experiment_conflict_apply_and_drift() {
+        let mut sess = sample_two_para_session();
+        sess.tables = vec![ResultTable {
+            id: "R1".into(),
+            caption: "Cohort Table".into(),
+            columns: vec!["Model".into(), "Dataset".into(), "F1".into()],
+            rows: vec![vec!["Model A".into(), "Internal".into(), "0.78".into()]],
             ..Default::default()
         }];
-        verify_plot_candidates(&mut cands, &sess.tables);
-        assert_eq!(cands[0].readiness, "awaiting");
-    }
-
-    #[test]
-    fn dedup_skips_duplicate_and_persisted_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut sess = Session::default();
-        let rec = save_record_if_new_in(dir.path(), &sess.records, "exp1.md", b"AUC: 0.85")
-            .unwrap()
-            .unwrap();
-        sess.records.push(rec);
-
-        let batch = vec![
-            IntakeFile { filename: "exp1-again.md".into(), content: "AUC: 0.85".into() },
-            IntakeFile { filename: "exp2.md".into(), content: "AUC: 0.90".into() },
-            IntakeFile { filename: "exp2-dup.md".into(), content: "AUC: 0.90".into() },
-        ];
-        let (new_f, skipped) = dedup_intake_files(dir.path(), &sess, &batch);
-        assert_eq!(new_f.len(), 1);
-        assert_eq!(new_f[0].filename, "exp2.md");
-        assert_eq!(skipped.len(), 2);
-    }
-
-    #[test]
-    fn awaiting_plot_candidate_syncs_to_todos_and_sets_author_requested() {
-        let mut sess = Session::default();
-        let cands = vec![PlotCandidate {
-            id: "p1".into(),
-            label: "fig:subgroup".into(),
-            title: "Subgroup sensitivity comparison".into(),
-            caption: "Subgroup sensitivity comparison across cohorts.".into(),
-            motive: "subgroup".into(),
-            chart_type: "grouped_bar".into(),
-            target_section: "Results".into(),
-            source_tables: vec![],
-            complements: vec!["tab:main".into()],
-            readiness: "awaiting".into(),
-            missing_spec: "需要各分組的 sensitivity 與 95% CI".into(),
-            selected: true,
+        sess.experiments = vec![pc_core::draft::session::Experiment {
+            id: "E1".into(),
+            title: "Main Run".into(),
+            change: "Baseline".into(),
+            metrics: "Accuracy".into(),
+            result: "Accuracy = 0.71".into(),
+            ..Default::default()
         }];
-        let added = upsert_selected_plots_into_session(&mut sess, &cands);
-        assert_eq!(added, vec!["fig:subgroup"]);
-        let plan = sess.figures.as_ref().unwrap();
-        assert!(plan.items[0].author_requested);
-        assert_eq!(plan.items[0].readiness, FloatReadiness::Awaiting);
-        assert_eq!(plan.items[0].caption, "Subgroup sensitivity comparison across cohorts.");
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "Model A 達 0.78 F1".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A achieved 0.78 F1 on Internal.".into();
 
-        let mut todo_list = todos::TodoList::default();
-        let n = todos::sync_from_figure_plan(&mut todo_list, plan, "2026-12-22T00:00:00Z");
-        assert_eq!(n, 1);
-        assert_eq!(todo_list.items[0].targets[0].figure_label.as_deref(), Some("fig:subgroup"));
+        let sk = sess.skeleton.as_ref().unwrap();
+        let files = vec![RawIntakeFile {
+            filename: "mk.md".into(),
+            content: "Main Run reached Accuracy = 0.76.\n### Cohort Table\n| Model | Dataset | F1 |\n|---|---|---|\n| Model A | Internal | 0.82 |\n".into(),
+        }];
+        let new_exps = vec![pc_core::draft::session::Experiment {
+            id: String::new(),
+            title: "Main Run".into(),
+            change: "Baseline".into(),
+            metrics: "Accuracy".into(),
+            result: "Accuracy = 0.76".into(),
+            ..Default::default()
+        }];
+        let tabs = extract_structured_tables("mk.md", &files[0].content);
+        let mut dry = sess.clone();
+        let rep = merge_record_delta_resolved(&mut dry, vec![], tabs.clone(), "mk.md", &BTreeMap::new());
+        assert_eq!(rep.conflicts.len(), 1, "expected 1 multi-key table conflict from dry table merge: {:?}", rep.conflicts);
+
+        let base = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: new_exps },
+            &files, vec!["mk.md".into()], vec![], vec![],
+            vec![], rep.conflicts, tabs, vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        assert_eq!(base.questions.len(), 2, "expected 1 multi-key table conflict + 1 experiment conflict question: {:?}", base.questions);
+
+        // Both `use_new` and `keep_old` MUST apply cleanly without false 409!
+        for pick in ["use_new", "keep_old"] {
+            let mut d = base.clone();
+            for qid in d.questions.iter().map(|q| q.id.clone()).collect::<Vec<_>>() {
+                apply_decision_to_delta(&mut d, Some(sk), &DecideReq {
+                    question_id: Some(qid), picked: Some(pick.into()), ..Default::default()
+                }).unwrap();
+            }
+            let out = apply_delta_in_memory(&sess, &d).expect("multi-key table + experiment conflict MUST NOT falsely 409");
+            if pick == "use_new" {
+                assert_eq!(out.work_sess.tables[0].rows[0][2], "0.82");
+                assert!(out.work_sess.experiments[0].result.contains("0.76"), "exp={:?}", out.work_sess.experiments[0]);
+            } else {
+                assert_eq!(out.work_sess.tables[0].rows[0][2], "0.78");
+                assert!(out.work_sess.experiments[0].result.contains("0.71"), "exp={:?}", out.work_sess.experiments[0]);
+            }
+        }
+
+        // Real underlying cell drift (`0.78 -> 0.79` before apply) MUST STILL 409!
+        let mut d_drift = base;
+        for qid in d_drift.questions.iter().map(|q| q.id.clone()).collect::<Vec<_>>() {
+            apply_decision_to_delta(&mut d_drift, Some(sk), &DecideReq {
+                question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+            }).unwrap();
+        }
+        let mut drifted_sess = sess.clone();
+        drifted_sess.tables[0].rows[0][2] = "0.79".into();
+        let err = apply_delta_in_memory(&drifted_sess, &d_drift).err().expect("real cell drift MUST 409");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
+
+    // Round-7 Test 2 (P0-2): `78.0%` + `81.5` outputs `81.5%` (NEVER `8150.0%`), and `0.78 -> 0.80` on `78.0%` outputs `80.0%`!
+    #[test]
+    fn e2e_r7_t2_percent_scaling_never_multiplies_by_100_twice() {
+        let r1 = replace_all_simultaneous(
+            "Model A achieved 78.0% accuracy.",
+            &[("78.0%".into(), "81.5".into())],
+        ).unwrap();
+        assert_eq!(r1, "Model A achieved 81.5% accuracy.", "MUST NEVER output 8150.0%");
+
+        let r2 = replace_all_simultaneous(
+            "Model A achieved 78.0% F1.",
+            &[("0.78".into(), "0.80".into())],
+        ).unwrap();
+        assert_eq!(r2, "Model A achieved 80.0% F1.");
+
+        // Ambiguous `%` with bare `<= 1.0` returns None (cannot guess `0.815%` vs `81.5%`)
+        assert!(replace_all_simultaneous(
+            "Model A achieved 78.0% accuracy.",
+            &[("78.0%".into(), "0.815".into())],
+        ).is_none());
+    }
+
+    // Round-7 Test 3 (P0-3 + P1-1): `COVID-19` & `\ref{fig:3}` never corrupted, and CJK UTF-8 literal search never panics!
+    #[test]
+    fn e2e_r7_t3_proper_noun_latex_ref_and_cjk_utf8_safety() {
+        assert!(!text_contains_value("Evaluated on the COVID-19 chest cohort.", "19"));
+        assert!(!text_contains_value("As shown in Figure \\ref{fig:3}, performance improved.", "3"));
+        assert!(replace_all_simultaneous("COVID-19 cohort", &[("19".into(), "21".into())]).is_none());
+        assert!(replace_all_simultaneous("Figure \\ref{fig:3} and \\cite{ref2023}", &[("3".into(), "4".into())]).is_none());
+        // Multi-byte UTF-8 CJK before literal value MUST NOT panic!
+        assert!(text_contains_value("模型效能為F1約0.78", "約0.78"));
+        let cjk = replace_all_simultaneous("模型效能為F1約0.78", &[("約0.78".into(), "約0.81".into())]).unwrap();
+        assert_eq!(cjk, "模型效能為F1約0.81");
+    }
+
+    // Round-7 Test 4 (P0-4): Cross-metric same number (`F1=0.78`, `AUC=0.78`) AND cross-table sibling entity stay `pending`!
+    #[test]
+    fn e2e_r7_t4_cross_metric_and_cross_table_sibling_stay_pending() {
+        // Case A: Same entity `Model A` has F1=0.78 AND AUC=0.78; only AUC changes to 0.81 -> `op_sync_p2` MUST stay `pending`!
+        let mut sess = sample_two_para_session();
+        sess.tables[0].rows[0] = vec!["Model A".into(), "0.78".into(), "0.78".into()];
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "Model A F1 為 0.78".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A achieved 0.78 F1.".into();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let f = vec![RawIntakeFile {
+            filename: "auc.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.78 | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let rep = merge_record_delta_resolved(&mut dry, vec![], extract_structured_tables("auc.md", &f[0].content), "auc.md", &BTreeMap::new());
+        let mut d = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &f, vec!["auc.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid = d.questions[0].id.clone();
+        apply_decision_to_delta(&mut d, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let sync_op = d.ops.iter().find(|o| o.id == "op_sync_p2").expect("sync op created");
+        assert_eq!(sync_op.decision, "pending", "duplicate 0.78 across F1 & AUC MUST NOT auto-accept!");
+
+        // Case B: `Model C` lives in Table 2; p2 says `"Unlike Model A, Model C reached 0.78."` -> MUST stay `pending`!
+        let mut sess2 = sample_two_para_session();
+        sess2.tables.push(ResultTable {
+            id: "R2".into(), caption: "Ablation".into(),
+            columns: vec!["Model".into(), "F1".into()],
+            rows: vec![vec!["Model C".into(), "0.75".into()]],
+            ..Default::default()
+        });
+        sess2.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "Unlike Model A, Model C reached 0.78.".into();
+        sess2.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Unlike Model A, Model C reached 0.78.".into();
+        let sk2 = sess2.skeleton.as_ref().unwrap();
+        let f2 = vec![RawIntakeFile {
+            filename: "m2.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 | 0.81 |\n".into(),
+        }];
+        let mut dry2 = sess2.clone();
+        let rep2 = merge_record_delta_resolved(&mut dry2, vec![], extract_structured_tables("m2.md", &f2[0].content), "m2.md", &BTreeMap::new());
+        let mut d2 = normalize_proposal(
+            sk2, &sess2, &dry2,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &f2, vec!["m2.md".into()], vec![], vec![],
+            vec![], rep2.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        let qid2 = d2.questions[0].id.clone();
+        apply_decision_to_delta(&mut d2, Some(sk2), &DecideReq {
+            question_id: Some(qid2), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let sync_op2 = d2.ops.iter().find(|o| o.id == "op_sync_p2").expect("sync op created");
+        assert_eq!(sync_op2.decision, "pending", "cross-table sibling Model C in same para MUST NOT auto-accept!");
+    }
+
+    // Round-7 Test 5 (P0-5): `0.78 (95% CI 0.75-0.81)` cell flags prose `achieved 0.78` and 409s if unaddressed!
+    #[test]
+    fn e2e_r7_t5_95_ci_parenthetical_point_estimate_leftover_guarded() {
+        let mut sess = sample_two_para_session();
+        sess.tables[0].rows[0][1] = "0.78 (95% CI 0.75-0.81)".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().points[0].text = "模型 A 結果".into();
+        sess.skeleton.as_mut().unwrap().para_mut("p2").unwrap().text = "Model A achieved 0.78 on external validation.".into();
+        let sk = sess.skeleton.as_ref().unwrap();
+        let f = vec![RawIntakeFile {
+            filename: "ci95.md".into(),
+            content: "### Main Benchmark\n| Model | F1 | AUC |\n|---|---|---|\n| Model A | 0.80 (95% CI 0.77-0.83) | 0.81 |\n".into(),
+        }];
+        let mut dry = sess.clone();
+        let rep = merge_record_delta_resolved(&mut dry, vec![], extract_structured_tables("ci95.md", &f[0].content), "ci95.md", &BTreeMap::new());
+        let mut d = normalize_proposal(
+            sk, &sess, &dry,
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            &f, vec!["ci95.md".into()], vec![], vec![],
+            vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
+        );
+        assert!(d.questions[0].affected_para_ids.contains(&"p2".to_string()), "95% CI cell MUST flag prose point-estimate p2");
+        assert!(d.warnings.iter().any(|w| w.contains("疑似殘留提醒") && w.contains("p2")));
+        let qid = d.questions[0].id.clone();
+        apply_decision_to_delta(&mut d, Some(sk), &DecideReq {
+            question_id: Some(qid), picked: Some("use_new".into()), ..Default::default()
+        }).unwrap();
+        let err = apply_delta_in_memory(&sess, &d).err().expect("unaddressed 95% CI point-estimate leftover MUST 409");
+        assert_eq!(err.0, StatusCode::CONFLICT);
     }
 }

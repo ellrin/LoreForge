@@ -180,6 +180,7 @@ fn main() {
             let url = url::Url::parse(&format!("http://{addr}/"))?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Paper")
+                .disable_drag_drop_handler()
                 .visible(!started_behind())
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(1000.0, 640.0)

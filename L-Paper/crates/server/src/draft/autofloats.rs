@@ -100,12 +100,7 @@ fn clean_english_latex(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let dejargon = trimmed
-        .replace("nine model arms", "nine candidate models")
-        .replace("Nine model arms", "Nine candidate models")
-        .replace("model arms", "candidate models")
-        .replace("Model arms", "Candidate models");
-    let converted = lore_notation::unicode::prose_to_latex(&normalize_ascii_punct(&dejargon));
+    let converted = lore_notation::unicode::prose_to_latex(&normalize_ascii_punct(trimmed));
     let out = converted.trim();
     if !out.is_empty() && out.is_ascii() {
         Some(out.to_string())

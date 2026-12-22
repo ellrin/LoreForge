@@ -431,7 +431,7 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
                 // Keep concise English headings only (never leak author-language titles into LaTeX).
                 (!h.is_empty() && h.is_ascii() && h.len() <= 80 && !h.eq_ignore_ascii_case(&sec.title)).then(|| h.to_string())
             };
-            let mut b = Block { id: String::new(), title: rb.title.trim().to_string(), heading, purpose: rb.purpose.trim().to_string(), of: None, paras: vec![] };
+            let mut b = Block { id: String::new(), title: rb.title.trim().to_string(), heading, raw_headings: vec![], purpose: rb.purpose.trim().to_string(), of: None, paras: vec![] };
             for rp in rb.paras {
                 if rp.say.trim().is_empty() {
                     continue;
@@ -1268,6 +1268,30 @@ pub fn write_more(sk: &Skeleton, id: &str) -> String {
     }
     if let Some(n) = next.and_then(|n| sk.para(&n)) {
         x += &format!("The next paragraph will say (do not say it here): {}\n", n.say);
+    }
+    // Feed author's confirmed conflict/choice decisions anchored to this paragraph directly to the writer
+    let decisions: Vec<&str> = sk
+        .threads
+        .iter()
+        .filter(|t| {
+            t.anchor == id
+                && t.status == "done"
+                && (t.conclusion.starts_with("衝突拍板") || t.conclusion.starts_with("作者決定"))
+        })
+        .map(|t| t.conclusion.as_str())
+        .collect();
+    if !decisions.is_empty() {
+        x += "Mandatory author conflict/stance decisions for this paragraph (follow strictly, never contradict or revert them):\n";
+        for d in &decisions {
+            x += &format!("- {d}\n");
+        }
+    }
+    // Preserve unrelated facts when rewriting an existing paragraph (especially `.tex`-imported paragraphs with few/no steps)
+    if !p.text.trim().is_empty() && (p.points.is_empty() || !decisions.is_empty()) {
+        x += &format!(
+            "Existing paragraph prose to preserve and update cleanly (keep all unrelated facts, numbers, and citations intact; apply only the updated points and mandatory decisions):\n{}\n",
+            p.text.trim()
+        );
     }
     // Encourage faithful mathematical equations whenever the paragraph's points reference losses/objectives/formulas
     let pts_low = p.points.iter().map(|pt| pt.text.as_str()).collect::<Vec<_>>().join(" ").to_lowercase();

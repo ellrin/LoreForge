@@ -152,6 +152,11 @@ pub struct Block {
     /// has >= 2 blocks (LP-2). Kept separate from `title` (which is for the author in zh-TW).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<String>,
+    /// Verbatim LaTeX heading directives (`\subsection[*]...`, `\subsubsection...`, `\label{...}`)
+    /// preserved when importing from an existing `.tex` paper so round-trip output never loses
+    /// heading hierarchy, short titles, stars, or `\label`s (P0-5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_headings: Vec<String>,
     #[serde(default)]
     pub purpose: String,
     /// The block or paragraph it expands.
@@ -999,7 +1004,42 @@ impl Skeleton {
             let b = self.block_mut(id).expect("checked");
             for (k, v) in set {
                 match k.as_str() {
-                    "title" => b.title = v.as_str().unwrap_or("").trim().to_string(),
+                    "title" => {
+                        let nt = v.as_str().unwrap_or("").trim().to_string();
+                        b.title = nt.clone();
+                        // Round-5 P1-6: If author renames with an ASCII English heading, update `heading` and
+                        // preserve any `\label{...}` from `raw_headings` so `\ref` never breaks!
+                        if !nt.is_empty() && nt.is_ascii() {
+                            let mut kept_labels = String::new();
+                            let mut orig_cmd = "\\subsection";
+                            for rh in &b.raw_headings {
+                                let t = rh.trim_start();
+                                if t.starts_with("\\subsubsection*") {
+                                    orig_cmd = "\\subsubsection*";
+                                } else if t.starts_with("\\subsubsection") {
+                                    orig_cmd = "\\subsubsection";
+                                } else if t.starts_with("\\subsection*") {
+                                    orig_cmd = "\\subsection*";
+                                }
+                                let mut rest = rh.as_str();
+                                while let Some(pos) = rest.find("\\label{") {
+                                    rest = &rest[pos + 7..];
+                                    if let Some(end) = rest.find('}') {
+                                        kept_labels.push_str(&format!("\\label{{{}}}", rest[..end].trim()));
+                                        rest = &rest[end + 1..];
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            b.heading = Some(nt.clone());
+                            if kept_labels.is_empty() && orig_cmd == "\\subsection" {
+                                b.raw_headings.clear();
+                            } else {
+                                b.raw_headings = vec![format!("{orig_cmd}{{{nt}}}{kept_labels}")];
+                            }
+                        }
+                    }
                     "purpose" => b.purpose = v.as_str().unwrap_or("").trim().to_string(),
                     "of" => b.of = ok_of.clone(),
                     _ => {}

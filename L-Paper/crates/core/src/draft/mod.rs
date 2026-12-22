@@ -19,6 +19,7 @@
 //! options prepared before the interview in [`candidates`].
 
 pub mod candidates;
+pub mod delta;
 pub mod discuss;
 pub mod fallback;
 pub mod figures;

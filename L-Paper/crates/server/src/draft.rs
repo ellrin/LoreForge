@@ -15,7 +15,7 @@ pub(crate) mod metrics;
 mod table_layouts;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
-mod topaper;
+pub(crate) mod topaper;
 mod abstract_context;
 
 use super::*;
@@ -32,7 +32,7 @@ use pc_core::draft::style_text;
 use pc_core::draft::venue;
 
 /// Serialises read-modify-write of draft sessions.
-static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 
 pub fn routes() -> Router<Shared> {
@@ -4488,7 +4488,7 @@ fn open_fill(c: &Ctx, sess: &mut Session, k: usize) -> Vec<String> {
 }
 
 // 骨架 (after `tri!`: the module uses it)
-mod skeleton;
+pub(crate) mod skeleton;
 mod decision;
 
 #[cfg(test)]
@@ -4884,6 +4884,7 @@ mod tests {
                     id: "b1".into(),
                     title: "Main".into(),
                     heading: None,
+                    raw_headings: vec![],
                     purpose: "Report Table 1".into(),
                     of: None,
                     paras: vec![Para { id: "p1".into(), say: "A beats B".into(), text: "A reached 0.91.".into(), ..Default::default() }],

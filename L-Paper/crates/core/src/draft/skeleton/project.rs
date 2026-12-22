@@ -20,7 +20,10 @@ pub fn project(sess: &Session) -> Option<Session> {
         .iter()
         .flat_map(|sec| {
             let old = old_section(sec);
-            let use_block_subs = sec.blocks.len() >= 2 && sec.blocks.iter().any(|b| b.heading.as_deref().is_some_and(|h| !h.trim().is_empty()));
+            let use_block_subs = sec.blocks.iter().any(|b| {
+                !b.raw_headings.is_empty()
+                    || b.heading.as_deref().is_some_and(|h| !h.trim().is_empty())
+            });
             if use_block_subs {
                 sec.blocks
                     .iter()

@@ -59,15 +59,16 @@ const PCSkeleton = window.PCSkeleton = (() => {
     || (!(p.text ?? "").trim() && (p.problems ?? []).length > 0);
 
   const fresh = () => ({
-    root: null, call: null, view: null, err: null,
-    tab: "skeleton",            // inventory | skeleton | refs | style
+    root: null, call: null, intakeCall: null, paperOverride: null, view: null, err: null,
+    tab: "skeleton",            // skeleton | refs | style (skeleton-first!)
+    figOverview: false,         // inline 圖表總覽 panel toggled from HUD
     hints: true,                // the hint layer (roles, links, jumps)
     active: null,               // the thread the author opened (else view.next)
     openThreads: new Set(),     // finished threads shown in full, open jump notes, open RAG details
     folded: new Set(),          // collapsed frames, sections, or paragraphs
     depth: "steps",             // "sections" | "paras" | "steps" | "prose"
     drawer: null,               // { paraId, pointKey, tab: "evidence"|"floats"|"threads"|"links"|"prose" }
-    invAddKind: null,           // kind currently expanded for quick-add in 素材 tab
+    invAddKind: null,           // kind currently expanded for quick-add in 圖表總覽
     editing: null,              // { id, field }
     drafts: {},                 // unsent text by key
     noteAt: null,               // anchor of the note being written
@@ -84,6 +85,14 @@ const PCSkeleton = window.PCSkeleton = (() => {
     citeMode: "numbered",       // "numbered" ([1]) | "author-year" ((Chen et al., 2020))
     refFilter: { q: "", mode: "all" }, // all | used | unused | missing
     highlightRef: null,         // key to highlight in 文獻 tab
+    delta: null,                // SkeletonDelta pending incremental review (draft/delta.json)
+    needsDistill: false,        // legacy English-only skeleton that can be distilled to zh-TW steps
+    distilling: false,
+    deltaBusy: false,
+    deltaView: "changes",       // "changes" (只看變動, default) | "all" (看全部)
+    factsOpen: false,           // expandable file-by-file fact accounting table in delta header
+    movingOpId: null,           // insert_para op currently picking a target slot
+    expandedRuns: new Set(),    // expanded untouched runs / sections in 只看變動 mode
   });
   let S = fresh();
 
@@ -91,7 +100,216 @@ const PCSkeleton = window.PCSkeleton = (() => {
     const m = typeof PCDraft !== "undefined" && PCDraft.stepModel ? PCDraft.stepModel(step) : "";
     return m ? { model: m } : {};
   };
-  const paperId = () => (typeof state !== "undefined" && state?.paper?.name) || new URLSearchParams(location.search).get("paper") || "";
+  const paperId = () => S.paperOverride || (typeof state !== "undefined" && state?.paper?.name) || new URLSearchParams(location.search).get("paper") || "";
+
+  async function intakeApi(subpath, body) {
+    if (typeof S.intakeCall === "function") return S.intakeCall(subpath, body);
+    const id = paperId();
+    if (!id || typeof api !== "function") return null;
+    return api(`/api/papers/${encodeURIComponent(id)}${subpath}`, body);
+  }
+
+  async function loadDelta() {
+    if (typeof S.intakeCall !== "function" && typeof api !== "function") return;
+    const s = S;
+    try {
+      const r = await intakeApi("/intake/delta");
+      if (S !== s || !r || typeof r !== "object") return;
+      S.delta = r.delta || null;
+      S.needsDistill = !!r.needs_distill;
+      draw();
+    } catch (e) {
+      if (S !== s) return;
+      if (e?.message && !String(e.message).includes("404")) {
+        toast(`讀取修改建議失敗：${e.message}`, { err: true, ms: 4200 });
+      }
+    }
+  }
+
+  async function distillSkeleton() {
+    if (S.distilling || working()) return;
+    const s = S;
+    S.distilling = true;
+    draw();
+    try {
+      const res = await intakeApi("/draft/skeleton/distill", { init_from_tex: false });
+      if (S !== s) return;
+      S.distilling = false;
+      const v = await S.call("");
+      if (S !== s) return;
+      if (v) setView(v, true);
+      const n = res?.distilled ?? 0;
+      const att = res?.attempted ?? 0;
+      const warns = res?.warnings ?? [];
+      if (att > 0 && n === 0) {
+        toast(`整理失敗：${warns[0] || "模型沒有回傳可用結果，請稍後重試"}`, { err: true, ms: 5000 });
+      } else if (warns.length) {
+        S.needsDistill = n < att;
+        toast(`已整理 ${n} 段（另有提醒：${warns[0]}）`, { ms: 5000 });
+      } else {
+        S.needsDistill = false;
+        toast(n ? `已整理 ${n} 段中文步驟（原英文正文未改動）` : "骨架已是中文步驟", { ms: 3800 });
+      }
+      draw();
+    } catch (e) {
+      if (S !== s) return;
+      S.distilling = false;
+      toast(`整理中文步驟失敗：${e.message}`, { err: true, ms: 4200 });
+      draw();
+    }
+  }
+
+  async function decideDelta(payload) {
+    if (S.deltaBusy || !S.delta) return;
+    const s = S;
+    S.deltaBusy = true;
+    draw();
+    try {
+      const res = await intakeApi("/intake/decide", payload);
+      if (S !== s) return;
+      if (res?.delta) S.delta = res.delta;
+      if (payload.block_id !== undefined || payload.after_para_id !== undefined) {
+        S.movingOpId = null;
+        S.deltaView = "changes";
+      }
+    } catch (e) {
+      if (S !== s) return;
+      toast(`更新建議失敗：${e.message}`, { err: true, ms: 4000 });
+    } finally {
+      if (S === s) {
+        S.deltaBusy = false;
+        draw();
+      }
+    }
+  }
+
+  async function discardDelta(at) {
+    if (S.deltaBusy || !S.delta) return;
+    const s = S;
+    if (!(await sure(at, ["捨棄這份修改建議？", "原本骨架與論文完全不會被改動，剛上傳的檔案也不會寫入紀錄。"], "捨棄建議"))) return;
+    if (S !== s) return;
+    S.deltaBusy = true;
+    draw();
+    try {
+      await intakeApi("/intake/discard", {});
+      if (S !== s) return;
+      S.delta = null;
+      S.factsOpen = false;
+      S.movingOpId = null;
+      S.expandedRuns.clear();
+      toast("已捨棄修改建議（原骨架完全未動）");
+    } catch (e) {
+      if (S !== s) return;
+      toast(`捨棄失敗：${e.message}`, { err: true });
+    } finally {
+      if (S === s) {
+        S.deltaBusy = false;
+        draw();
+      }
+    }
+  }
+
+  async function applyDelta(at) {
+    if (S.deltaBusy || !S.delta) return;
+    const s = S;
+    const openQs = (S.delta.questions ?? []).filter((q) => q.status === "open");
+    if (openQs.length) {
+      toast(`還有 ${openQs.length} 題待確認，請先拍板後再套用`, { err: true });
+      S.root?.querySelector(".sk-dq:not(.answered)")?.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+      return;
+    }
+    const accepted = (S.delta.ops ?? []).filter((o) => o.decision === "accepted");
+    const undecided = (S.delta.ops ?? []).filter((o) => o.decision === "pending");
+    const allP = paras();
+    const paraNum = new Map(allP.map((p, i) => [p.id, i + 1]));
+    const paraLabel = (pid) => (paraNum.has(pid) ? `¶${paraNum.get(pid)}` : pid);
+
+    // P0-D + P0-4 + P0-5: Compute EXACT rewrite targets (accepted ops + keep_both + narrow_scope + non-numeric conflict use_new)
+    const isDirectRewriteQ = (q) => q.status === "answered" && (
+      q.resolution === "keep_both"
+      || q.resolution === "narrow_scope"
+      || (q.kind === "conflict" && q.resolution === "use_new" && !(q.old_value ?? "").trim())
+    );
+    const specialParas = [];
+    for (const q of S.delta.questions ?? []) {
+      if (isDirectRewriteQ(q)) {
+        const ign = new Set(q.ignored_para_ids ?? []);
+        // Round-5 P1-1: Union of `affected_para_ids` AND valid `anchor` (matches backend & find_stale_targets!)
+        const tgts = [...(q.affected_para_ids ?? []), ...(q.anchor ? [q.anchor] : [])];
+        for (const pid of tgts) if (paraNum.has(pid) && !ign.has(pid) && !specialParas.includes(pid)) specialParas.push(pid);
+      }
+    }
+    const opParas = [];
+    for (const o of accepted) {
+      if (o.kind === "insert_para") opParas.push(`新增段（${o.after_say || "新段落"}）`);
+      else if (o.para_id && !opParas.includes(paraLabel(o.para_id))) opParas.push(paraLabel(o.para_id));
+    }
+    const extraLabels = specialParas.map(paraLabel).filter((lbl) => !opParas.includes(lbl));
+    const allTargets = [...opParas, ...extraLabels];
+
+    // P1-4: Warn if an upstream op/para is accepted while a downstream `cascade_from` op is still pending
+    const acceptedOpIds = new Set(accepted.map((o) => o.id));
+    const acceptedParaIds = new Set(accepted.map((o) => o.para_id).filter(Boolean));
+    const pendingCascades = undecided.filter((o) => o.cascade_from && (acceptedOpIds.has(o.cascade_from) || acceptedParaIds.has(o.cascade_from)));
+
+    // P0-G: Disclose any LLM-extracted experiments that will be written to session
+    const hasConflictWrite = (S.delta.questions ?? []).some((q) => q.kind === "conflict" && (q.resolution === "use_new" || q.resolution === "keep_both"));
+    const expCount = (accepted.length || hasConflictWrite) ? (S.delta.extracted_experiments ?? []).length : 0;
+
+    const lines = allTargets.length
+      ? [
+          `確認套用並更新這 ${allTargets.length} 處（${allTargets.join("、")}）？`,
+          `會先自動備份，並只更新上述受影響段落的骨架與草稿正文（確認後再按「放進論文」寫入 .tex）；其餘段落完全不動。`,
+          ...(extraLabels.length ? [`其中 ${extraLabels.join("、")} 因你拍板的並存註記／主張收斂決定，將一併加入重寫名單。`] : []),
+          ...(expCount ? [`同時會把 ${expCount} 筆通過數字核對的實驗摘要存入證據庫。`] : []),
+          ...(pendingCascades.length ? [`注意：尚有 ${pendingCascades.length} 處連動下游段落（${pendingCascades.map((o) => paraLabel(o.para_id || o.id)).join("、")}）未決定，本次不會一併更新。`] : []),
+          ...(undecided.length && !pendingCascades.length ? [`另有 ${undecided.length} 處尚未決定，本次將不會採用。`] : []),
+        ]
+      : ["不更動骨架與正文，僅歸檔這批新實驗紀錄？", "所有變動均未採用且無並存／主張重寫段落，原骨架與原稿完全不動。"];
+    if (!(await sure(at, lines, allTargets.length ? "確認套用" : "僅歸檔"))) return;
+    if (S !== s) return;
+    S.deltaBusy = true;
+    draw();
+    try {
+      const wm = modelOf("write").model || null;
+      const res = await intakeApi("/intake/apply", {
+        build_plots: true,
+        auto_rewrite: true,
+        write_model: wm,
+      });
+      if (S !== s) return;
+      S.delta = null;
+      S.factsOpen = false;
+      S.movingOpId = null;
+      S.expandedRuns.clear();
+      const v = await S.call("");
+      if (S !== s) return;
+      if (v) setView(v, true);
+      const rwIds = res?.rewrite_para_ids ?? [];
+      const todosN = res?.added_todos ?? 0;
+      if (rwIds.length > 0) {
+        toast(
+          res?.rewrite_started
+            ? `已套用 ${res.applied_ops} 處並於背景只更新這 ${rwIds.length} 段草稿${todosN ? `（${todosN} 張圖已列待補）` : ""}`
+            : `已套用 ${res.applied_ops} 處骨架更新（可再點各段重寫正文）`,
+          { ms: 4600 },
+        );
+      } else {
+        toast("已歸檔實驗紀錄（骨架與原稿未改動）", { ms: 3400 });
+      }
+      if (res?.warnings?.length) {
+        toast(res.warnings[0], { ms: 5200 });
+      }
+    } catch (e) {
+      if (S !== s) return;
+      toast(`套用失敗：${e.message}`, { err: true, ms: 5200 });
+    } finally {
+      if (S === s) {
+        S.deltaBusy = false;
+        draw();
+      }
+    }
+  }
   const figUrl = (file, v) => {
     const id = paperId();
     if (!id || !file) return "";
@@ -524,7 +742,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
     if (v.job?.error && v.job.error !== old?.job?.error) toast(v.job.error, { err: true });
     S.view = v;
     if (!working()) S.cancelled = false;
-    if (!v.exists && S.tab !== "inventory") S.tab = "inventory";
+    if (!v.exists && S.tab !== "skeleton") S.tab = "skeleton";
     draw();
     watch();
     maybePregen(v);
@@ -1049,7 +1267,806 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return box;
   }
 
-  function paraNode(p, n, idx, fidx, blockThreads = []) {
+  const FACT_DISP_ZH = {
+    used: "擬納入",
+    filled: "擬補值",
+    conflict: "衝突待決",
+    already_present: "原稿已有",
+    unused: "未放入",
+  };
+  const MOTIVE_ZH = {
+    ablation: "消融比較",
+    trend: "趨勢變化",
+    subgroup: "子群分層",
+    error: "誤差分布",
+    workflow: "方法流程",
+    main_value: "主要指標",
+  };
+  const VERDICT_KV_ZH = {
+    unassessed: "結論影響尚未評估",
+    strengthened: "核心結論強化",
+    weakened: "核心結論受挑戰",
+    reversed: "核心結論反轉",
+    expanded: "新增實驗維度",
+  };
+  const OP_KIND_ZH = {
+    fill_value: "補值",
+    edit_points: "修改要點",
+    insert_para: "建議新增",
+    add_float: "新增圖表",
+    upgrade_float: "升級圖表",
+  };
+  const DQ_KIND_ZH = {
+    conflict: "衝突待決",
+    choice: "取捨",
+    missing: "資料待補",
+  };
+  const CONFLICT_CAT_ZH = {
+    numeric: "數值衝突",
+    claim: "論點衝突",
+    method: "實驗設定衝突",
+    cascade: "跨章節衝突",
+  };
+
+  function jumpToPara(paraId) {
+    if (!paraId) return;
+    const found = find(paraId);
+    if (found?.section) {
+      S.folded.delete(`s:${found.section.id}`);
+      S.expandedRuns.add(`sec:${found.section.id}`);
+    }
+    if (found?.block) S.folded.delete(found.block.id);
+    S.folded.delete(`p:${paraId}`);
+    if (S.depth === "sections") S.depth = "steps";
+    if (S.delta && S.deltaView === "changes") S.deltaView = "all";
+    S.tab = "skeleton";
+    draw();
+    const a = S.root?.querySelector(`.sk-canvas [data-id="${CSS.escape(paraId)}"]`);
+    a?.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+    a?.focus();
+  }
+
+  function deltaFloatDetailsNode(fs) {
+    if (!fs) return null;
+    const box = h("div", "sk-delta-links");
+    const motiveText = MOTIVE_ZH[fs.motive] || fs.motive || "";
+    const parts = [fs.title || "新圖", motiveText ? `用途：${motiveText}` : "", fs.chart_type ? `圖形：${fs.chart_type}` : ""].filter(Boolean);
+    if (parts.length) box.append(h("div", "", `圖表規劃：${parts.join(" · ")}`));
+    if (fs.caption) box.append(h("div", "", `英文圖說：${fs.caption}`));
+    if ((fs.source_tables ?? []).length) box.append(h("div", "", `資料來源：${fs.source_tables.join("、")}`));
+    if (fs.readiness === "awaiting" && fs.missing_spec) {
+      box.append(h("div", "", `尚缺資料：${fs.missing_spec}`));
+    }
+    return box;
+  }
+
+  function deltaQuestionNode(q, dmaps = null) {
+    const answered = q.status === "answered";
+    const card = h("div", `sk-dq${answered ? " answered" : ""}`);
+    card.dataset.dq = q.id;
+    const top = h("div", "sk-delta-top");
+    const kindLbl = q.kind === "conflict" && CONFLICT_CAT_ZH[q.conflict_category]
+      ? CONFLICT_CAT_ZH[q.conflict_category]
+      : (DQ_KIND_ZH[q.kind] ?? "確認");
+    top.append(
+      h("span", answered ? "sk-tag-ok" : "sk-tag-warn", kindLbl),
+      h("span", "sk-delta-counts", answered ? `已拍板：${q.answer}` : "需要你決定"),
+    );
+    card.append(top);
+    card.append(h("p", "sk-dq-q", q.question));
+
+    if (q.old_claim || q.new_claim) {
+      const cmp = h("div", "sk-dq-cmp");
+      if (q.old_claim) cmp.append(h("div", "sk-dq-old", `原稿說法：${q.old_claim}`));
+      if (q.new_claim) cmp.append(h("div", "sk-dq-new", `新紀錄說法：${q.new_claim}`));
+      card.append(cmp);
+    }
+
+    if ((q.options ?? []).length) {
+      const opts = h("div", "sk-dq-opts");
+      for (const o of q.options) {
+        const picked = answered && q.picked === o.id;
+        const b = h("button", `sk-dq-opt${picked ? " picked" : ""}`);
+        b.type = "button";
+        b.disabled = S.deltaBusy;
+        b.append(h("span", "", o.label));
+        const linkedTargets = [];
+        if (dmaps && o.op_decisions) {
+          for (const [oid, dec] of Object.entries(o.op_decisions)) {
+            const targetOp = dmaps.opById?.get(oid);
+            if (!targetOp) continue;
+            const pTag = targetOp.para_id && dmaps.paraNum?.has(targetOp.para_id)
+              ? `¶${dmaps.paraNum.get(targetOp.para_id)}`
+              : (targetOp.kind === "insert_para" ? "新增段" : oid);
+            linkedTargets.push(`${dec === "accepted" ? "採用" : "保留不動"} ${pTag}`);
+          }
+        }
+        const sub = [o.summary, linkedTargets.length ? `連動：${linkedTargets.join("、")}` : ""].filter(Boolean).join(" · ");
+        if (sub) b.append(h("span", "sk-delta-why", sub));
+        b.onclick = (e) => {
+          e.stopPropagation();
+          decideDelta({ question_id: q.id, picked: o.id, answer: o.label });
+        };
+        opts.append(b);
+      }
+      card.append(opts);
+    }
+
+    if (q.custom_note) {
+      const nrow = h("div", "sk-delta-top");
+      nrow.append(
+        h("span", "sk-delta-why", `你的補充說明：${q.custom_note}`),
+        btn("刪除補充", () => decideDelta({ question_id: q.id, clear_note: true }), "ghost small"),
+      );
+      card.append(nrow);
+    }
+
+    if (q.kind === "conflict" && ((q.affected_para_ids ?? []).length || (q.ignored_para_ids ?? []).length)) {
+      const ign = new Set(q.ignored_para_ids ?? []);
+      const allAff = [...new Set([...(q.affected_para_ids ?? []), ...(q.ignored_para_ids ?? [])])].filter((pid) => dmaps?.paraNum?.has(pid));
+      if (allAff.length) {
+        const arow = h("div", "sk-delta-top");
+        arow.append(h("span", "sk-delta-why", "受影響段落："));
+        for (const pid of allAff) {
+          if (ign.has(pid)) {
+            arow.append(
+              btn(`已忽略 ¶${dmaps.paraNum.get(pid)}（點此恢復）`, () => decideDelta({ question_id: q.id, unignore_para_id: pid }), "ghost small"),
+            );
+          } else {
+            arow.append(
+              btn(`忽略 ¶${dmaps.paraNum.get(pid)}（別的指標）`, () => decideDelta({ question_id: q.id, ignore_para_id: pid }), "ghost small"),
+            );
+          }
+        }
+        card.append(arow);
+      }
+    }
+
+    const ckey = `dq:${q.id}`;
+    const isConflict = q.kind === "conflict" && (q.options ?? []).length > 0;
+    const custom = h("div", "sk-dq-custom");
+    const inp = h("input", "sk-input");
+    inp.dataset.k = ckey;
+    inp.placeholder = isConflict
+      ? (answered ? "補充說明給寫手（可空，按 Enter 儲存，不改變上方拍板）" : "請先點選上方處理方式，之後可在此填寫補充說明")
+      : (answered ? "改寫你的決定（按 Enter 更新）" : "或自行輸入你的決定…");
+    inp.value = S.drafts[ckey] ?? "";
+    inp.disabled = S.deltaBusy || (isConflict && !answered);
+    inp.oninput = () => { S.drafts[ckey] = inp.value; };
+    const submitCustom = () => {
+      const val = (S.drafts[ckey] ?? inp.value ?? "").trim();
+      if (!val) return;
+      if (isConflict && !answered) {
+        toast("衝突題請先點選上方的處理方式，再填寫補充說明", { err: true });
+        return;
+      }
+      delete S.drafts[ckey];
+      decideDelta({ question_id: q.id, picked: "", answer: val });
+    };
+    inp.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !composing(e)) { e.preventDefault(); submitCustom(); }
+    };
+    const send = btn(isConflict ? "儲存補充" : "送出", submitCustom, "btn small");
+    send.disabled = S.deltaBusy || (isConflict && !answered);
+    custom.append(inp, send);
+    card.append(custom);
+    return card;
+  }
+
+  function deltaDiffNode(opObj, dmaps = null) {
+    const dec = opObj.decision || "pending";
+    const box = h("div", "sk-delta-diff");
+    const head = h("div", "sk-delta-top");
+    head.append(h("span", "sk-tag", OP_KIND_ZH[opObj.kind] ?? "建議修改"));
+    if (opObj.cascade_from) {
+      const upTag = dmaps?.paraNum?.has(opObj.cascade_from) ? `¶${dmaps.paraNum.get(opObj.cascade_from)}` : opObj.cascade_from;
+      head.append(h("span", "sk-tag-warn", `因 ${upTag} 變動連動調整`));
+    }
+    if (opObj.float_spec) {
+      const fs = opObj.float_spec;
+      const ftag = fs.label?.startsWith("tab:") ? "新表" : "新圖";
+      head.append(h("span", `sk-fbadge${fs.readiness === "awaiting" ? " pending" : ""}`, `[${ftag}：${fs.title || fs.label}${fs.readiness === "awaiting" ? "·等資料" : ""}]`));
+    }
+    if (dec === "accepted") head.append(h("span", "sk-tag-ok", "已採用"));
+    else if (dec === "rejected") head.append(h("span", "sk-delta-model", "保留原本"));
+    box.append(head);
+
+    let showedChange = false;
+    if (opObj.after_say && opObj.after_say !== opObj.before_say) {
+      if (opObj.before_say) box.append(h("del", "", opObj.before_say));
+      box.append(h("ins", "", opObj.after_say));
+      showedChange = true;
+    }
+
+    // Granular point_patches (honest diff: never marks untouched steps as inserted!)
+    const patches = opObj.point_patches ?? [];
+    if (patches.length) {
+      for (const pt of patches) {
+        if (pt.op === "replace") {
+          if (pt.before_text) box.append(h("del", "", `− ${pt.before_text}`));
+          box.append(h("ins", "", `＋ ${pt.text}`));
+          showedChange = true;
+        } else if (pt.op === "remove") {
+          box.append(h("del", "", `− ${pt.before_text || pt.point_id}`));
+          showedChange = true;
+        } else if (pt.op === "insert") {
+          box.append(h("ins", "", `＋ ${pt.text}`));
+          showedChange = true;
+        }
+      }
+    } else if ((opObj.after_points ?? []).length) {
+      const beforePts = (opObj.before_points ?? []).map((x) => x.text);
+      const afterPts = (opObj.after_points ?? []).map((x) => x.text);
+      const removed = beforePts.filter((t) => !afterPts.includes(t));
+      const added = afterPts.filter((t) => !beforePts.includes(t));
+      for (const t of removed) { box.append(h("del", "", `− ${t}`)); showedChange = true; }
+      for (const t of added) { box.append(h("ins", "", `＋ ${t}`)); showedChange = true; }
+    }
+
+    if (opObj.link_prev && opObj.link_prev !== opObj.before_link_prev) {
+      if (opObj.before_link_prev) box.append(h("del", "", `↑ 原承上：${opObj.before_link_prev}`));
+      box.append(h("ins", "", `↑ 新承上：${opObj.link_prev}`));
+      showedChange = true;
+    }
+    if (opObj.link_next && opObj.link_next !== opObj.before_link_next) {
+      if (opObj.before_link_next) box.append(h("del", "", `↓ 原啟下：${opObj.before_link_next}`));
+      box.append(h("ins", "", `↓ 新啟下：${opObj.link_next}`));
+      showedChange = true;
+    }
+
+    if (!showedChange && opObj.float_spec) {
+      box.append(h("div", "sk-delta-why", `步驟不變，只掛載${opObj.float_spec.label?.startsWith("tab:") ? "新表" : "新圖"}：${opObj.float_spec.title || opObj.float_spec.label}`));
+    }
+    const fdet = deltaFloatDetailsNode(opObj.float_spec);
+    if (fdet) box.append(fdet);
+    if (opObj.why) box.append(h("div", "sk-delta-why", `理由：${opObj.why}`));
+
+    if ((opObj.numeric_warnings ?? []).length) {
+      box.append(h("div", "sk-delta-warn", `數值核對提醒：下列數字在剛上傳的紀錄與既有資料表中查無出處（${opObj.numeric_warnings.join("、")}），請確認無誤後再決定是否採用。`));
+    }
+
+    const bar = h("div", "sk-delta-opbar");
+    const acc = btn(dec === "accepted" ? "✓ 已採用" : "採用", () => decideDelta({ op_id: opObj.id, decision: "accepted" }), dec === "accepted" ? "btn primary small" : "btn small");
+    const rej = btn(dec === "rejected" ? "✓ 保留原本" : "保留原本", () => decideDelta({ op_id: opObj.id, decision: "rejected" }), dec === "rejected" ? "btn small" : "ghost small");
+    acc.disabled = S.deltaBusy;
+    rej.disabled = S.deltaBusy;
+    bar.append(acc, rej);
+    box.append(bar);
+    return box;
+  }
+
+  function deltaInsertNode(opObj, questionsHere, seamWarnings, dmaps = null) {
+    const dec = opObj.decision || "pending";
+    const moving = S.movingOpId === opObj.id;
+    const card = leaf(
+      h("article", `sk-delta-ins${dec === "accepted" ? " accepted" : ""}${dec === "rejected" ? " rejected" : ""}`),
+      `dins:${opObj.id}`,
+      [opObj, questionsHere, seamWarnings, moving, S.deltaBusy, S.drafts],
+    );
+    const hd = h("div", "sk-delta-ins-head");
+    hd.append(h("span", "sk-tag-add", "建議新增"));
+    if (opObj.float_spec) {
+      const fs = opObj.float_spec;
+      const ftag = fs.label?.startsWith("tab:") ? "新表" : "新圖";
+      hd.append(h("span", `sk-fbadge${fs.readiness === "awaiting" ? " pending" : ""}`, `[${ftag}：${fs.title || fs.label}${fs.readiness === "awaiting" ? "·等資料" : ""}]`));
+    }
+    hd.append(h("span", "sk-delta-ins-say", opObj.after_say || "新增段落"));
+    if (dec === "accepted") hd.append(h("span", "sk-tag-ok", "已採用"));
+    else if (dec === "rejected") hd.append(h("span", "sk-delta-model", "不新增"));
+    card.append(hd);
+
+    if ((opObj.after_points ?? []).length) {
+      const ol = h("ol", "sk-steps");
+      opObj.after_points.forEach((pt, idx2) => {
+        const li = h("li", "sk-step");
+        const line = h("div", "sk-step-line");
+        line.append(h("span", "sk-step-num", `${idx2 + 1}.`), h("span", "sk-step-txt", pt.text));
+        if ((pt.floats ?? []).length) {
+          const bgs = h("span", "sk-step-badges");
+          for (const f of pt.floats) {
+            const labelText = opObj.float_spec?.label === f ? `[新圖]` : `[${f}]`;
+            bgs.append(h("span", "sk-fbadge", labelText));
+          }
+          line.append(bgs);
+        }
+        li.append(line);
+        ol.append(li);
+      });
+      card.append(ol);
+    }
+
+    if (opObj.link_prev || opObj.link_next) {
+      const lk = h("div", "sk-delta-links");
+      if (opObj.link_prev) lk.append(h("div", "", `↑ 承上：${opObj.link_prev}`));
+      if (opObj.link_next) lk.append(h("div", "", `↓ 啟下：${opObj.link_next}`));
+      card.append(lk);
+    } else if (opObj.moved_by_author) {
+      card.append(h("div", "sk-delta-why", "已移至新位置（套用寫草稿時會依新前後段重新銜接）"));
+    }
+
+    const fdet = deltaFloatDetailsNode(opObj.float_spec);
+    if (fdet) card.append(fdet);
+    if (opObj.why) card.append(h("div", "sk-delta-why", `理由：${opObj.why}`));
+
+    if ((opObj.numeric_warnings ?? []).length) {
+      card.append(h("div", "sk-delta-warn", `數值核對提醒：下列數字在剛上傳的紀錄中查無出處（${opObj.numeric_warnings.join("、")}），請先核實再決定。`));
+    }
+
+    for (const sw of seamWarnings ?? []) {
+      card.append(h("p", "sk-problem", `上下文銜接提醒：${sw.why}${sw.fix ? `（建議：${sw.fix}）` : ""}`));
+    }
+
+    const bar = h("div", "sk-delta-opbar");
+    const acc = btn(dec === "accepted" ? "✓ 已採用" : "採用", () => decideDelta({ op_id: opObj.id, decision: "accepted" }), dec === "accepted" ? "btn primary small" : "btn small");
+    const mv = btn(moving ? "取消移位" : "移位", () => {
+      S.movingOpId = moving ? null : opObj.id;
+      if (S.movingOpId && S.deltaView === "changes") S.deltaView = "all";
+      draw();
+    }, moving ? "btn small" : "ghost small");
+    const rej = btn(dec === "rejected" ? "✓ 不要" : "不要", () => decideDelta({ op_id: opObj.id, decision: "rejected" }), dec === "rejected" ? "btn small" : "ghost small");
+    acc.disabled = S.deltaBusy;
+    mv.disabled = S.deltaBusy;
+    rej.disabled = S.deltaBusy;
+    bar.append(acc, mv, rej);
+    card.append(bar);
+
+    for (const q of questionsHere ?? []) card.append(deltaQuestionNode(q, dmaps));
+    return card;
+  }
+
+  function buildDeltaMaps(d) {
+    const opsByPara = new Map();
+    const insertsByAnchor = new Map();
+    const orphanOps = [];
+    const questionsByPara = new Map();
+    const questionsByOp = new Map();
+    const unanchoredQuestions = [];
+    const seamsByAnchor = new Map();
+    const secHasDelta = new Set();
+    const opById = new Map();
+
+    const allP = paras();
+    const paraSet = new Set(allP.map((p) => p.id));
+    const paraNum = new Map(allP.map((p, i) => [p.id, i + 1]));
+    const blockToSec = new Map();
+    const blockParaSet = new Map();
+    for (const s of S.view?.sections ?? []) {
+      for (const b of s.blocks) {
+        blockToSec.set(b.id, s.id);
+        blockParaSet.set(b.id, new Set(b.paras.map((p) => p.id)));
+      }
+    }
+
+    const fallbackBlockForSection = (secTitle) => {
+      const secs = S.view?.sections ?? [];
+      const low = (secTitle || "").toLowerCase();
+      const sec = secs.find((s) => s.title.toLowerCase() === low || s.role.toLowerCase() === low) || secs[secs.length - 1];
+      return sec?.blocks?.[sec.blocks.length - 1]?.id || "";
+    };
+
+    const insertOpIds = new Set();
+    for (const o of d?.ops ?? []) {
+      opById.set(o.id, o);
+      if (o.kind === "insert_para") {
+        let bid = o.block_id;
+        // Derive block from after_para_id if it belongs to a live block (P0-2)
+        if (o.after_para_id && paraSet.has(o.after_para_id)) {
+          const found = find(o.after_para_id);
+          if (found?.block) bid = found.block.id;
+        }
+        if (!blockToSec.has(bid)) bid = fallbackBlockForSection(o.section_title);
+        if (!blockToSec.has(bid)) {
+          orphanOps.push(o);
+          continue;
+        }
+        const bParas = blockParaSet.get(bid);
+        const after = o.after_para_id && bParas?.has(o.after_para_id) ? o.after_para_id : "";
+        const key = `${bid}::${after}`;
+        if (!insertsByAnchor.has(key)) insertsByAnchor.set(key, []);
+        insertsByAnchor.get(key).push(o);
+        insertOpIds.add(o.id);
+        secHasDelta.add(blockToSec.get(bid));
+      } else if (o.para_id && paraSet.has(o.para_id)) {
+        if (!opsByPara.has(o.para_id)) opsByPara.set(o.para_id, []);
+        opsByPara.get(o.para_id).push(o);
+        const f = find(o.para_id);
+        if (f?.section) secHasDelta.add(f.section.id);
+      } else {
+        orphanOps.push(o);
+      }
+    }
+
+    for (const q of d?.questions ?? []) {
+      if (q.anchor && paraSet.has(q.anchor)) {
+        if (!questionsByPara.has(q.anchor)) questionsByPara.set(q.anchor, []);
+        questionsByPara.get(q.anchor).push(q);
+        const f = find(q.anchor);
+        if (f?.section) secHasDelta.add(f.section.id);
+      } else if (q.anchor && insertOpIds.has(q.anchor)) {
+        if (!questionsByOp.has(q.anchor)) questionsByOp.set(q.anchor, []);
+        questionsByOp.get(q.anchor).push(q);
+      } else if (q.anchor && opById.has(q.anchor) && opById.get(q.anchor).para_id && paraSet.has(opById.get(q.anchor).para_id)) {
+        // Non-insert op anchor routes cleanly to its para_id (P0-2)
+        const pid = opById.get(q.anchor).para_id;
+        if (!questionsByPara.has(pid)) questionsByPara.set(pid, []);
+        questionsByPara.get(pid).push(q);
+        const f = find(pid);
+        if (f?.section) secHasDelta.add(f.section.id);
+      } else {
+        unanchoredQuestions.push(q);
+      }
+    }
+
+    for (const sw of d?.seam_warnings ?? []) {
+      const tid = sw.target_id || "";
+      if (!tid) continue;
+      if (!seamsByAnchor.has(tid)) seamsByAnchor.set(tid, []);
+      seamsByAnchor.get(tid).push(sw);
+    }
+
+    return { opsByPara, insertsByAnchor, orphanOps, questionsByPara, questionsByOp, unanchoredQuestions, seamsByAnchor, secHasDelta, paraNum, opById };
+  }
+
+  function distillBarNode() {
+    if (!S.needsDistill || S.delta) return null;
+    const bar = leaf(h("div", "sk-distill-bar"), "distill-bar", [S.distilling, working()]);
+    bar.append(h("span", "", "這份骨架是由既有英文正文載入，尚未整理成中文步驟摘要（整理時不會動到原英文正文）。"));
+    const b = btn(S.distilling ? "整理中文步驟中…" : "一鍵整理成中文步驟", distillSkeleton, "btn small");
+    b.disabled = S.distilling || working();
+    bar.append(b);
+    return bar;
+  }
+
+  function factLiveStatus(f, opById) {
+    const linked = f.linked_op_id ? opById.get(f.linked_op_id) : null;
+    if (linked) {
+      if (linked.decision === "accepted") return { cls: "used", label: "已採用" };
+      if (linked.decision === "rejected") return { cls: "unused", label: "未採用" };
+      return { cls: "used", label: f.disposition === "filled" ? "擬補值" : "擬放入" };
+    }
+    return { cls: f.disposition || "unused", label: FACT_DISP_ZH[f.disposition] ?? f.disposition };
+  }
+
+  function deltaBarNode(dmaps) {
+    const d = S.delta;
+    if (!d) return null;
+    const ops = d.ops ?? [];
+    const qs = d.questions ?? [];
+    const facts = d.facts ?? [];
+    const fillN = ops.filter((o) => o.kind === "fill_value").length;
+    const editN = ops.filter((o) => o.kind === "edit_points" || o.kind === "add_float" || o.kind === "upgrade_float").length;
+    const insN = ops.filter((o) => o.kind === "insert_para").length;
+    const newFigN = ops.filter((o) => o.float_spec).length;
+    const touchedParaIds = new Set(ops.filter((o) => o.kind !== "insert_para" && o.para_id).map((o) => o.para_id));
+    const totalParas = paras().length;
+    const untouchedN = Math.max(0, totalParas - touchedParaIds.size);
+    const openQs = qs.filter((q) => q.status === "open").length;
+    const pendingOps = ops.filter((o) => o.decision === "pending").length;
+    const acceptedOps = ops.filter((o) => o.decision === "accepted").length;
+    const busyNow = working();
+
+    const bar = leaf(
+      h("section", "sk-delta-bar"),
+      "delta-bar",
+      [d, S.deltaView, S.factsOpen, S.deltaBusy, busyNow, totalParas, S.movingOpId, dmaps.unanchoredQuestions, dmaps.orphanOps, S.drafts],
+    );
+
+    const top = h("div", "sk-delta-top");
+    top.append(h("span", "sk-delta-title", "新實驗修改建議"));
+    if (VERDICT_KV_ZH[d.key_value_verdict]) {
+      const vcls = (d.key_value_verdict === "weakened" || d.key_value_verdict === "reversed") ? "sk-tag-warn" : "sk-tag-add";
+      top.append(h("span", vcls, VERDICT_KV_ZH[d.key_value_verdict]));
+    }
+    top.append(h("span", "sk-grow"));
+    const factCount = facts.length + (d.files_skipped?.length ?? 0);
+    if (factCount) {
+      const fb = btn(`${factCount} 筆結果去向 ${S.factsOpen ? "▴" : "▾"}`, () => { S.factsOpen = !S.factsOpen; draw(); }, "ghost small");
+      top.append(fb);
+    }
+    const disc = btn("捨棄建議", (e) => discardDelta(e.currentTarget), "ghost small sk-danger");
+    disc.disabled = S.deltaBusy;
+    top.append(disc);
+    bar.append(top);
+
+    if ((d.files_new ?? []).length || d.model_used) {
+      const meta = h("div", "sk-delta-top");
+      for (const fn of d.files_new ?? []) meta.append(h("span", "sk-src", fn));
+      if (d.model_used) meta.append(h("span", "sk-delta-model", d.model_used));
+      bar.append(meta);
+    }
+
+    const parts = [];
+    if (fillN) parts.push(`補值 ${fillN} 段`);
+    if (editN) parts.push(`修改 ${editN} 段`);
+    if (insN) parts.push(`建議新增 ${insN} 段`);
+    if (newFigN) parts.push(`新圖 ${newFigN} 張`);
+    parts.push(`其餘 ${untouchedN} 段完全不動`);
+    bar.append(h("div", "sk-delta-counts", parts.join(" · ")));
+
+    if (d.summary) bar.append(h("p", "sk-delta-summary", d.summary));
+
+    const openConflicts = qs.filter((q) => q.kind === "conflict" && q.status === "open").length;
+    if (openConflicts > 0) {
+      bar.append(h("div", "sk-delta-warn", `偵測到 ${openConflicts} 處新舊內容衝突，請逐項對照原稿與新紀錄拍板後，系統才會依你的決定套用。`));
+    }
+    for (const tf of d.truncated_files ?? []) {
+      bar.append(h("div", "sk-delta-warn", `長檔摘錄提醒：${tf}`));
+    }
+    for (const w of d.warnings ?? []) {
+      bar.append(h("div", "sk-delta-warn", w));
+    }
+
+    if (S.movingOpId) {
+      const mrow = h("div", "sk-delta-top");
+      mrow.append(
+        h("span", "sk-tag-add", "移位模式：請點選段落之間的「移到這裡」"),
+        btn("取消移位", () => { S.movingOpId = null; S.deltaView = "changes"; draw(); }, "ghost small"),
+      );
+      bar.append(mrow);
+    }
+
+    if (S.factsOpen && factCount) {
+      const fbox = h("div", "sk-facts-box");
+      for (const f of facts) {
+        const st = factLiveStatus(f, dmaps.opById);
+        const row = h("div", "sk-fact-row");
+        row.append(
+          h("span", `sk-fact-disp ${st.cls}`, st.label),
+          h("span", "sk-src", f.file || "實驗紀錄"),
+          h("span", "", f.summary || ""),
+        );
+        if (f.target_para && dmaps.paraNum.has(f.target_para)) {
+          const j = h("button", "sk-figov-jump", `¶${dmaps.paraNum.get(f.target_para)}`);
+          j.type = "button";
+          j.onclick = () => jumpToPara(f.target_para);
+          row.append(j);
+        }
+        if (f.reason) row.append(h("span", "sk-delta-why", `— ${f.reason}`));
+        fbox.append(row);
+      }
+      for (const skFile of d.files_skipped ?? []) {
+        const row = h("div", "sk-fact-row");
+        row.append(
+          h("span", "sk-fact-disp already_present", "略過重複"),
+          h("span", "sk-src", skFile),
+          h("span", "sk-delta-why", "內容與已歸檔實驗紀錄完全相同"),
+        );
+        fbox.append(row);
+      }
+      for (const ex of d.extracted_experiments ?? []) {
+        const row = h("div", "sk-fact-row");
+        row.append(
+          h("span", "sk-fact-disp used", "擬入證據庫"),
+          h("span", "sk-src", ex.title || "實驗摘要"),
+          h("span", "", ex.result || ""),
+        );
+        fbox.append(row);
+      }
+      bar.append(fbox);
+    }
+
+    // Any unanchored questions or orphan ops are ALWAYS surfaced here so nothing is invisible (P0-2)
+    for (const o of dmaps.orphanOps) {
+      bar.append(o.kind === "insert_para" ? deltaInsertNode(o, [], [], dmaps) : deltaDiffNode(o, dmaps));
+    }
+    for (const q of dmaps.unanchoredQuestions) bar.append(deltaQuestionNode(q, dmaps));
+
+    const acts = h("div", "sk-delta-acts");
+    const vseg = h("div", "seg");
+    for (const [m, lbl] of [["changes", "只看變動"], ["all", "看全部"]]) {
+      const b = btn(lbl, () => { S.deltaView = m; draw(); }, "");
+      b.setAttribute("aria-pressed", String(S.deltaView === m));
+      vseg.append(b);
+    }
+    acts.append(vseg, h("span", "sk-grow"));
+
+    if (openQs > 0) {
+      const qBtn = btn(`先回答待確認問題（${openQs} 題）`, () => {
+        S.root?.querySelector(".sk-dq:not(.answered)")?.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+      }, "btn primary small");
+      acts.append(qBtn);
+    } else {
+      const safePending = ops.filter((o) => o.decision === "pending" && !(o.numeric_warnings ?? []).length).length;
+      if (safePending > 0) {
+        const allBtn = btn(`全部採用 (${safePending})`, () => decideDelta({ accept_all: true }), acceptedOps > 0 ? "ghost small" : "btn primary small");
+        allBtn.disabled = S.deltaBusy;
+        acts.append(allBtn);
+      }
+      if (acceptedOps > 0 || pendingOps === 0) {
+        // Round-3 P1-6: Count EVERY affected target (accepted ops + keep_both + narrow_scope) so button matches confirm dialog!
+        const targetKeys = new Set();
+        for (const o of ops) {
+          if (o.decision === "accepted") targetKeys.add(o.kind === "insert_para" ? `ins:${o.id}` : o.para_id);
+        }
+        for (const q of qs) {
+          const directRewrite = q.status === "answered" && (
+            q.resolution === "keep_both"
+            || q.resolution === "narrow_scope"
+            || (q.kind === "conflict" && q.resolution === "use_new" && !(q.old_value ?? "").trim())
+          );
+          if (directRewrite) {
+            const ign = new Set(q.ignored_para_ids ?? []);
+            const tgts = [...(q.affected_para_ids ?? []), ...(q.anchor ? [q.anchor] : [])];
+            for (const pid of tgts) if (dmaps.paraNum.has(pid) && !ign.has(pid)) targetKeys.add(pid);
+          }
+        }
+        const totalTargets = targetKeys.size;
+        const lbl = totalTargets > 0 ? `確認套用並只更新這 ${totalTargets} 處` : "不更動骨架（僅歸檔紀錄）";
+        const appBtn = btn(lbl, (e) => applyDelta(e.currentTarget), "btn primary small");
+        appBtn.disabled = S.deltaBusy || busyNow;
+        acts.append(appBtn);
+      }
+    }
+    bar.append(acts);
+    return bar;
+  }
+
+  function figOverviewNode(fidx) {
+    if (!S.figOverview) return null;
+    const v = S.view;
+    const inv = v.inventory ?? [];
+    const allP = paras(v);
+    const paraNum = new Map(allP.map((p, i) => [p.id, i + 1]));
+    const keep = () => S.view.inventory.filter((x) => x.keep).map((x) => x.id);
+
+    // Document-order sort: figures/tables placed in skeleton first (by firstPara index), then unplaced
+    const ordered = [...inv].sort((a, b) => {
+      const ia = a.label ? fidx.get(a.label) : null;
+      const ib = b.label ? fidx.get(b.label) : null;
+      const pa = ia?.firstPara ? (paraNum.get(ia.firstPara) ?? 9999) : 9999;
+      const pb = ib?.firstPara ? (paraNum.get(ib.firstPara) ?? 9999) : 9999;
+      return pa - pb || (ia?.num ?? 999) - (ib?.num ?? 999);
+    });
+
+    const box = leaf(
+      h("section", "sk-figov"),
+      "figov",
+      [ordered, v.unused_results ?? [], S.invAddKind, S.figTick, v.exists, working(), S.drafts],
+    );
+    const hd = h("div", "sk-figov-head");
+    hd.append(h("h3", "", "圖表總覽（依文章出現順序）"), ico("x", "收合圖表總覽", () => { S.figOverview = false; draw(); }, "ico tiny"));
+    box.append(hd);
+
+    if (!ordered.length) {
+      box.append(h("p", "sk-dempty", "目前尚未規劃圖表，可從下方快速新增，或在排骨架時依實驗與期刊慣例自動規劃。"));
+    }
+    for (const x of ordered) {
+      const info = x.label ? fidx.get(x.label) : null;
+      const fd = x.label ? floatCardData(x.label) : null;
+      const row = h("div", "sk-figov-row");
+      const cb = h("input");
+      cb.type = "checkbox";
+      cb.checked = x.keep;
+      cb.onchange = () => {
+        const it = S.view.inventory.find((y) => y.id === x.id);
+        if (it) it.keep = cb.checked;
+        draw();
+        post("/inventory", { keep: keep(), add: [] }, "圖表");
+      };
+      row.append(cb);
+      const numLbl = info ? info.zh : (KINDS.find((k) => k[0] === x.kind)?.[1] ?? x.kind);
+      row.append(h("span", "sk-figov-num", numLbl));
+      row.append(h("span", "sk-figov-title", x.title || x.label || "未命名"));
+      if (x.pending || info?.pending) row.append(h("span", "sk-pend", "等資料"));
+      if (info?.firstPara && paraNum.has(info.firstPara)) {
+        const j = h("button", "sk-figov-jump", `¶${paraNum.get(info.firstPara)}`);
+        j.type = "button";
+        j.title = "跳到引用這張圖表的段落";
+        j.onclick = () => { S.figOverview = false; jumpToPara(info.firstPara); };
+        row.append(j);
+      }
+      const toolKind = x.tool === "flow" || x.kind === "flow" ? "flow" : x.tool === "plot" ? "plot" : null;
+      if (toolKind && x.label && typeof PCDraft !== "undefined" && PCDraft.makeFloat) {
+        const b = btn(toolKind === "flow" ? "畫流程圖" : "繪圖", () => triggerMakeFloat(x.label, toolKind, fd?.file || ""), "ghost small sk-fig-btn");
+        row.append(b);
+      }
+      box.append(row);
+    }
+
+    const addBar = h("div", "sk-inv-addbar");
+    addBar.append(h("span", "sk-inv-addlbl", "新增"));
+    for (const [kind, zh] of [["figure", "圖"], ["flow", "流程圖"], ["table", "表"], ["equation", "公式"]]) {
+      const b = h("button", `sk-secpill${S.invAddKind === kind ? " active" : ""}`, `＋ ${zh}`);
+      b.type = "button";
+      b.onclick = () => {
+        S.invAddKind = S.invAddKind === kind ? null : kind;
+        draw();
+        if (S.invAddKind) S.root?.querySelector(`[data-k="inv:${kind}"]`)?.focus();
+      };
+      addBar.append(b);
+    }
+    if (v.exists) {
+      addBar.append(h("span", "sk-grow"));
+      const replan = btn("重排骨架", async (e) => {
+        if (working()) return;
+        if (!(await sure(e.currentTarget, ["重排整份骨架？", "現在的骨架會先自動存一份備份。"], "重排"))) return;
+        S.pregenTriggeredForPlan = false;
+        S.figOverview = false;
+        post("/plan", { redo: true, ...modelOf("skeleton") }, "排骨架");
+      }, "ghost small");
+      replan.disabled = working();
+      addBar.append(replan);
+    }
+    box.append(addBar);
+
+    if (S.invAddKind) {
+      const kind = S.invAddKind;
+      const zh = KINDS.find((k) => k[0] === kind)?.[1] ?? "項目";
+      const key = `inv:${kind}`;
+      const inp = h("input", "sk-input");
+      inp.placeholder = `輸入新的${zh}名稱，按 Enter 加入（Esc 取消）`;
+      inp.dataset.k = key;
+      inp.value = S.drafts[key] ?? "";
+      inp.oninput = () => { S.drafts[key] = inp.value; };
+      inp.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") { e.preventDefault(); S.invAddKind = null; draw(); }
+        else if (e.key === "Enter" && !composing(e) && inp.value.trim()) {
+          const title = inp.value.trim();
+          delete S.drafts[key];
+          S.invAddKind = null;
+          post("/inventory", { keep: keep(), add: [{ kind, title, note: "" }] }, "圖表");
+        }
+      };
+      box.append(inp);
+    }
+
+    const unused = v.unused_results ?? [];
+    if (unused.length) {
+      const uhd = h("div", "sk-figov-head");
+      uhd.append(h("h3", "", `未單獨成表的實驗結果（${unused.length}，已保留於證據庫）`));
+      box.append(uhd);
+      for (const u of unused) {
+        const row = h("div", "sk-figov-row");
+        row.append(h("span", "sk-src", u.id), h("span", "sk-figov-title", u.title || u.id));
+        if (u.reason) row.append(h("span", "sk-unused-note", u.reason));
+        box.append(row);
+      }
+    }
+    return box;
+  }
+
+  function launchView() {
+    const v = S.view;
+    const busy = working();
+    const inv = v.inventory ?? [];
+    const figN = inv.filter((x) => x.keep && (x.kind === "figure" || x.kind === "flow")).length;
+    const tabN = inv.filter((x) => x.keep && x.kind === "table").length;
+    const scroll = group(h("div", "sk-scroll"), "launch-scroll");
+    const page = group(h("div", "sk-page"), "launch-page");
+    const card = leaf(h("section", "sk-launch"), "launch", [v.can_convert, busy, figN, tabN, S.figOverview]);
+    card.append(
+      h("h3", "", "建立論文骨架"),
+      h("p", "", "先依實驗紀錄與期刊慣例排出各章段落與圖表位置，確認骨架後再逐段撰寫正文。"),
+    );
+    const acts = h("div", "sk-launch-acts");
+    const go = btn("排骨架", () => {
+      if (working()) return;
+      S.pregenTriggeredForPlan = false;
+      post("/plan", { redo: false, ...modelOf("skeleton") }, "排骨架");
+    }, "btn primary");
+    go.disabled = busy;
+    acts.append(go);
+    if (v.can_convert) {
+      const conv = btn("改用骨架", () => { S.pregenTriggeredForPlan = false; post("/convert", {}, "改用骨架"); }, "btn");
+      conv.disabled = busy;
+      acts.append(conv);
+    }
+    if (figN || tabN) {
+      acts.append(btn(S.figOverview ? "收合圖表清單" : `檢視已偵測圖表（圖 ${figN} · 表 ${tabN}）`, () => { S.figOverview = !S.figOverview; draw(); }, "ghost small"));
+    }
+    card.append(acts);
+    page.append(card);
+    if (S.figOverview) {
+      const ov = figOverviewNode(buildFloatIndex(v));
+      if (ov) page.append(ov);
+    }
+    scroll.append(page);
+    return scroll;
+  }
+
+  function paraNode(p, n, idx, fidx, blockThreads = [], deltaCtx = null) {
     const ts = [...threadsAt(p.id), ...blockThreads];
     const openQs = ts.filter(isOpenQ);
     const act = nextThread();
@@ -1058,20 +2075,37 @@ const PCSkeleton = window.PCSkeleton = (() => {
     const reasonLine = !!p.reason || (p.touched && S.moved.has(p.id)) || isEditing(p.id, "reason");
     const floatSigs = [...(p.floats ?? []), ...(p.points ?? []).flatMap((x) => x.floats ?? [])].map((lbl) => [lbl, fidx.get(lbl)?.zh ?? "", fidx.get(lbl)?.pending ?? false, floatCardData(lbl)]);
     const citeNums = (p.cites ?? []).map((k) => [k, idx.numOf.get(k) ?? null, S.refs.has(k)]);
-    const folded = S.depth === "paras" || S.folded.has(`p:${p.id}`);
+    const folded = S.depth === "paras" || S.folded.has(`p:${p.id}`) || !!deltaCtx?.isNeighbor;
     const drawerHere = S.drawer?.paraId === p.id ? S.drawer : null;
+    const dOps = deltaCtx?.ops ?? [];
+    const dQs = deltaCtx?.questions ?? [];
+    const dSeams = deltaCtx?.seams ?? [];
     const li = leaf(
       h("article", "sk-para"),
       p.id,
-      [p, n, anchored, S.hints, S.depth, folded, editingOn(p.id), drawerHere, busy, reasonLine, floatSigs, citeNums, S.citeMode, S.refsTick, ts, act, S.noteAt === p.id, [...S.openThreads]],
+      [p, n, anchored, S.hints, S.depth, folded, editingOn(p.id), drawerHere, busy, reasonLine, floatSigs, citeNums, S.citeMode, S.refsTick, ts, act, S.noteAt === p.id, [...S.openThreads], dOps, dQs, dSeams, !!deltaCtx?.isNeighbor, S.deltaBusy, S.drafts],
     );
     const id = p.id;
     li.dataset.id = id;
     li.dataset.s = p.state;
     li.tabIndex = 0;
     if (anchored) li.classList.add("sk-anchor");
+    if (deltaCtx?.isNeighbor) li.classList.add("sk-neighbor");
+    if (dOps.length) {
+      li.classList.add("sk-delta-mod");
+      if (dOps.every((o) => o.decision === "rejected")) li.classList.add("rejected");
+    }
     if (p.busy) li.dataset.busy = p.busy;
     const hasText = !!p.text;
+
+    // Precompute which floats appear on expanded steps so unattached floats sit neatly inline in .sk-phead
+    const stepFloatsShown = new Set();
+    if (!folded && (p.points ?? []).length) {
+      for (const x of p.points) {
+        for (const lbl of x.floats ?? []) stepFloatsShown.add(lbl);
+      }
+    }
+    const remFloats = (p.floats ?? []).filter((lbl) => !stepFloatsShown.has(lbl));
 
     const head = h("header", "sk-phead");
     const grip = h("span", "sk-grip");
@@ -1087,6 +2121,11 @@ const PCSkeleton = window.PCSkeleton = (() => {
     };
     head.append(grip, caret, dot(p.state, p.busy && p.busy !== "failed", true), h("span", "sk-n", `¶${n}`));
     head.append(field(id, "say", p.say, "sk-say-inline", "這段要說什麼"));
+    if (remFloats.length) {
+      const hb = h("span", "sk-phead-badges");
+      for (const lbl of remFloats) hb.append(floatBadgeNode(lbl, id, null, fidx));
+      head.append(hb);
+    }
     if (p.update_badge) head.append(h("span", "sk-ubadge", p.update_badge));
     if (p.busy && p.busy !== "failed") head.append(h("span", "sk-busy", BUSY_ZH[p.busy] ?? p.busy));
     if (openQs.length) {
@@ -1128,7 +2167,6 @@ const PCSkeleton = window.PCSkeleton = (() => {
     li.append(head);
 
     // Level 3: numbered steps with inline dynamic float badges & in-place rightward detail drawer
-    const stepFloatsShown = new Set();
     if (!folded && (p.points ?? []).length) {
       const ol = h("ol", "sk-steps");
       p.points.forEach((x, pi) => {
@@ -1147,10 +2185,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
         const pFloats = x.floats ?? [];
         if (pFloats.length) {
           const badges = h("span", "sk-step-badges");
-          for (const lbl of pFloats) {
-            stepFloatsShown.add(lbl);
-            badges.append(floatBadgeNode(lbl, id, ptKey, fidx));
-          }
+          for (const lbl of pFloats) badges.append(floatBadgeNode(lbl, id, ptKey, fidx));
           line.append(badges);
         }
         step.append(line);
@@ -1164,13 +2199,12 @@ const PCSkeleton = window.PCSkeleton = (() => {
       li.append(ol);
     }
 
-    // Paragraph-level float badges not already displayed on a step
-    const remFloats = (p.floats ?? []).filter((lbl) => !stepFloatsShown.has(lbl));
-    if (!folded && remFloats.length) {
-      const pb = h("div", "sk-step-badges sk-para-badges");
-      for (const lbl of remFloats) pb.append(floatBadgeNode(lbl, id, null, fidx));
-      li.append(pb);
+    // Inline Delta diff proposals & seam warnings & inline Delta questions for this paragraph
+    for (const opObj of dOps) li.append(deltaDiffNode(opObj, deltaCtx?.dmaps));
+    for (const sw of dSeams) {
+      li.append(h("p", "sk-problem", `上下文銜接提醒：${sw.why}${sw.fix ? `（建議：${sw.fix}）` : ""}`));
     }
+    for (const q of dQs) li.append(deltaQuestionNode(q, deltaCtx?.dmaps));
 
     // Full prose inline only in "prose" depth mode or when actively editing text outside drawer
     if (hasText && (S.depth === "prose" || (isEditing(id, "text") && !drawerHere))) {
@@ -1225,7 +2259,18 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return g;
   };
 
-  function blockNode(b, count, idx, fidx, showHeader) {
+  function moveSlotBtn(key, label, blockId, afterParaId) {
+    const b = leaf(h("button", "sk-move-slot", label), key, [label, blockId, afterParaId, S.movingOpId]);
+    b.type = "button";
+    b.onclick = (e) => {
+      e.stopPropagation();
+      if (!S.movingOpId) return;
+      decideDelta({ op_id: S.movingOpId, block_id: blockId, after_para_id: afterParaId });
+    };
+    return b;
+  }
+
+  function blockNode(b, count, idx, fidx, showHeader, dmaps) {
     const id = b.id;
     const level = levelOf(b);
     const folded = S.folded.has(id);
@@ -1259,16 +2304,96 @@ const PCSkeleton = window.PCSkeleton = (() => {
     if (folded) { count.n += b.paras.length; return box; }
     const list = group(h("div", "sk-paras"), "paras");
     list.dataset.block = id;
-    list.append(gap(`g:${id}:0`, () => add("para", { block: id, at: 0 })));
+
+    const inDeltaChanges = !!(S.delta && S.deltaView === "changes" && !S.movingOpId);
+    const leadingInserts = dmaps?.insertsByAnchor.get(`${id}::`) ?? [];
+    if (S.movingOpId) {
+      list.append(moveSlotBtn(`ms:${id}:0`, "移到本小節最前面", id, ""));
+    } else if (!inDeltaChanges) {
+      list.append(gap(`g:${id}:0`, () => add("para", { block: id, at: 0 })));
+    }
+    for (const ins of leadingInserts) {
+      list.append(deltaInsertNode(ins, dmaps.questionsByOp.get(ins.id) ?? [], dmaps.seamsByAnchor.get(ins.id) ?? [], dmaps));
+    }
+
+    // In `只看變動` mode, mark touched paragraphs + 1 immediate neighbor before & after
+    const touchedIdx = new Set();
+    if (inDeltaChanges) {
+      if (leadingInserts.length && b.paras.length) touchedIdx.add(0);
+      b.paras.forEach((p, i) => {
+        if (
+          dmaps.opsByPara.has(p.id)
+          || dmaps.questionsByPara.has(p.id)
+          || (dmaps.insertsByAnchor.get(`${id}::${p.id}`) ?? []).length > 0
+        ) touchedIdx.add(i);
+      });
+    }
+    const showKind = (i) => {
+      if (!inDeltaChanges) return "full";
+      if (touchedIdx.has(i)) return "full";
+      if (touchedIdx.has(i - 1) || touchedIdx.has(i + 1)) return "neighbor";
+      return "hidden";
+    };
+
     const bThreads = threadsAt(id);
-    b.paras.forEach((p, i) => {
-      list.append(paraNode(p, count.n++, idx, fidx, i === 0 ? bThreads : []), gap(`g:${id}:${i + 1}`, () => add("para", { block: id, at: i + 1 })));
-    });
+    let i = 0;
+    while (i < b.paras.length) {
+      const k = showKind(i);
+      if (k === "hidden") {
+        let j = i;
+        while (j < b.paras.length && showKind(j) === "hidden") j++;
+        const runKey = `run:${id}:${i}:${j}`;
+        const runLen = j - i;
+        if (S.expandedRuns.has(runKey)) {
+          for (let r = i; r < j; r++) {
+            const p = b.paras[r];
+            list.append(paraNode(p, count.n++, idx, fidx, r === 0 ? bThreads : [], { isNeighbor: true }));
+          }
+        } else {
+          const startN = count.n;
+          const endN = count.n + runLen - 1;
+          count.n += runLen;
+          const lbl = runLen === 1 ? `⋯ ¶${startN} 完全不動（點此展開）` : `⋯ ¶${startN}–¶${endN}（${runLen} 段）完全不動（點此展開）`;
+          const colBtn = leaf(h("button", "sk-collapsed-run", lbl), runKey, lbl);
+          colBtn.type = "button";
+          colBtn.onclick = () => { S.expandedRuns.add(runKey); draw(); };
+          list.append(colBtn);
+        }
+        i = j;
+        continue;
+      }
+
+      const p = b.paras[i];
+      const curN = count.n++;
+      const dCtx = S.delta
+        ? {
+            ops: dmaps.opsByPara.get(p.id) ?? [],
+            questions: dmaps.questionsByPara.get(p.id) ?? [],
+            seams: dmaps.seamsByAnchor.get(p.id) ?? [],
+            isNeighbor: k === "neighbor",
+            dmaps,
+          }
+        : null;
+      list.append(paraNode(p, curN, idx, fidx, i === 0 ? bThreads : [], dCtx));
+
+      const afterIns = dmaps?.insertsByAnchor.get(`${id}::${p.id}`) ?? [];
+      for (const ins of afterIns) {
+        list.append(deltaInsertNode(ins, dmaps.questionsByOp.get(ins.id) ?? [], dmaps.seamsByAnchor.get(ins.id) ?? [], dmaps));
+      }
+
+      if (S.movingOpId) {
+        list.append(moveSlotBtn(`ms:${id}:${p.id}`, `移到這裡（插在 ¶${curN} 之後）`, id, p.id));
+      } else if (!inDeltaChanges) {
+        list.append(gap(`g:${id}:${i + 1}`, () => add("para", { block: id, at: i + 1 })));
+      }
+      i++;
+    }
+
     box.append(list);
     return box;
   }
 
-  function hudBar(idx) {
+  function hudBar(idx, dmaps) {
     const v = S.view;
     const all = paras(v);
     const left = (v.threads ?? []).filter(isOpenQ).length;
@@ -1283,18 +2408,19 @@ const PCSkeleton = window.PCSkeleton = (() => {
     const hud = leaf(
       h("div", "sk-hud"),
       "hud",
-      [all.length, figKeep, tabKeep, figTgt, tabTgt, left, refCount, missCount, S.depth, v.sections.map((s) => [s.id, s.title, s.blocks.flatMap((b) => b.paras.map((p) => p.state))])],
+      [all.length, figKeep, tabKeep, figTgt, tabTgt, left, refCount, missCount, S.depth, S.figOverview, !!S.delta, v.sections.map((s) => [s.id, s.title, dmaps?.secHasDelta.has(s.id) ?? false, s.blocks.flatMap((b) => b.paras.map((p) => p.state))])],
     );
     const top = h("div", "sk-hud-top");
     const stats = h("div", "sk-hud-stats");
-    stats.append(
-      h("span", "sk-hud-stat", `${all.length} 段`),
-      h("span", "sk-hud-sep", "·"),
-      h("span", "sk-hud-stat", `圖 ${figKeep}${figTgt ? `/${figTgt}` : ""}`),
-      h("span", "sk-hud-sep", "·"),
-      h("span", "sk-hud-stat", `表 ${tabKeep}${tabTgt ? `/${tabTgt}` : ""}`),
-    );
+    stats.append(h("span", "sk-hud-stat", `${all.length} 段`));
     top.append(stats);
+
+    const figLabel = `圖 ${figKeep}${figTgt ? `/${figTgt}` : ""} · 表 ${tabKeep}${tabTgt ? `/${tabTgt}` : ""}`;
+    const figPill = h("button", `sk-hud-pill${S.figOverview ? " accent" : ""}`, figLabel);
+    figPill.type = "button";
+    figPill.title = "展開或收合圖表總覽";
+    figPill.onclick = () => { S.figOverview = !S.figOverview; draw(); };
+    top.append(figPill);
 
     if (left) {
       const qPill = h("button", "sk-hud-pill accent", `待答 ${left} 題`);
@@ -1341,7 +2467,8 @@ const PCSkeleton = window.PCSkeleton = (() => {
 
     const secbar = h("nav", "sk-secbar");
     for (const s of v.sections) {
-      const b = h("button", "sk-secpill");
+      const hasD = dmaps?.secHasDelta.has(s.id);
+      const b = h("button", `sk-secpill${hasD ? " active" : ""}`);
       b.type = "button";
       b.append(h("span", "", SEC_ZH[s.role] ?? s.title));
       const dots = h("span", "sk-secbar-dots");
@@ -1349,6 +2476,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
       b.append(dots);
       b.onclick = () => {
         S.folded.delete(`s:${s.id}`);
+        S.expandedRuns.add(`sec:${s.id}`);
         if (S.depth === "sections") S.depth = "steps";
         draw();
         S.root.querySelector(`[data-sec="${s.id}"]`)?.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
@@ -1359,15 +2487,30 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return hud;
   }
 
-  function canvas(idx) {
-    const fidx = buildFloatIndex(S.view);
+  function canvas(idx, fidx, dmaps) {
     const c = group(h("div", "sk-canvas"), "canvas");
     const count = { n: 1 };
+    const inDeltaChanges = !!(S.delta && S.deltaView === "changes" && !S.movingOpId);
+
     for (const s of S.view.sections) {
       const sec = group(h("section", "sk-section"), s.id);
       sec.dataset.sec = s.id;
-      const secFolded = S.depth === "sections" || S.folded.has(`s:${s.id}`);
       const secParas = s.blocks.reduce((acc, b) => acc + b.paras.length, 0);
+      const secKey = `sec:${s.id}`;
+      const secUnchanged = inDeltaChanges && !dmaps.secHasDelta.has(s.id) && !S.expandedRuns.has(secKey);
+
+      if (secUnchanged) {
+        count.n += secParas;
+        const lbl = `${SEC_ZH[s.role] ?? s.title} · ${secParas} 段完全不動（點此展開）`;
+        const col = leaf(h("button", "sk-collapsed-run", lbl), `scol:${s.id}`, lbl);
+        col.type = "button";
+        col.onclick = () => { S.expandedRuns.add(secKey); draw(); };
+        sec.append(col);
+        c.append(sec);
+        continue;
+      }
+
+      const secFolded = S.depth === "sections" || S.folded.has(`s:${s.id}`);
       const sh = leaf(h("header", "sk-shead"), "shead", [s.id, s.title, secFolded, secParas]);
       const tog = h("button", "sk-sec-toggle");
       tog.type = "button";
@@ -1385,10 +2528,14 @@ const PCSkeleton = window.PCSkeleton = (() => {
       } else {
         const list = group(h("div", "sk-blocks"), "blocks");
         list.dataset.section = s.id;
-        const showBlockHeader = s.blocks.length >= 2;
-        s.blocks.forEach((b) => list.append(blockNode(b, count, idx, fidx, showBlockHeader)));
-        const more = leaf(btn("＋ 新增段落組", () => add("block", { section: s.id, at: find(s.id).section.blocks.length }), "ghost sk-addblock"), "add", s.id);
-        sec.append(list, more);
+        const showBlockHeader = s.blocks.length >= 2 || s.blocks.some((b) => !!b.heading);
+        s.blocks.forEach((b) => list.append(blockNode(b, count, idx, fidx, showBlockHeader, dmaps)));
+        if (!inDeltaChanges) {
+          const more = leaf(btn("＋ 新增段落組", () => add("block", { section: s.id, at: find(s.id).section.blocks.length }), "ghost sk-addblock"), "add", s.id);
+          sec.append(list, more);
+        } else {
+          sec.append(list);
+        }
       }
       c.append(sec);
     }
@@ -1588,39 +2735,6 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return d;
   }
 
-  function margin() {
-    const m = group(h("aside", "sk-margin"), "margin");
-    for (const t of S.view.threads) m.append(threadNode(t));
-    if (S.noteAt) m.append(noteNode(S.noteAt));
-    return m;
-  }
-
-  /** Each thread beside its paragraph; the one being answered sits exactly there, the others make room. */
-  function place() {
-    const m = S.root.querySelector(".sk-margin");
-    if (!m || S.inline) return;
-    const base = m.getBoundingClientRect().top;
-    const cards = [...m.children].map((n) => {
-      let a = S.root.querySelector(`.sk-canvas [data-id="${n.dataset.anchor}"]`);
-      // a folded frame is put away with its threads; only one still being answered stays, at the frame
-      if (!a && n.classList.contains("sk-active")) { const b = find(n.dataset.anchor)?.block; a = b && S.root.querySelector(`.sk-canvas [data-id="${b.id}"]`); }
-      return { n, a };
-    });
-    cards.forEach((c) => (c.n.hidden = !c.a));
-    const live = cards.filter((c) => c.a).map((c) => ({ n: c.n, want: c.a.getBoundingClientRect().top - base, hgt: c.n.offsetHeight, act: c.n.classList.contains("sk-active") })).sort((x, y) => x.want - y.want);
-    const act = live.find((c) => c.act);
-    let y = 0;
-    for (const c of live) {
-      let top = c === act ? c.want : Math.max(c.want, y);
-      if (act && c !== act && top < act.want + act.hgt + 8 && top + c.hgt + 8 > act.want) top = act.want + act.hgt + 8;
-      // a card seen for the first time appears in place; the others glide
-      if (!c.n.style.top) { c.n.style.transition = "none"; c.n.style.top = `${top}px`; void c.n.offsetHeight; c.n.style.transition = ""; }
-      else c.n.style.top = `${top}px`;
-      y = Math.max(y, top + c.hgt + 8);
-    }
-    m.style.minHeight = `${y}px`;
-  }
-
   /** Bring a thread's paragraph and card into view and put the caret in its answer box. Right after a
    *  draw, never on a later frame: a frame may not come (a hidden or throttled window). */
   function reveal(threadId) {
@@ -1731,36 +2845,6 @@ const PCSkeleton = window.PCSkeleton = (() => {
     m.style.top = `${Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8)}px`;
     m.style.left = `${Math.min(r.left, innerWidth - m.offsetWidth - 8)}px`;
     setTimeout(() => addEventListener("pointerdown", function off(e) { if (!m.contains(e.target)) { m.remove(); removeEventListener("pointerdown", off, true); } }, true));
-  }
-
-  // ── left: sections and progress ──────────────────────
-  function nav(idx) {
-    const all = paras();
-    const left = S.view.threads.filter(isOpenQ).length;
-    const refCount = idx.order.length;
-    const missCount = idx.missing.length;
-    const n = leaf(h("nav", "sk-nav"), "nav", [S.view.sections.map((s) => [s.id, s.title, s.blocks.flatMap((b) => b.paras.map((p) => p.state))]), left, refCount, missCount]);
-    for (const s of S.view.sections) {
-      const b = h("button", "sk-navsec");
-      b.type = "button";
-      b.append(h("span", "sk-navname", SEC_ZH[s.role] ?? s.title));
-      const bar = h("span", "sk-bar");
-      s.blocks.flatMap((x) => x.paras).forEach((p) => { const i = h("i"); i.dataset.s = p.state; bar.append(i); });
-      b.append(bar);
-      b.onclick = () => S.root.querySelector(`[data-sec="${s.id}"]`)?.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
-      n.append(b);
-    }
-    const sum = h("div", "sk-sum");
-    const cell = (v, label) => { const c = h("span"); c.append(h("b", "", String(v)), label); return c; };
-    sum.append(cell(all.length, "段"), cell(all.filter((p) => p.text).length, "有文字"), cell(all.filter((p) => p.state === "done").length, "完成"));
-    if (left) sum.append(cell(left, "題"));
-    const refBtn = h("button", `sk-sum-ref${missCount ? " warn" : ""}`);
-    refBtn.type = "button";
-    refBtn.append(h("b", "", String(refCount)), missCount ? `文獻（${missCount} 缺）` : "篇文獻");
-    refBtn.onclick = () => { S.tab = "refs"; draw(); };
-    sum.append(refBtn);
-    n.append(sum);
-    return n;
   }
 
   // ── 文獻總表（比照論文 References 格式）─────────────────
@@ -1892,150 +2976,6 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return wrap;
   }
 
-  // ── 素材（單欄由上到下，隱藏空類別）─────────────────────
-  function inventory() {
-    const v = S.view;
-    const scroll = group(h("div", "sk-scroll"), "inv-scroll");
-    const main = group(h("div", "sk-inv"), "inv");
-    const keep = () => S.view.inventory.filter((x) => x.keep).map((x) => x.id);
-    for (const [kind, zh] of KINDS) {
-      const items = v.inventory.filter((x) => x.kind === kind);
-      const showAdd = S.invAddKind === kind;
-      if (!items.length && !showAdd) continue;
-      const tk = TARGET_OF[kind];
-      const range = (kind !== "flow" && tk && v.targets?.[tk]) || null;
-      const n = range ? v.inventory.filter((x) => x.keep && TARGET_OF[x.kind] === tk).length : 0;
-      const invFloatSigs = items.map((x) => (x.label ? floatCardData(x.label) : null));
-      const sec = leaf(h("section", "sk-invsec"), kind, [items, range, n, invFloatSigs, showAdd]);
-      const hd = h("header", "sk-invhead");
-      hd.append(h("h3", "", zh), h("span", "sk-count", String(items.filter((x) => x.keep).length)));
-      if (range) {
-        const t = h("span", "sk-target", `${kind === "figure" && n !== items.filter((x) => x.keep).length ? `含流程圖 ${n}・` : ""}期刊 ${range[0]}–${range[1]}`);
-        if (n < range[0] || n > range[1]) t.classList.add("off");
-        hd.append(t);
-      }
-      sec.append(hd);
-      for (const x of items) {
-        const row = h("label", "sk-invrow");
-        const cb = h("input");
-        cb.type = "checkbox";
-        cb.checked = x.keep;
-        cb.onchange = () => { const it = S.view.inventory.find((y) => y.id === x.id); if (it) it.keep = cb.checked; draw(); post("/inventory", { keep: keep(), add: [] }, "素材"); };
-        const fd = x.label ? floatCardData(x.label) : null;
-        const body = h("span", "sk-invbody");
-        const topLine = h("span", "sk-inv-top");
-        topLine.append(h("b", "sk-inv-title", x.title));
-        const acts = h("span", "sk-inv-acts");
-        if (x.pending) acts.append(h("span", "sk-pend", "等資料"));
-        const toolKind = x.tool === "flow" || x.kind === "flow" ? "flow" : x.tool === "plot" ? "plot" : null;
-        if (toolKind && x.label && typeof PCDraft !== "undefined" && PCDraft.makeFloat) {
-          const b = h("button", "ghost small sk-fig-btn", toolKind === "flow" ? "畫流程圖" : "繪圖");
-          b.type = "button";
-          if (fd?.file) b.title = toolKind === "flow" ? "編輯流程圖" : "編輯圖表";
-          b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); triggerMakeFloat(x.label, toolKind, fd?.file || ""); };
-          acts.append(b);
-        }
-        if (acts.children.length) topLine.append(acts);
-        body.append(topLine);
-
-        if (x.label || x.evidence.length) {
-          const meta = h("span", "sk-inv-meta");
-          if (x.label) meta.append(h("span", "sk-ref", x.label));
-          x.evidence.forEach((e) => meta.append(h("span", "sk-src", e)));
-          body.append(meta);
-        }
-
-        const cap = fd?.caption && fd.caption !== x.title ? fd.caption : "";
-        if (x.note) body.append(h("span", "sk-invnote", x.note));
-        else if (cap) body.append(h("span", "sk-invnote", cap));
-        const url = fd?.file ? figUrl(fd.file, fd.v) : "";
-        if (url) {
-          const img = h("img", "sk-inv-thumb");
-          img.src = url;
-          img.alt = x.title || x.label;
-          img.loading = "lazy";
-          img.onerror = () => img.remove();
-          body.append(img);
-        }
-        row.append(cb, body);
-        sec.append(row);
-      }
-      if (showAdd) {
-        const addRow = h("div", "sk-invadd");
-        const inp = h("input", "sk-input");
-        const key = `inv:${kind}`;
-        inp.placeholder = `輸入新的${zh}名稱，按 Enter 加入（Esc 取消）`;
-        inp.dataset.k = key;
-        inp.value = S.drafts[key] ?? "";
-        inp.oninput = () => { S.drafts[key] = inp.value; };
-        inp.onkeydown = (e) => {
-          if (e.key === "Escape") { e.preventDefault(); S.invAddKind = null; draw(); }
-          else if (e.key === "Enter" && !composing(e) && inp.value.trim()) {
-            const title = inp.value.trim();
-            delete S.drafts[key];
-            inp.value = "";
-            S.invAddKind = null;
-            post("/inventory", { keep: keep(), add: [{ kind, title, note: "" }] }, "素材");
-          }
-        };
-        addRow.append(inp);
-        sec.append(addRow);
-      }
-      main.append(sec);
-    }
-
-    const addBar = leaf(h("div", "sk-inv-addbar"), "inv-addbar", [S.invAddKind]);
-    addBar.append(h("span", "sk-inv-addlbl", "新增素材"));
-    for (const [kind, zh] of KINDS) {
-      const b = h("button", `sk-secpill${S.invAddKind === kind ? " active" : ""}`, `＋ ${zh}`);
-      b.type = "button";
-      b.onclick = () => {
-        S.invAddKind = S.invAddKind === kind ? null : kind;
-        draw();
-        if (S.invAddKind) S.root.querySelector(`[data-k="inv:${kind}"]`)?.focus();
-      };
-      addBar.append(b);
-    }
-    main.append(addBar);
-
-    const unused = v.unused_results ?? [];
-    if (unused.length) {
-      const usec = leaf(h("section", "sk-invsec sk-unused-sec"), "unused", [unused]);
-      const uhd = h("header", "sk-invhead");
-      uhd.append(h("h3", "", "未單獨成表的實驗結果（已保留於證據庫）"), h("span", "sk-count", String(unused.length)));
-      usec.append(uhd);
-      for (const u of unused) {
-        const row = h("div", "sk-invrow sk-unused-row");
-        const body = h("div", "sk-invbody");
-        const topLine = h("div", "sk-inv-top");
-        topLine.append(h("b", "sk-inv-title", u.title || u.id), h("span", "sk-src", u.id));
-        body.append(topLine);
-        if (u.reason) body.append(h("span", "sk-unused-note", u.reason));
-        row.append(body);
-        usec.append(row);
-      }
-      main.append(usec);
-    }
-    const busy = working();
-    const foot = leaf(h("div", "sk-invfoot"), "foot", [v.exists, v.can_convert, busy]);
-    if (!v.exists && v.can_convert) {
-      const conv = btn("改用骨架", () => { S.pregenTriggeredForPlan = false; post("/convert", {}, "改用骨架"); }, "btn");
-      conv.disabled = busy;
-      foot.append(conv);
-    }
-    const go = btn(v.exists ? "重排骨架" : "排骨架", async (e) => {
-      if (working()) return;
-      if (S.view.exists && !(await sure(e.currentTarget, ["重排骨架？", "現在的骨架會先存一份。"], "重排"))) return;
-      S.pregenTriggeredForPlan = false;
-      post("/plan", { redo: !!S.view.exists, ...modelOf("skeleton") }, "排骨架");
-    }, v.exists ? "btn" : "btn primary");
-    go.disabled = busy;
-    foot.append(go);
-    main.append(foot);
-    scroll.append(main);
-    return scroll;
-  }
-
   // ── 風格 ─────────────────────────────────────────────
   function styleView() {
     const main = leaf(h("div", "sk-style"), "style", [S.style]);
@@ -2083,12 +3023,12 @@ const PCSkeleton = window.PCSkeleton = (() => {
     const written = allParas.some((p) => p.text);
     const busy = working();
     const staleCount = allParas.filter(isStaleOrFailed).length;
-    const bar = leaf(h("div", "sk-head"), "head", [S.tab, v.exists, v.job, v.dirty, v.can_undo, S.hints, written, busy, S.cancelled, staleCount, v.sections.map((s) => [s.id, s.title])]);
+    const bar = leaf(h("div", "sk-head"), "head", [S.tab, v.exists, v.job, v.dirty, v.can_undo, S.hints, written, busy, S.cancelled, staleCount, !!S.delta, v.sections.map((s) => [s.id, s.title])]);
     const tabs = h("div", "seg");
-    for (const [id, label] of [["inventory", "素材"], ["skeleton", "骨架"], ["refs", "文獻"], ["style", "風格"]]) {
+    for (const [id, label] of [["skeleton", "骨架"], ["refs", "文獻"], ["style", "風格"]]) {
       const b = btn(label, () => { S.tab = id; if (id === "style") S.style = null; if (id === "refs") S.highlightRef = null; draw(); }, "");
       b.setAttribute("aria-pressed", S.tab === id);
-      b.disabled = id !== "inventory" && !v.exists;
+      b.disabled = id !== "skeleton" && !v.exists;
       tabs.append(b);
     }
     bar.append(tabs);
@@ -2137,7 +3077,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
       place.disabled = !written || busy;
       bar.append(undo, lay, h("span", "vsep"), save);
       if (window.PCResultIntake && paperId()) {
-        const intakeBtn = btn("匯入新結果", () => PCResultIntake.open(paperId()), "ghost small");
+        const intakeBtn = btn("加入新實驗紀錄", () => PCResultIntake.open(paperId()), "ghost small");
         intakeBtn.disabled = busy;
         bar.append(intakeBtn);
       }
@@ -2166,16 +3106,24 @@ const PCSkeleton = window.PCSkeleton = (() => {
     if (!v) { top.append(leaf(h("p", "sk-wait", S.err ?? "…"), "wait", S.err ?? "")); return top; }
     top.append(head());
     const idx = buildCiteIndex(v);
-    const body = group(h("div", "sk-body"), `body:${v.exists ? S.tab : "inventory"}`);
-    if (S.tab === "inventory" || !v.exists) body.append(inventory());
+    const body = group(h("div", "sk-body"), `body:${v.exists ? S.tab : "launch"}`);
+    if (!v.exists) body.append(launchView());
     else if (S.tab === "refs") body.append(refsView(idx));
     else if (S.tab === "style") body.append(styleView());
     else {
       body.classList.add("sk-single-col");
-      body.append(hudBar(idx));
+      const fidx = buildFloatIndex(v);
+      const dmaps = S.delta ? buildDeltaMaps(S.delta) : null;
+      body.append(hudBar(idx, dmaps));
       const scroll = group(h("div", "sk-scroll"), "scroll");
       const page = group(h("div", "sk-page"), "page");
-      page.append(canvas(idx));
+      const db = distillBarNode();
+      if (db) page.append(db);
+      const dbar = dmaps ? deltaBarNode(dmaps) : null;
+      if (dbar) page.append(dbar);
+      const fov = figOverviewNode(fidx);
+      if (fov) page.append(fov);
+      page.append(canvas(idx, fidx, dmaps));
       scroll.append(page);
       body.append(scroll);
     }
@@ -2198,7 +3146,6 @@ const PCSkeleton = window.PCSkeleton = (() => {
     shell.append(...next.children);
     morph(S.root, shell);
     S.redrawing = false;
-    place();
     settle();
     const now = document.activeElement;
     const want = keep?.k ?? (S.editing ? `${S.editing.field}:${S.editing.id}` : null);
@@ -2219,6 +3166,8 @@ const PCSkeleton = window.PCSkeleton = (() => {
     S.clock = setInterval(tick, 1000);
     S.root = root;
     S.call = opt.call;
+    S.intakeCall = opt.intakeCall || null;
+    S.paperOverride = opt.paper || null;
     root.replaceChildren();
     root.classList.add("sk-root");
     root.onkeydown = (e) => {
@@ -2227,8 +3176,8 @@ const PCSkeleton = window.PCSkeleton = (() => {
         if (S.view?.can_undo) op({ op: "undo" });
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key) && !e.target.matches("textarea, input")) {
         const t = thread(nextThread());
-        const opt = isOpenQ(t) ? t.options[+e.key - 1] : null;
-        if (opt) { e.preventDefault(); answer(t.id, "", [opt.id]); }
+        const opt2 = isOpenQ(t) ? t.options[+e.key - 1] : null;
+        if (opt2) { e.preventDefault(); answer(t.id, "", [opt2.id]); }
       }
     };
     root.onmouseup = () => setTimeout(showSelectionBar, 10);
@@ -2236,15 +3185,16 @@ const PCSkeleton = window.PCSkeleton = (() => {
       if (e.shiftKey && e.key.startsWith("Arrow")) setTimeout(showSelectionBar, 10);
       else if (e.key === "Escape") {
         closePopovers();
-        if (S.drawer && !e.target.matches("textarea, input")) { S.drawer = null; draw(); }
+        if (S.movingOpId) { S.movingOpId = null; draw(); }
+        else if (S.drawer && !e.target.matches("textarea, input")) { S.drawer = null; draw(); }
       }
     };
     root.onmousedown = (e) => { if (!e.target.closest?.(".sk-selbar")) document.querySelectorAll(".sk-selbar").forEach((n) => n.remove()); };
-    S.ro = new ResizeObserver(() => { if ((root.clientWidth < 900) !== S.inline) draw(); else place(); });
+    S.ro = new ResizeObserver(() => { if ((root.clientWidth < 900) !== S.inline) draw(); });
     S.ro.observe(root);
     draw();
     loadRefs();
-    return S.call("").then((v) => setView(v, true), (e) => { S.err = e.message; draw(); });
+    return S.call("").then((v) => { setView(v, true); loadDelta(); }, (e) => { S.err = e.message; draw(); });
   }
 
   function open(paper) {
@@ -2264,8 +3214,34 @@ const PCSkeleton = window.PCSkeleton = (() => {
       dlg.addEventListener("close", () => { clearTimeout(S.poll); clearInterval(S.clock); });
     }
     const base = `/api/papers/${encodeURIComponent(paper)}/draft/skeleton`;
-    dlg.showModal();
-    return mount(dlg.querySelector("#skRoot"), { call: (path, body, extra) => api(base + path, body, undefined, extra) });
+    if (!dlg.open) dlg.showModal();
+    return mount(dlg.querySelector("#skRoot"), {
+      paper,
+      call: (path, body, extra) => api(base + path, body, undefined, extra),
+    });
+  }
+
+  async function openDelta(paper, delta) {
+    const p = paper || paperId();
+    if (!p) return;
+    const dlg = document.querySelector("#dlgSkeleton");
+    if (!dlg || !dlg.open || S.paperOverride !== p) {
+      await open(p);
+    } else {
+      const v = await S.call("");
+      if (v) setView(v, true);
+    }
+    S.tab = "skeleton";
+    S.depth = "steps";
+    S.folded.clear();
+    S.figOverview = false;
+    S.delta = delta || null;
+    S.deltaView = "changes";
+    S.factsOpen = false;
+    S.movingOpId = null;
+    S.expandedRuns.clear();
+    draw();
+    S.root?.querySelector(".sk-scroll")?.scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" });
   }
 
   /** Stop looking for changes (the page is put away; mount starts again). */
@@ -2345,5 +3321,5 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return true;
   }
 
-  return { open, mount, stop, isOpen, gather, apply, state: () => S, redraw: draw };
+  return { open, openDelta, mount, stop, isOpen, gather, apply, state: () => S, redraw: draw };
 })();

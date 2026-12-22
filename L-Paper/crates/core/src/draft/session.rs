@@ -542,6 +542,9 @@ pub struct Session {
     /// any text; sessions from before it have none and keep the old steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<super::skeleton::Skeleton>,
+    /// IDs of already-applied `SkeletonDelta` proposals (guarantees idempotent apply even if interrupted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_delta_ids: Vec<String>,
 }
 
 /// The engine that ran a step: a short label (`Opus`, `Sonnet`, `本機`) and,

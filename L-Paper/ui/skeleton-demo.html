@@ -165,9 +165,9 @@ async function real() {
   const step = Q.get("step");
   let note = "";
   try {
-    if (step === "plan") { click(".sk-invfoot .btn.primary, .sk-invfoot .btn"); await until(() => view().exists && !view().job); note = `${paras().length} 段 ${view().threads.length} 題 next=${view().next}`; }
+    if (step === "plan") { click(".sk-launch .btn.primary, .sk-launch .btn"); await until(() => view().exists && !view().job); note = `${paras().length} 段 ${view().threads.length} 題 next=${view().next}`; }
     else if (step === "convert") {
-      const b = [...document.querySelectorAll(".sk-invfoot .btn")].find((x) => x.textContent === "改用骨架");
+      const b = [...document.querySelectorAll(".sk-launch .btn")].find((x) => x.textContent === "改用骨架");
       if (!b) throw new Error("沒有「改用骨架」");
       b.click();
       await until(() => view().exists && !view().job, 30000);
@@ -211,7 +211,7 @@ async function real() {
       await wait(300);
       await idle();
       note = `dirty=${view().dirty} 修補串 ${view().threads.filter((t) => t.kind === "edit").length} 段 ${paras().length}`;
-    } else if (step === "style") { click(".sk-head .seg button:nth-child(4)"); await until(() => !!document.querySelector(".sk-srow, .sk-style h3"), 8000); note = `列 ${document.querySelectorAll(".sk-srow").length} 段落提醒 ${document.querySelectorAll(".sk-sissue").length}`; }
+    } else if (step === "style") { click(".sk-head .seg button:nth-child(3)"); await until(() => !!document.querySelector(".sk-srow, .sk-style h3"), 8000); note = `列 ${document.querySelectorAll(".sk-srow").length} 段落提醒 ${document.querySelectorAll(".sk-sissue").length}`; }
     else if (step === "place") { const r = await call("/place", {}); note = `放進論文 rev=${r.rev}`; }
     document.title = `step ${step ?? "view"}: ok ${note}`;
   } catch (e) { document.title = `step ${step}: FAILED ${e.message}`; }

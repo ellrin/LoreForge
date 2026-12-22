@@ -18,7 +18,7 @@ pub(crate) struct Venue {
     pub blueprints: String,
 }
 
-pub(crate) fn venue_of(c: &Ctx) -> Venue {
+pub(super) fn venue_of(c: &Ctx) -> Venue {
     let m = meta::read_meta(&c.dir);
     let Some(tpl) = m.journal else { return Venue::default() };
     let Some(j) = pc_core::journal::load(&c.ws.join("publishers"), &tpl) else { return Venue::default() };
@@ -156,36 +156,93 @@ fn repeats_section_heading(section: &str, title: &str) -> bool {
 }
 
 /// A drafted section as the paragraphs of its paper section, the outline's subsections as
-/// `\subsection{…}` before their first paragraph.
-fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<String> {
+/// `\subsection{…}` (or verbatim `Block.raw_headings` when imported from `.tex`) before their first paragraph.
+pub(crate) fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut current: Option<String> = None;
     let sec_role = vp::canonical_role(&d.section);
+
+    // Gather ALL skeleton blocks across every skeleton section that maps to `d.section`
+    // (handles two skeleton sections mapping to the same `old_section` cleanly without losing labels!)
+    let sk_blocks: Vec<&pc_core::draft::skeleton::Block> = sess
+        .skeleton
+        .as_ref()
+        .map(|k| {
+            k.sections
+                .iter()
+                .filter(|s| pc_core::draft::skeleton::old_section(s) == d.section)
+                .flat_map(|s| s.blocks.iter())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut emitted_empty_blocks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut emitted_raw_blocks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
     for p in &d.paras {
-        let sub = sess
-            .outline
-            .iter()
-            .find(|o| o.section == d.section && o.paras.iter().any(|x| x.id == p.para))
-            .and_then(|o| o.subsection.clone())
-            // Never emit a redundant \subsection{Materials and Methods} inside \section{Method}
-            // or \subsection{Conclusions} inside \section{Conclusion}.
-            .filter(|s| !repeats_section_heading(sec_role, s))
-            // The planner's section title is an author-facing label. A
-            // single-block projection can reuse it as a fallback heading.
-            // Do not leak that label into English paper text. Leave book
-            // chapters, explicit headings and multilingual prose alone.
-            .filter(|title| {
-                !(paper && super::autofloats::has_cjk(title)
-                    && !super::autofloats::has_cjk(&p.text)
-                    && sess.skeleton.as_ref().is_some_and(|k| k.sections.iter().any(|sec| {
-                        sec.title == *title && sec.blocks.iter().any(|b| b.paras.iter().any(|x| x.id == p.para))
-                    })))
-            });
-        if sub.is_some() && sub != current {
-            out.push(format!("\\subsection{{{}}}", meta::tex_text(sub.as_deref().unwrap_or(""))));
+        // Check if this paragraph belongs to a skeleton block with verbatim `raw_headings`, and first emit
+        // any preceding heading-only blocks (e.g., a subsection that held only a table/figure).
+        let mut emitted_verbatim = false;
+        if let Some(b_idx) = sk_blocks.iter().position(|b| b.paras.iter().any(|x| x.id == p.para)) {
+            for prev_b in &sk_blocks[..b_idx] {
+                if prev_b.paras.is_empty()
+                    && !prev_b.raw_headings.is_empty()
+                    && emitted_empty_blocks.insert(prev_b.id.clone())
+                {
+                    for rh in &prev_b.raw_headings {
+                        out.push(rh.clone());
+                    }
+                }
+            }
+            let blk = sk_blocks[b_idx];
+            if !blk.raw_headings.is_empty() {
+                if emitted_raw_blocks.insert(blk.id.clone()) {
+                    for rh in &blk.raw_headings {
+                        out.push(rh.clone());
+                    }
+                }
+                current = blk.heading.clone();
+                emitted_verbatim = true;
+            }
         }
-        current = sub;
+
+        if !emitted_verbatim {
+            let sub = sess
+                .outline
+                .iter()
+                .find(|o| o.section == d.section && o.paras.iter().any(|x| x.id == p.para))
+                .and_then(|o| o.subsection.clone())
+                // Never emit a redundant \subsection{Materials and Methods} inside \section{Method}
+                // or \subsection{Conclusions} inside \section{Conclusion}.
+                .filter(|s| !repeats_section_heading(sec_role, s))
+                // The planner's section title is an author-facing label. A
+                // single-block projection can reuse it as a fallback heading.
+                // Do not leak that label into English paper text. Leave book
+                // chapters, explicit headings and multilingual prose alone.
+                .filter(|title| {
+                    !(paper && super::autofloats::has_cjk(title)
+                        && !super::autofloats::has_cjk(&p.text)
+                        && sess.skeleton.as_ref().is_some_and(|k| k.sections.iter().any(|sec| {
+                            sec.title == *title && sec.blocks.iter().any(|b| b.paras.iter().any(|x| x.id == p.para))
+                        })))
+                });
+            if sub.is_some() && sub != current {
+                out.push(format!("\\subsection{{{}}}", meta::tex_text(sub.as_deref().unwrap_or(""))));
+            }
+            current = sub;
+        }
         out.push(lore_notation::unicode::numeric_pm(p.text.trim()).into_owned());
+    }
+
+    // Emit any trailing heading-only blocks (e.g., final table-only subsection in this section)
+    for b in &sk_blocks {
+        if b.paras.is_empty()
+            && !b.raw_headings.is_empty()
+            && emitted_empty_blocks.insert(b.id.clone())
+        {
+            for rh in &b.raw_headings {
+                out.push(rh.clone());
+            }
+        }
     }
     out
 }
@@ -946,6 +1003,7 @@ mod tests {
                 id: "b1".into(),
                 title: "動機".into(),
                 heading: None,
+                raw_headings: vec![],
                 purpose: "Set up problem".into(),
                 of: None,
                 paras: vec![Para {

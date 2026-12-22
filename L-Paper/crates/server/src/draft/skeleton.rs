@@ -46,7 +46,7 @@ fn is_live(dir: &Path, what: &str) -> bool {
 }
 
 /// Held while a task runs; dropped (also on a panic) it is not live any more.
-pub(super) struct Held(String);
+pub(crate) struct Held(String);
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -57,7 +57,7 @@ impl Drop for Held {
 }
 
 /// Mark `what` as running; None when it already runs.
-fn hold(dir: &Path, what: &str) -> Option<Held> {
+pub(crate) fn hold(dir: &Path, what: &str) -> Option<Held> {
     let k = live_key(dir, what);
     let mut v = LIVE.lock().ok()?;
     if !v.insert(k.clone()) {
@@ -90,7 +90,7 @@ fn settle(dir: &Path, k: &mut Skeleton) -> Vec<String> {
 
 /// Lock, load, change the session (its skeleton is made when missing), and when the skeleton
 /// changed: `rev` up, save. The closure's error leaves the file as it was.
-pub(super) async fn with_sk<T>(dir: &Path, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<(Session, T), Resp> {
+pub(crate) async fn with_sk<T>(dir: &Path, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<(Session, T), Resp> {
     let _g = LOCK.lock().await;
     let mut sess = load(dir)?;
     let before = sess.skeleton.clone();
@@ -105,6 +105,64 @@ pub(super) async fn with_sk<T>(dir: &Path, f: impl FnOnce(&mut Session) -> Resul
         save(dir, &sess)?;
     }
     Ok((sess, out))
+}
+
+/// Start a background selective rewrite of ONLY `ids` using an already-acquired `"job"` hold.
+/// Called directly from `result_intake::post_apply` so switching papers in the UI can never
+/// trigger rewrites on another paper!
+pub(crate) async fn start_selective_write(
+    s: &Shared,
+    name: &str,
+    ids: Vec<String>,
+    model: Option<String>,
+    held: Held,
+) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mref = super::model_ref(model.as_deref()).map_err(|_| "無效的模型參數".to_string())?;
+    let c = ctx_scoped(s, name, None)
+        .await
+        .map_err(|_| "找不到論文目錄".to_string())?;
+    if !has_writing_engine_for(s, None, mref.as_deref()).await {
+        return Err("沒有可用的寫作引擎".into());
+    }
+    if s.loaded.read().await.profile.is_none() {
+        return Err("尚未載入寫作風格檔".into());
+    }
+    let (sess, valid_ids) = with_sk(&c.draft_dir, |sess| {
+        let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
+        clear_failed(k);
+        let mut seen = BTreeSet::new();
+        let mut picked = Vec::new();
+        for pid in &ids {
+            if k.para(pid).is_some() && seen.insert(pid.clone()) {
+                picked.push(pid.clone());
+            }
+        }
+        if picked.is_empty() {
+            return Ok(picked);
+        }
+        for p in k.paras_mut().filter(|p| picked.contains(&p.id)) {
+            p.busy = Some("write".into());
+        }
+        k.job = Some(job("write", "更新受影響段落", picked.len()));
+        Ok(picked)
+    })
+    .await
+    .map_err(|_| "準備更新受影響段落失敗".to_string())?;
+    if valid_ids.is_empty() {
+        return Ok(0);
+    }
+    let holds: Vec<Held> = valid_ids
+        .iter()
+        .filter_map(|p| hold(&c.draft_dir, &format!("para:{p}")))
+        .collect();
+    let k0 = sess.skeleton.clone().unwrap_or_default();
+    let by_section = group_by_section(&k0, &valid_ids);
+    let n = valid_ids.len();
+    spawn_write_sections(s, &c, held, holds, by_section, true, mref, 6);
+    Ok(n)
 }
 
 /// The registry's numbered equations (label, what it is) for the inventory.
@@ -1114,6 +1172,8 @@ struct WriteBody {
     #[serde(default)]
     id: String,
     #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
     model: Option<String>,
 }
 
@@ -1195,18 +1255,31 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
     }
     let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
+    let is_explicit_ids = !b.ids.is_empty();
     let (sess, ids) = tri!(
         with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
             clear_failed(k);
-            let ids = skp::to_write(k, &b.id)?;
+            let ids = if is_explicit_ids {
+                let mut seen = BTreeSet::new();
+                let mut picked = Vec::new();
+                for pid in &b.ids {
+                    if k.para(pid).is_some() && seen.insert(pid.clone()) {
+                        picked.push(pid.clone());
+                    }
+                }
+                picked
+            } else {
+                skp::to_write(k, &b.id)?
+            };
             if ids.is_empty() {
                 return Err("沒有要寫的段落（已經有文字的段落請一段一段重寫）".into());
             }
             for p in k.paras_mut().filter(|p| ids.contains(&p.id)) {
                 p.busy = Some("write".into());
             }
-            k.job = Some(job("write", "寫文字", ids.len()));
+            let lbl = if is_explicit_ids { "更新受影響段落" } else { "寫文字" };
+            k.job = Some(job("write", lbl, ids.len()));
             Ok(ids)
         })
         .await
@@ -1214,8 +1287,8 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
     let k0 = sess.skeleton.clone().unwrap_or_default();
     let by_section = group_by_section(&k0, &ids);
-    // one paragraph asked: written again; a block, a section or all: only while it has no text
-    let force = k0.para(&b.id).is_some();
+    // explicit ids or one paragraph asked: written again; a block, a section or all: only while it has no text
+    let force = is_explicit_ids || k0.para(&b.id).is_some();
     spawn_write_sections(&s, &c, held, holds, by_section, force, mref, 6);
     reply(&c, &sess)
 }
@@ -1384,7 +1457,25 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
                 x.busy = None;
                 let typed = !force && !x.text.trim().is_empty();
                 if let (Ok((d, _)), false) = (&r, typed) {
-                    x.text = d.text.clone();
+                    // Preserve any leading `\label{...}` attached to the paragraph so forced rewrites never break `\ref`!
+                    let mut preserved_labels = Vec::new();
+                    let mut rest_old = x.text.trim_start();
+                    while let Some(after) = rest_old.strip_prefix("\\label{") {
+                        if let Some(end) = after.find('}') {
+                            let lbl = format!("\\label{{{}}}", &after[..end]);
+                            if !d.text.contains(&lbl) {
+                                preserved_labels.push(lbl);
+                            }
+                            rest_old = after[end + 1..].trim_start();
+                        } else {
+                            break;
+                        }
+                    }
+                    x.text = if preserved_labels.is_empty() {
+                        d.text.clone()
+                    } else {
+                        format!("{}\n{}", preserved_labels.join(""), d.text)
+                    };
                     x.problems = d.problems.clone();
                     x.used_cards = d.used_cards.clone();
                     x.used_phrases = d.used_phrases.clone();

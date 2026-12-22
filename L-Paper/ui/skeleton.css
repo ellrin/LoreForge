@@ -380,6 +380,160 @@
 .sk-sel-verify { color: var(--accent-text); }
 .sk-sel-verify:hover:not(:disabled) { background: var(--accent-soft); }
 
+/* Paragraph-inline float badges (stay neatly inside header when steps are empty/folded) */
+.sk-phead-badges { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.sk-distill-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 0 0 14px; padding: 11px 14px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+  font-size: 14px;
+}
+
+/* Empty skeleton launch card (Skeleton-first: no wall of "素材" cards before skeleton!) */
+.sk-launch {
+  max-width: 680px; margin: 48px auto; padding: 24px 28px; border-radius: 12px;
+  border: 1px solid var(--line-strong); border-top: 1px solid color-mix(in srgb, var(--accent-text) 50%, var(--line-strong));
+  background: color-mix(in srgb, var(--surface) 60%, var(--panel));
+  display: flex; flex-direction: column; gap: 14px;
+}
+.sk-launch h3 { margin: 0; font-size: 18px; font-weight: 700; }
+.sk-launch p { margin: 0; font-size: 14.5px; color: var(--muted); line-height: 1.6; }
+.sk-launch-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* In-skeleton Highlighted Delta Review UI */
+.sk-delta-bar {
+  margin: 0 0 16px; padding: 14px 16px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 45%, var(--line-strong));
+  border-left: 4px solid var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 24%, var(--panel));
+  display: flex; flex-direction: column; gap: 10px;
+}
+.sk-delta-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sk-delta-title { font: 700 15.5px var(--sans); color: var(--text); }
+.sk-delta-model { font: 500 13px var(--mono); color: var(--muted); padding: 2px 8px; border-radius: 999px; background: var(--surface); }
+.sk-delta-warn {
+  padding: 8px 10px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 48%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+  color: var(--warn); font-size: 13.5px; line-height: 1.5;
+}
+.sk-tag-add { padding: 1px 8px; border-radius: 999px; font: 700 12.5px var(--sans); background: var(--accent-soft); color: var(--accent-text); }
+.sk-tag-ok { padding: 1px 8px; border-radius: 999px; font: 700 12.5px var(--sans); background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.sk-tag-warn { padding: 1px 8px; border-radius: 999px; font: 700 12.5px var(--sans); background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.sk-delta-counts { font: 500 13.5px/1.5 var(--mono); color: var(--text); }
+.sk-delta-summary { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.55; }
+.sk-delta-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sk-facts-box {
+  border-top: 1px solid var(--line); padding-top: 10px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.sk-fact-row {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  font-size: 13.5px; line-height: 1.5; padding: 4px 8px; border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+.sk-fact-disp {
+  padding: 1px 7px; border-radius: 999px; font: 600 12px var(--sans); flex: none;
+  background: var(--accent-soft); color: var(--accent-text);
+}
+.sk-fact-disp.conflict { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.sk-fact-disp.unused, .sk-fact-disp.already_present { background: var(--surface); color: var(--muted); }
+
+/* Muted untouched neighbor / collapsed untouched runs in 只看變動 mode */
+.sk-collapsed-run {
+  display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 4px 12px;
+  padding: 4px 10px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--faint); font: 500 13px var(--sans); cursor: pointer;
+}
+.sk-collapsed-run:hover { color: var(--text); background: var(--surface); }
+.sk-para.sk-neighbor { opacity: .78; padding-top: 4px; padding-bottom: 4px; }
+.sk-para.sk-neighbor:hover { opacity: 1; }
+.sk-para.sk-delta-mod {
+  border-left: 3px solid var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 18%, transparent);
+  padding-left: 10px; margin: 6px 0;
+}
+.sk-para.sk-delta-mod.rejected { opacity: .55; border-left-color: var(--line-strong); background: transparent; }
+.sk-delta-diff {
+  margin: 8px 0 4px 36px; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 50%, var(--panel));
+  display: flex; flex-direction: column; gap: 6px; font-size: 14px;
+}
+.sk-delta-diff del { color: var(--faint); text-decoration: line-through; display: block; }
+.sk-delta-diff ins { color: var(--text); text-decoration: none; font-weight: 500; display: block; }
+.sk-delta-why { font-size: 13px; color: var(--muted); }
+.sk-delta-opbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+
+/* Proposed NEW paragraph (dashed highlight card) */
+.sk-delta-ins {
+  margin: 8px 0 8px 8px; padding: 12px 14px; border-radius: 10px;
+  border: 1.5px dashed var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 20%, var(--panel));
+  display: flex; flex-direction: column; gap: 8px;
+}
+.sk-delta-ins.accepted { border-style: solid; }
+.sk-delta-ins.rejected { opacity: .48; border-color: var(--line-strong); background: transparent; }
+.sk-delta-ins-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sk-delta-ins-say { font: 700 15.5px var(--sans); color: var(--text); flex: 1; }
+.sk-delta-links { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); padding-left: 10px; border-left: 2px solid var(--line-strong); }
+.sk-move-slot {
+  display: block; width: 100%; margin: 4px 0; padding: 6px 10px; border-radius: 6px;
+  border: 1.5px dashed var(--accent-text); background: var(--accent-soft);
+  color: var(--accent-text); font: 600 13px var(--sans); cursor: pointer; text-align: center;
+}
+
+/* Inline Delta Question card (conflict / choice / missing) */
+.sk-dq {
+  margin: 8px 0 4px 36px; padding: 12px 14px; border-radius: 10px;
+  border: 1.5px solid color-mix(in srgb, var(--warn) 65%, var(--accent-text));
+  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+  display: flex; flex-direction: column; gap: 8px;
+}
+.sk-dq.answered { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--panel)); }
+.sk-dq-q { margin: 0; font: 600 14.5px/1.55 var(--sans); color: var(--text); }
+.sk-dq-cmp {
+  display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 55%, var(--panel));
+  font-size: 13.5px; line-height: 1.5;
+}
+.sk-dq-old { color: var(--muted); }
+.sk-dq-new { color: var(--text); font-weight: 600; }
+.sk-dq-opts { display: flex; flex-direction: column; gap: 6px; }
+.sk-dq-opt {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; text-align: left;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel);
+  color: var(--text); font-size: 13.5px; cursor: pointer; transition: border-color .12s, background .12s;
+}
+.sk-dq-opt:hover { border-color: var(--accent-text); background: var(--surface); }
+.sk-dq-opt.picked { border-color: var(--accent-text); background: var(--accent-soft); font-weight: 600; }
+.sk-dq-custom { display: flex; gap: 6px; margin-top: 2px; }
+.sk-dq-custom input { flex: 1; }
+
+/* Inline Figure/Table Overview panel inside Skeleton (replaces the old left "素材" tab) */
+.sk-figov {
+  margin: 0 0 16px; padding: 14px 16px; border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.sk-figov-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.sk-figov-head h3 { margin: 0; font-size: 15.5px; font-weight: 700; }
+.sk-figov-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 55%, var(--panel)); font-size: 14px;
+}
+.sk-figov-row input { width: 15px; height: 15px; accent-color: var(--accent); flex: none; }
+.sk-figov-num { font: 700 13.5px var(--sans); color: var(--accent-text); min-width: 56px; flex: none; }
+.sk-figov-title { flex: 1; min-width: 180px; font-weight: 600; color: var(--text); }
+.sk-figov-jump {
+  padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong);
+  background: var(--panel); color: var(--accent-text); font: 600 12.5px var(--mono); cursor: pointer;
+}
+.sk-figov-jump:hover { border-color: var(--accent-text); background: var(--accent-soft); }
+
 /* threads inside detail drawer (static flow, full width) */
 .sk-drawer .sk-thread { position: static; margin: 0; max-width: 100%; box-shadow: none; }
 .sk-drawer .sk-thread.sk-active::before { display: none; }
