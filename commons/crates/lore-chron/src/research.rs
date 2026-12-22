@@ -237,6 +237,8 @@ struct File {
     links: Vec<Link>,
     topics: Vec<Topic>,
     papers: Vec<Lit>,
+    /// Stages the author called finished himself: no report takes that back.
+    closed: Vec<Stage>,
 }
 
 // ── what apps see ──────────────────────────────────────────────────────────
@@ -261,6 +263,8 @@ pub struct StageView {
     pub stage: Stage,
     pub title: String,
     pub app: String,
+    /// What happens there ([`Stage::doing`]), for the button that leads to it.
+    pub doing: String,
     /// The milestone behind it; empty when the author deleted it in L-Chron.
     pub milestone: String,
     /// 0–100.
@@ -507,6 +511,7 @@ impl Research {
                     stage: s,
                     title: m.map_or_else(|| s.title().to_string(), |m| m.title.clone()),
                     app: s.app().into(),
+                    doing: s.doing().into(),
                     milestone: m.map(|m| m.id.clone()).unwrap_or_default(),
                     pct: m.map_or(0.0, |m| pct_of(&m.progress)),
                     due: m.and_then(|m| fixed(&m.deadline, &p.anchors)),
@@ -693,12 +698,32 @@ impl Research {
 
     // progress
 
+    /// The author says a stage is finished, or that it is not after all (it starts again at 0 until
+    /// its app reports). What he calls finished stays so whatever an app reports later.
+    pub fn close(&self, pid: &str, stage: Stage, done: bool, today: NaiveDate) -> Result<()> {
+        self.edit(pid, |f| {
+            f.closed.retain(|s| *s != stage);
+            if done {
+                f.closed.push(stage);
+            }
+            Ok(())
+        })?;
+        let _lock = self.store.lock(LOCK_MS)?;
+        let mut ms = self.store.milestones(pid)?;
+        if let Some(m) = ms.iter_mut().find(|m| stage_of(m) == Some(stage)) {
+            m.progress = Progress::Manual { pct: if done { 100.0 } else { 0.0 } };
+            m.done_at = done.then(|| m.done_at.unwrap_or(today));
+            self.store.put_milestones(pid, &ms)?;
+        }
+        Ok(())
+    }
+
     /// An app says how far its stage is: the milestone's progress, `done_at` when it reaches 100,
     /// and one line in the timeline. Returns whether anything was written.
     pub fn report(&self, pid: &str, stage: Stage, r: &Report, today: NaiveDate) -> Result<bool> {
         self.path(pid)?;
         let _lock = self.store.lock(LOCK_MS)?;
-        self.read(pid)?;
+        let closed = self.read(pid)?.closed.contains(&stage);
         let mut wrote = false;
         let mut ms = self.store.milestones(pid)?;
         let mut milestone = None;
@@ -709,7 +734,7 @@ impl Research {
                 (None, Some(p)) => Some(Progress::Manual { pct: p.clamp(0.0, 100.0) }),
                 _ => None,
             };
-            if let Some(p) = next.filter(|p| *p != m.progress) {
+            if let Some(p) = next.filter(|p| !closed && *p != m.progress) {
                 if pct_of(&p) >= 100.0 && m.done_at.is_none() {
                     m.done_at = Some(today);
                 }
@@ -750,6 +775,24 @@ fn tidy(list: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stage_he_calls_finished_stays_finished() {
+        let (_d, r, id) = made(Some("2099-01-01"));
+        let at = |s: Stage| r.view(&id).unwrap().stages[s as usize].pct;
+        let half = Report { pct: Some(50.0), ..Default::default() };
+        r.report(&id, Stage::Deck, &half, day("2026-12-01")).unwrap();
+        r.close(&id, Stage::Deck, true, day("2026-12-02")).unwrap();
+        assert_eq!(at(Stage::Deck), 100.0);
+        r.report(&id, Stage::Deck, &half, day("2026-12-03")).unwrap();
+        assert_eq!(at(Stage::Deck), 100.0, "a report does not take it back");
+        r.close(&id, Stage::Deck, false, day("2026-12-04")).unwrap();
+        assert_eq!(at(Stage::Deck), 0.0);
+        r.report(&id, Stage::Deck, &half, day("2026-12-05")).unwrap();
+        assert_eq!(at(Stage::Deck), 50.0);
+        let ms = r.store().milestones(&id).unwrap();
+        assert!(ms.iter().find(|m| stage_of(m) == Some(Stage::Deck)).unwrap().done_at.is_none());
+    }
 
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()

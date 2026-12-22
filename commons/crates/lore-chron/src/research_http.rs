@@ -17,6 +17,7 @@
 //! | `PUT /api/research/{pid}/topics` | `{ term, state }`, his own word → [`View`] |
 //! | `DELETE /api/research/{pid}/topics?term=` | → [`View`] |
 //! | `PUT /api/research/{pid}/papers` | `{ id, pick }` → [`View`] |
+//! | `PUT /api/research/{pid}/stages` | `{ stage, done }`, his own word → [`View`] |
 //!
 //! An error is `{ error }` in one line he can read.
 
@@ -101,6 +102,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(at: At) -> Router<S> {
         .route("/api/research/{pid}/links", post(link).delete(unlink))
         .route("/api/research/{pid}/topics", post(put_topics).put(set_topic).delete(drop_topic))
         .route("/api/research/{pid}/papers", put(set_paper))
+        .route("/api/research/{pid}/stages", put(close))
         .layer(Extension(at))
 }
 
@@ -135,6 +137,11 @@ struct Says {
 #[derive(Deserialize)]
 struct Term {
     term: String,
+}
+#[derive(Deserialize)]
+struct Close {
+    stage: Stage,
+    done: bool,
 }
 #[derive(Deserialize)]
 struct Choice {
@@ -200,6 +207,12 @@ async fn set_paper(Extension(at): Extension<At>, Path(pid): Path<String>, Json(c
     Ok(Json(r.view(&pid)?))
 }
 
+async fn close(Extension(at): Extension<At>, Path(pid): Path<String>, Json(c): Json<Close>) -> Answer<View> {
+    let r = at.open()?;
+    r.close(&pid, c.stage, c.done, Local::now().date_naive())?;
+    Ok(Json(r.view(&pid)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +254,8 @@ mod tests {
         assert_eq!(v["topics"], json!([]));
         let (_, v) = call(&app, "PUT", &at, json!({ "keywords": ["shade", "Shade"] })).await;
         assert_eq!((&v["keywords"], &v["question"]), (&json!(["shade"]), &json!("降溫多少？")));
+        let (_, v) = call(&app, "PUT", &format!("{at}/stages"), json!({ "stage": "deck", "done": true })).await;
+        assert_eq!((&v["stages"][6]["pct"], &v["stages"][6]["doing"]), (&json!(100.0), &json!("做簡報")));
         let (st, e) = call(&app, "PUT", &format!("{at}/papers"), json!({ "id": "doi:x", "pick": "picked" })).await;
         assert_eq!((st, e["error"].is_string()), (StatusCode::NOT_FOUND, true));
     }
