@@ -46,6 +46,8 @@ pub struct Llm {
     base_url: String,
     /// Tests: these providers instead of the real engines.
     fake: Option<Arc<dyn ProviderFactory>>,
+    /// Tests: no cloud CLI of this machine either.
+    offline: bool,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -77,6 +79,7 @@ impl Llm {
             shared: home,
             base_url: env("LOREECHO_CLAUDE_BASE_URL").unwrap_or_else(|| lore_llm::claude_api::DEFAULT_BASE_URL.into()),
             fake: None,
+            offline: false,
         }
     }
 
@@ -88,6 +91,7 @@ impl Llm {
         l.shared = None;
         l.local_rt = None;
         l.keys.isolate();
+        l.offline = true;
         l.cli = Cli { bin: Some(std::env::temp_dir().join("le-no-such-claude")), config_dir: None };
         l
     }
@@ -125,6 +129,11 @@ impl Llm {
             zh_tw: lore_llm::zhtw::from_home(self.shared.as_ref()),
             ..Default::default()
         });
+        if self.offline {
+            // None would find the machine's own `agy` and its model list; an empty path names no file
+            f.agy_bin = Some(Default::default());
+            f.agy_models_file = Some(Default::default());
+        }
         f
     }
 
@@ -188,7 +197,7 @@ mod tests {
     fn chat_task_is_ask_cloud_then_local() {
         let t = Llm::task_table(None).unwrap();
         let chat = &t.task[TASK_CHAT];
-        assert_eq!(chat.default, "claude:selected");
+        assert_eq!(chat.default, "tier:balanced");
         assert_eq!(chat.fallback.as_deref(), Some("local:current"));
         assert_eq!(chat.class, Some(lore_llm::TaskClass::Ask));
         assert!(chat.agy);

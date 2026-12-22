@@ -86,7 +86,7 @@ impl Llm {
         }
     }
 
-    /// No engine at all: never the keychain, the `claude` CLI or a local server (tests).
+    /// No engine at all: never the keychain, a cloud CLI (`claude`, `agy`) or a local server (tests).
     pub fn none(home: lore_home::Home) -> Llm {
         let mut l = Llm::new(home);
         l.keys.isolate();
@@ -111,7 +111,11 @@ impl Llm {
         let base = std::env::var("SLIDECOMPOSER_CLAUDE_BASE_URL").unwrap_or_else(|_| lore_llm::claude_api::DEFAULT_BASE_URL.into());
         f.api = api_key.map(|k| ApiAccess { base_url: base, api_key: k, fallbacks: true });
         f.subscription = Some(SubscriptionAccess { cli: self.cli.clone(), cache: self.cc.clone(), allow_web: false, temp_prefix: "slidecomposer-claude".into() });
-        if !self.no_local {
+        if self.no_local {
+            // None would find the machine's own `agy` and its model list; an empty path names no file
+            f.agy_bin = Some(Default::default());
+            f.agy_models_file = Some(Default::default());
+        } else {
             // the shared default model of engine.toml, acquired from the machine's one llama-server
             let e = settings.engine.clone().unwrap_or_default();
             f.local = Some(LocalAccess { shared: self.shared.clone(), default_model: e.model, vision_model: e.vision_model, fallback_home: self.home.local_home(), zh_tw: lore_llm::zhtw::from_home(Some(&self.home)), ..Default::default() });

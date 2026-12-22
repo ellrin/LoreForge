@@ -318,8 +318,8 @@ fn note_is_tidy_and_cards_need_the_web() {
     let t = Llm::task_table(None).unwrap();
     let note = &t.task[le_server::actions::TASK_NOTE];
     assert_eq!(note.class, Some(lore_llm::TaskClass::Tidy));
-    assert_eq!(note.default, "local:current");
-    assert_eq!(note.fallback.as_deref(), Some("claude:selected"));
+    assert_eq!(note.default, "tier:balanced");
+    assert_eq!(note.fallback.as_deref(), Some("local:current"));
     // 知識建立一定要上網查: Claude with web search, never the local model
     let cards = &t.task[le_server::actions::TASK_CARDS];
     assert!(cards.needs.web);

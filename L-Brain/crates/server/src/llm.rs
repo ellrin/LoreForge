@@ -66,6 +66,8 @@ pub struct Llm {
     model: String,
     /// Tests: these providers instead of the real engines.
     fake: Option<Arc<dyn ProviderFactory>>,
+    /// Tests: no cloud CLI of this machine either.
+    offline: bool,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -99,6 +101,7 @@ impl Llm {
             external: url.map(|url| ExternalServer { url, model: env("KB_LLM_MODEL").or(file.engine.model) }),
             model,
             fake: None,
+            offline: false,
         }
     }
 
@@ -115,6 +118,7 @@ impl Llm {
         l.external = None;
         l.local_rt = None;
         l.keys.isolate();
+        l.offline = true;
         l.cli = Cli { bin: Some(std::env::temp_dir().join("kb-no-such-claude")), config_dir: None };
         l
     }
@@ -157,6 +161,11 @@ impl Llm {
             zh_tw: lore_llm::zhtw::from_home(self.shared.as_ref()),
             ..Default::default()
         });
+        if self.offline {
+            // None would find the machine's own `agy` and its model list; an empty path names no file
+            f.agy_bin = Some(Default::default());
+            f.agy_models_file = Some(Default::default());
+        }
         f
     }
 

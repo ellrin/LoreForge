@@ -31,7 +31,7 @@ fn state(root: &Path, replies: &[&str]) -> Shared {
         Llm::none()
     } else {
         let mock = Arc::new(MockProvider::new(replies.iter().map(|s| s.to_string()).collect()).named("mock:chron"));
-        Llm::with_factory(MockFactory::default().with("agy:selected", mock.clone()).with("claude:selected", mock.clone()).with("local:current", mock))
+        Llm::with_factory(MockFactory::default().with("claude:haiku", mock.clone()).with("claude:selected", mock.clone()).with("local:current", mock))
     };
     let s = AppState::new(lore_home::Home::at(root), root.join("web"), llm, None);
     s.chron.pin(root.join("chron-cache"), day());

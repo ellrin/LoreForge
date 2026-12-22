@@ -516,10 +516,8 @@ text_color = "A6A6A6"
         let ws = sc_core::Workspace::new(ws_dir, None);
         let web = crate::repo_dir().join("web");
         let home = lore_home::Home::at(home_dir);
-        let st = crate::state_at(ws, web, home);
-        if let Some(l) = llm {
-            let _ = st.llm.set(l);
-        }
+        let st = crate::state_at(ws, web, home.clone());
+        let _ = st.llm.set(llm.unwrap_or_else(|| crate::llm::Llm::none(home)));
         let app = crate::router_isolated(st.clone());
         (st, app)
     }
