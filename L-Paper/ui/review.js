@@ -739,6 +739,10 @@ const PCReview = (() => {
     const track = tb("追蹤修訂", () => setTracking(!data?.tracking), "rv-track");
     track.setAttribute("aria-pressed", String(!!data?.tracking));
     if (data?.tracking) track.prepend(el("span", "rv-dot"));
+    g(tb("改稿 ⌄", (b) => menuAt(b, [
+      ["貼上審稿意見", () => window.PCRevisionWizard?.open()],
+      ["補了資料後修訂", () => PCDraft.open({ step: "revise" })],
+    ])));
     g(track);
     g(tb("＋ 註解", () => comment()));
     const list = visibleItems(), i = list.findIndex((x) => x.key === cur);

@@ -1,4 +1,4 @@
-// Revision Wizard ("修稿精靈"):
+// 貼上審稿意見 (the revision wizard):
 // 3-step glassmorphic wizard to ingest a revision brief / Review Letter, normalize into
 // structured tasks (edit/add paragraph, table, figure with 999 placeholders), preview diffs,
 // and apply directly into `review.json` Track Changes + `todos.json`.
@@ -28,19 +28,6 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
     const st = document.createElement("style");
     st.id = "pc-revwiz-style";
     st.textContent = `
-      #pcRevWizFab {
-        position: fixed; right: 158px; bottom: 44px; z-index: 900;
-        display: inline-flex; align-items: center; gap: 7px;
-        padding: 8px 14px; border-radius: 999px; cursor: pointer;
-        font: 600 13px var(--sans, system-ui);
-        color: var(--text, #e5e7eb);
-        background: color-mix(in srgb, var(--panel, #161b26) 92%, transparent);
-        backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-        border: 1px solid var(--line-strong, rgba(255,255,255,0.16));
-        border-top: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 55%, rgba(255,255,255,0.22));
-        box-shadow: 0 10px 28px rgba(0,0,0,0.28);
-      }
-      #pcRevWizFab:hover { border-color: var(--accent-text, #60a5fa); }
       #pcRevWizOverlay {
         position: fixed; inset: 0; z-index: 1250;
         background: rgba(8, 12, 20, 0.56);
@@ -111,9 +98,11 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
         padding: 7px 14px; border-radius: 8px; cursor: pointer; font: 600 13px var(--sans, system-ui);
         border: 1px solid var(--line-strong, rgba(255,255,255,0.16));
         background: transparent; color: var(--text, #e5e7eb);
+        white-space: nowrap;
       }
+      #pcRevWizModal .rw-btn { flex: none; width: auto; }
       .rw-btn.primary {
-        background: var(--accent, #3b82f6); border-color: var(--accent, #3b82f6); color: #fff;
+        background: var(--accent, #3b82f6); border-color: var(--accent, #3b82f6); color: var(--accent-ink, #fff);
       }
       .rw-btn:disabled { opacity: 0.5; cursor: not-allowed; }
       .rw-err {
@@ -128,35 +117,22 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
     return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   }
 
-  function ensureFab() {
-    ensureStyles();
-    let fab = document.getElementById("pcRevWizFab");
-    if (!fab) {
-      fab = document.createElement("button");
-      fab.id = "pcRevWizFab";
-      fab.type = "button";
-      fab.title = "匯入修稿清單或 Review Letter，自動拆解並產生追蹤修訂建議";
-      fab.innerHTML = `<span>✦ 修稿精靈</span>`;
-      fab.addEventListener("click", openModal);
-      document.body.appendChild(fab);
-    }
-    const st = getState();
-    const paperName = st?.paper?.name || null;
-    curPaper = paperName;
-    fab.style.display = paperName ? "inline-flex" : "none";
-  }
-
   function openModal() {
     const st = getState();
-    curPaper = st?.paper?.name || curPaper;
+    curPaper = st?.paper?.name || null;
     if (!curPaper) return;
+    ensureStyles();
     modalOpen = true;
+    document.addEventListener("keydown", onKey, true);
     errMsg = "";
     renderModal();
   }
 
+  const onKey = (e) => { if (e.key === "Escape" && !busy) { e.stopPropagation(); closeModal(); } };
+
   function closeModal() {
     modalOpen = false;
+    document.removeEventListener("keydown", onKey, true);
     document.getElementById("pcRevWizOverlay")?.remove();
   }
 
@@ -248,13 +224,13 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
     if (step === 1) {
       bodyHtml += `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <span class="rw-meta">貼上修稿指示、實驗討論清單或期刊 Review Letter（缺數據的部分將自動以 <code>999</code> 標記並加入待辦清單）。</span>
+          <span class="rw-meta">缺的數據會標成 <code>999</code>，並加進實驗待辦</span>
           <label class="rw-btn" style="white-space:nowrap;">匯入 .md / .txt<input id="rwFileIn" type="file" accept=".md,.txt,.markdown" hidden></label>
         </div>
-        <textarea id="rwInput" class="rw-textarea" placeholder="貼上你的修稿清單或審稿意見…">${esc(rawText)}</textarea>
+        <textarea id="rwInput" class="rw-textarea" placeholder="貼上審稿意見或修稿清單…">${esc(rawText)}</textarea>
       `;
     } else if (step === 2) {
-      bodyHtml += `<div class="rw-meta">已拆解成 ${planItems.length} 項結構化修稿任務，勾選要產生修正建議的項目：</div>`;
+      bodyHtml += `<div class="rw-meta">${planItems.length} 項，勾選要改的</div>`;
       for (const it of planItems) {
         const checked = selectedPlanIds.has(it.id) ? "checked" : "";
         bodyHtml += `
@@ -274,7 +250,7 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
         `;
       }
     } else {
-      bodyHtml += `<div class="rw-meta">已產生 ${proposals.length} 筆 LaTeX 修正建議（套用後會進入追蹤修訂，可隨時在內文逐條接受或還原）：</div>`;
+      bodyHtml += `<div class="rw-meta">${proposals.length} 筆建議，套用後在內文逐條接受或拒絕</div>`;
       proposals.forEach((p, i) => {
         const checked = selectedPropIdx.has(i) ? "checked" : "";
         bodyHtml += `
@@ -297,19 +273,19 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
       ? `<button class="rw-btn" id="rwCancel" ${busy ? "disabled" : ""}>關閉</button>`
       : `<button class="rw-btn" id="rwBack" ${busy ? "disabled" : ""}>上一步</button>`;
     const rightBtn = step === 1
-      ? `<button class="rw-btn primary" id="rwNext" ${busy ? "disabled" : ""}>${busy ? "解析中…" : "拆解修稿任務 →"}</button>`
+      ? `<button class="rw-btn primary" id="rwNext" ${busy ? "disabled" : ""}>${busy ? "解析中…" : "下一步"}</button>`
       : step === 2
-        ? `<button class="rw-btn primary" id="rwNext" ${busy ? "disabled" : ""}>${busy ? "產生建議中…" : "產生 LaTeX 修正建議 →"}</button>`
-        : `<button class="rw-btn primary" id="rwNext" ${busy ? "disabled" : ""}>${busy ? "套用中…" : `送入追蹤修訂（${selectedPropIdx.size} 筆）`}</button>`;
+        ? `<button class="rw-btn primary" id="rwNext" ${busy ? "disabled" : ""}>${busy ? "產生建議中…" : "產生建議"}</button>`
+        : `<button class="rw-btn primary" id="rwNext" ${busy ? "disabled" : ""}>${busy ? "套用中…" : `套用 ${selectedPropIdx.size} 筆`}</button>`;
 
     ov.innerHTML = `
-      <div id="pcRevWizModal" role="dialog" aria-modal="true" aria-label="修稿精靈">
+      <div id="pcRevWizModal" role="dialog" aria-modal="true" aria-label="貼上審稿意見">
         <div class="rw-head">
-          <h2>✦ 修稿精靈</h2>
+          <h2>貼上審稿意見</h2>
           <div class="rw-steps">
-            <span class="rw-step ${step === 1 ? "active" : ""}">1. 匯入指示</span>
-            <span class="rw-step ${step === 2 ? "active" : ""}">2. 確認分派</span>
-            <span class="rw-step ${step === 3 ? "active" : ""}">3. 套用追蹤修訂</span>
+            <span class="rw-step ${step === 1 ? "active" : ""}">1 貼上</span>
+            <span class="rw-step ${step === 2 ? "active" : ""}">2 選項目</span>
+            <span class="rw-step ${step === 3 ? "active" : ""}">3 套用</span>
           </div>
           <button class="rw-btn" id="rwCloseX" ${busy ? "disabled" : ""}>✕</button>
         </div>
@@ -347,10 +323,6 @@ if (!window.PCRevisionWizard) window.PCRevisionWizard = (() => {
       else runApply();
     });
   }
-
-  // Keep FAB visibility synced with active paper.
-  setInterval(ensureFab, 900);
-  document.addEventListener("DOMContentLoaded", ensureFab);
 
   return { open: openModal, close: closeModal };
 })();

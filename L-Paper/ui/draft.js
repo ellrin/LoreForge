@@ -279,7 +279,7 @@ const PCDraft = (() => {
       if (!(await LoreShell.ask(e.currentTarget, ["重新開始？", "目前的討論會移到 draft/archive/。"], [{ label: "取消", value: null }, { label: "重新開始", value: true, danger: true, primary: true }]))) return;
       run("重新開始", async () => { const v = await call("/restart"); D.step = 0; D.group = null; D.comments = null; D.draftAnswer = null; return v; });
     };
-    if (opts?.step === "record" && !D.busy) D.step = stepIdx("record");
+    if ((opts?.step === "record" || opts?.step === "revise") && !D.busy) D.step = stepIdx(opts.step);
     await reload();
   }
 

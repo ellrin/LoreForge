@@ -1039,6 +1039,7 @@ const PCWrite = (() => {
       { group: "插入元件", icon: "list", label: "插入項目清單", kw: "itemize list bullet 項目清單 清單", disabled: !hasPaper, run: () => { const t = "\\begin{itemize}\n  \\item \n\\end{itemize}"; block(t, t.indexOf("\\item ") + 6); } },
       // Review, Table-Fix, Todos, Notation
       { group: "審閱與檢查", icon: "comment", label: "新增審閱註解", kw: "comment review 註解 審閱", disabled: !hasPaper || !window.PCReview, run: () => PCReview.comment() },
+      { group: "審閱與檢查", icon: "comment", label: "貼上審稿意見", kw: "reviewer letter revision 審稿意見 改稿 修稿", disabled: !hasPaper || !window.PCRevisionWizard, run: () => PCRevisionWizard.open() },
       { group: "審閱與檢查", icon: "pen", label: inReview ? "切換回寫作模式" : "切換至追蹤修訂模式", kw: "review mode track changes 修訂 寫作 模式", disabled: !hasPaper || !window.PCReview, run: () => PCReview.setMode(inReview ? "write" : "review") },
       { group: "審閱與檢查", icon: "spark", label: "表格一鍵修正排版", kw: "table fix format 表格 一鍵修正 排版", disabled: !hasPaper || !window.PCTable?.runFixActive, run: () => PCTable.runFixActive() },
       { group: "審閱與檢查", icon: "cards", label: "開啟實驗待補清單", kw: "todos experiment 待補 實驗 清單", disabled: !hasPaper || !window.PCTodos, run: () => PCTodos.open() },
