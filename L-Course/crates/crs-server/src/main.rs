@@ -39,7 +39,7 @@ async fn main() {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "ellrin".into());
 
-    let packs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+    let packs_dir = crs_server::packs_dir(&store_dir, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs"));
     let log_dir = dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("LoreForge/course/logs");

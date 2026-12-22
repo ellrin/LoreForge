@@ -22,7 +22,7 @@
   ```sh
   cd L-Course && cargo run --offline -p crs-server -- --mock --port 7910
   ```
-- **後端啟動（Live 模式，直接編譯 `L-Course/packs/` 真實 24 關＋白名單 CLI＋本地存檔）**：
+- **後端啟動（Live 模式，讀 `private/LoreCourse/packs/`，沒有才用 `L-Course/packs/` 的三關範例＋白名單 CLI＋本地存檔）**：
   ```sh
   cd L-Course && cargo run --offline -p crs-server -- --port 7910
   ```
@@ -30,14 +30,14 @@
   - `L-Course/contracts/types.ts`（完整 TypeScript 型別，與 Rust `crs-core::schema` 100% 同步）
   - `L-Course/contracts/openapi.yaml`（全部 REST + SSE 端點）
   - `L-Course/contracts/fixtures/`（`world-response.json`、`scholar-reply.json` 離線樣本）
-- **真實課程包供應**：`GET /api/districts/k8s-campaign`（14 棟建築 / 107 詞條）、`GET /api/districts/kuberay-campaign`（10 棟建築 / 51 詞條）、`GET /api/packs/*`（`Cache-Control: no-cache`）。
+- **真實課程包供應**：`GET /api/districts/k8s-campaign`（範例：3 棟建築 / 35 詞條）、`GET /api/packs/*`（`Cache-Control: no-cache`）。
 
 ## 已完成後端里程碑與實測驗收紀錄（2026-12-20）
 
 1. **M1–M3 基礎骨架、凍結契約、原子儲存與衛生腳本**
    - 建立 `L-Course/` Cargo Workspace（`crs-core`, `crs-server`, `crs-cli`）、`private-example/LoreCourse/`、`scripts/hygiene-check.sh`、`LogRotator`（50 MiB / 7 天上限）、`<4KB` `summary.json` 生成器與樂觀鎖原子寫檔。
 2. **M4 12 道公理 DAG 門禁、KubeRay 24 關無痛移植與白名單 CLI**
-   - 已無損移植全部 44 個 JSON 課程檔至 `L-Course/packs/`。
+   - `L-Course/packs/` 只放一門三關的範例課；作者自己的完整課程在 `private/LoreCourse/packs/`（有就優先使用）。
    - `crs-cli validate` 實測結果：
      - `k8s-campaign`（14 建築、107 詞條）：**12 道門禁 PASS（0 訊息）**
      - `kuberay-campaign`（10 建築、51 詞條）：**12 道門禁 PASS（0 訊息）**

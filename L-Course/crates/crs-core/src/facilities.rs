@@ -128,10 +128,10 @@ pub struct DataCenterMissionEntry {
 
 const K8S: &str = "k8s-campaign";
 const KUBERAY: &str = "kuberay-campaign";
-const KELSEY: (&str, &str) = ("master-kelsey", "Kelsey Hightower");
-const BRENDAN: (&str, &str) = ("master-brendan", "Brendan Burns");
-const ION: (&str, &str) = ("master-ion", "Ion Stoica");
-const TEDRAKE: (&str, &str) = ("master-tedrake", "Russ Tedrake");
+const TOWER: (&str, &str) = ("master-tower", "塔台教授");
+const CAPSULE: (&str, &str) = ("master-capsule", "艙位教授");
+const FLUX: (&str, &str) = ("master-flux", "流光教授");
+const ORBIT: (&str, &str) = ("master-orbit", "軌跡教授");
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|&value| value.to_owned()).collect()
@@ -182,9 +182,9 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             grid_width: 20,
             grid_depth: 16,
             resident_npcs: vec![
-                npc(KELSEY, "Kubernetes 控制平面與宣告架構大師", Master, &[K8S], Some("bay-a-control")),
-                npc(BRENDAN, "容器調度、自癒與分散式架構大師", Master, &[K8S], Some("bay-b-pods")),
-                npc(ION, "KubeRay 與分散式 AI 算力架構大師", Master, &[KUBERAY, "ai-cluster-infra"], Some("bay-e-kuberay")),
+                npc(TOWER, "Kubernetes 控制平面與宣告架構大師", Master, &[K8S], Some("bay-a-control")),
+                npc(CAPSULE, "容器調度、自癒與分散式架構大師", Master, &[K8S], Some("bay-b-pods")),
+                npc(FLUX, "KubeRay 與分散式 AI 算力架構大師", Master, &[KUBERAY, "ai-cluster-infra"], Some("bay-e-kuberay")),
                 npc(("senior-kai", "阿凱"), "資深維運工程師", Senior, &[K8S], Some("bay-d-network")),
                 npc(("junior-an", "小安"), "菜鳥工程師（故障任務觸發）", Junior, &[K8S, KUBERAY], Some("bay-a-control")),
             ],
@@ -200,8 +200,8 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             grid_width: 16,
             grid_depth: 12,
             resident_npcs: vec![
-                npc(("master-karpathy", "Andrej Karpathy"), "深度學習與大型語言模型主講人", Master, &["llm-architecture", "llm-systems"], None),
-                npc(TEDRAKE, "控制理論與動力學數學教授", Master, &["robotics-control"], None),
+                npc(("master-gradient", "梯度教授"), "深度學習與大型語言模型主講人", Master, &["llm-architecture", "llm-systems"], None),
+                npc(ORBIT, "控制理論與動力學數學教授", Master, &["robotics-control"], None),
             ],
         },
         CampusFacility {
@@ -215,8 +215,8 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             grid_width: 24,
             grid_depth: 18,
             resident_npcs: vec![
-                npc(TEDRAKE, "控制與剛體動力學大師", Master, &["robotics-control"], None),
-                npc(("master-hutter", "Marco Hutter"), "足式機器人與 Sim-to-Real 大師", Master, &["robotics-control"], None),
+                npc(ORBIT, "控制與剛體動力學大師", Master, &["robotics-control"], None),
+                npc(("master-gait", "步態教授"), "足式機器人與 Sim-to-Real 大師", Master, &["robotics-control"], None),
             ],
         },
         CampusFacility {
@@ -244,9 +244,9 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             grid_width: 18,
             grid_depth: 14,
             resident_npcs: vec![
-                npc(("master-piaget", "Jean Piaget"), "兒童認知發展階段大師", Master, &["child-development"], None),
-                npc(("master-vygotsky", "Lev Vygotsky"), "語言發展與鷹架學習理論大師", Master, &["child-development", "psychology-core"], None),
-                npc(("master-kahneman", "Daniel Kahneman"), "認知心理學與決策研究大師", Master, &["psychology-core"], None),
+                npc(("master-blocks", "積木教授"), "兒童認知發展階段大師", Master, &["child-development"], None),
+                npc(("master-scaffold", "鷹架教授"), "語言發展與鷹架學習理論大師", Master, &["child-development", "psychology-core"], None),
+                npc(("master-bias", "直覺教授"), "認知心理學與決策研究大師", Master, &["psychology-core"], None),
             ],
         },
         CampusFacility {
@@ -260,8 +260,8 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             grid_width: 16,
             grid_depth: 14,
             resident_npcs: vec![
-                npc(("master-sartre", "Jean-Paul Sartre"), "存在主義哲學家", Master, &["posthuman-philosophy"], None),
-                npc(("master-haraway", "Donna Haraway"), "後人類與賽博格理論學者", Master, &["posthuman-philosophy"], None),
+                npc(("master-choice", "抉擇教授"), "存在主義哲學家", Master, &["posthuman-philosophy"], None),
+                npc(("master-cyborg", "義體教授"), "後人類與賽博格理論學者", Master, &["posthuman-philosophy"], None),
             ],
         },
     ]
@@ -364,11 +364,11 @@ impl MissionStage {
     fn into_entry(self, pack_id: &str) -> Option<DataCenterMissionEntry> {
         // Docker side missions share order numbers with the first two main missions.
         let (bay_id, (master_id, master_name)) = match (pack_id, self.is_side, self.order) {
-            (KUBERAY, _, _) => ("bay-e-kuberay", ION),
-            (K8S, true, _) | (K8S, _, 4..=5) => ("bay-b-pods", BRENDAN),
-            (K8S, _, 1..=3) => ("bay-a-control", KELSEY),
-            (K8S, _, 6..=9) => ("bay-c-deploy", BRENDAN),
-            (K8S, _, 10..=12) => ("bay-d-network", KELSEY),
+            (KUBERAY, _, _) => ("bay-e-kuberay", FLUX),
+            (K8S, true, _) | (K8S, _, 4..=5) => ("bay-b-pods", CAPSULE),
+            (K8S, _, 1..=3) => ("bay-a-control", TOWER),
+            (K8S, _, 6..=9) => ("bay-c-deploy", CAPSULE),
+            (K8S, _, 10..=12) => ("bay-d-network", TOWER),
             _ => return None,
         };
 
@@ -514,67 +514,15 @@ mod tests {
     }
 
     #[test]
-    fn real_missions_are_sorted_and_assigned_to_all_five_bays() {
+    fn example_missions_are_sorted_and_have_a_bay_and_a_master() {
         let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
         let missions = load_datacenter_missions_from_packs(&packs);
-        assert_eq!(missions.len(), 24);
-        let (k8s, kuberay) = missions.split_at(14);
-        assert!(k8s.iter().all(|m| m.pack_id == K8S));
-        assert_eq!(kuberay.len(), 10);
-        assert!(kuberay.iter().all(|m| m.pack_id == KUBERAY));
-        for pack in [k8s, kuberay] {
-            assert!(pack.is_sorted_by(|a, b| (a.order, &a.stage_id) < (b.order, &b.stage_id)));
-        }
-
-        let mut counts = std::collections::BTreeMap::new();
+        assert_eq!(missions.iter().map(|m| m.order).collect::<Vec<_>>(), [1, 2, 3]);
         for m in &missions {
-            *counts
-                .entry((
-                    m.bay_id.as_str(),
-                    m.master_id.as_str(),
-                    m.master_name.as_str(),
-                ))
-                .or_insert(0) += 1;
+            assert_eq!((m.pack_id.as_str(), m.bay_id.as_str(), m.master_id.as_str()), (K8S, "bay-a-control", "master-tower"));
             assert!(!m.concepts.is_empty());
-            assert_eq!(
-                m.concepts.iter().collect::<HashSet<_>>().len(),
-                m.concepts.len()
-            );
+            assert_eq!(m.concepts.iter().collect::<HashSet<_>>().len(), m.concepts.len());
         }
-        assert_eq!(
-            counts,
-            std::collections::BTreeMap::from([
-                (("bay-a-control", "master-kelsey", "Kelsey Hightower"), 3),
-                (("bay-b-pods", "master-brendan", "Brendan Burns"), 4),
-                (("bay-c-deploy", "master-brendan", "Brendan Burns"), 4),
-                (("bay-d-network", "master-kelsey", "Kelsey Hightower"), 3),
-                (("bay-e-kuberay", "master-ion", "Ion Stoica"), 10),
-            ])
-        );
-        let side = &k8s[1];
-        assert!(side.is_side);
-        assert_eq!(side.stage_id, "k8s-side-docker-isolation");
-        assert_eq!(side.bay_id, "bay-b-pods");
-        assert_eq!(
-            side.concepts,
-            [
-                "docker",
-                "virtual-machine",
-                "linux-namespaces",
-                "linux-cgroups",
-                "container-vs-vm",
-                "port-mapping-flag",
-                "volume-mount-flag"
-            ]
-        );
-        assert_eq!(
-            kuberay[1].prerequisites,
-            [
-                "def_kuberay_operator",
-                "def_crd",
-                "lemma_operator_extensibility"
-            ]
-        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { campus } from "./campus";
 /** 先猜再看：老師講答案之前，先讓學習者押一個答案。猜錯的地方記得最牢。 */
 export interface PredictChoice { kind: "choice"; id: string; question: string; options: string[]; answer: number; explanation: string }
 export interface PredictSketch {
@@ -18,6 +19,7 @@ const choice = (id: string, question: string, options: string[], answer: number,
 
 /** 課 → 第幾段開講之前先猜。 */
 export const PREDICTIONS: Record<string, Record<number, Predict>> = {
+  ...campus.predictions,
   "math-robotics-pid": {
     1: {
       kind: "sketch", id: "pid-kp", question: "只用比例增益 Kp 推，關節角度會怎麼變化？畫畫看。",
@@ -55,16 +57,6 @@ export const PREDICTIONS: Record<string, Record<number, Predict>> = {
     1: choice("motor-hold", "機器人蹲著不動十分鐘，沒有做功，馬達會怎樣？", ["會涼下來", "會發燙", "和走路時一樣"], 1,
       "會發燙。撐住重力要持續出力矩，就要持續通電流，I²R 全部變成熱。"),
   },
-  "doc-k8s-01": {
-    3: choice("k8s-entry", "kubectl 送出一個新部署，最先收到的是誰？", ["要執行它的那台工作節點", "kube-scheduler", "kube-apiserver"], 2,
-      "一律是 kube-apiserver。先驗證、寫進 etcd，其他元件才各自看到並動手。"),
-    4: choice("k8s-start", "排程器選好節點之後，是誰把容器啟動起來？", ["kube-scheduler 自己", "那台節點上的 kubelet", "etcd"], 1,
-      "kubelet。排程器只做決定並寫下來，每台節點的 kubelet 看到指派給自己的 Pod 才動手。"),
-  },
-  "doc-kr-01": {
-    2: choice("kr-crd", "只裝了 RayCluster 的 CRD，提交 YAML 之後會出現幾個 Pod？", ["Head 和所有 Worker", "只有 Head", "一個都沒有"], 2,
-      "一個都沒有。CRD 只讓叢集認得這個名詞，還需要一個控制器去實現它。"),
-  },
   "doc-paper-robotics-control-survey": {
     1: choice("rob-kick", "ZMP 機器人走路時被用力踢一腳，會怎樣？", ["立刻跨一步站穩", "多半會倒", "停下來等待"], 1,
       "多半會倒。軌跡是事先算好的，沒有重新規劃落腳點的能力；這正是 MPC 要解決的。"),
@@ -76,7 +68,7 @@ export const PREDICTIONS: Record<string, Record<number, Predict>> = {
 /** 課程包的課：第一課在講到答案的那一段前問；其餘從自己的測驗拿最後一題，開頭先猜。 */
 export function guessesOf(id: string, quizzes: Array<Omit<PredictChoice, "kind">>): Record<number, Predict> {
   if (/^doc-k8s-01/.test(id)) return { 5: PREDICTIONS["doc-k8s-01"][3], 8: PREDICTIONS["doc-k8s-01"][4] };
-  if (/^doc-kr-01/.test(id)) return PREDICTIONS["doc-kr-01"];
+  if (/^doc-kr-01/.test(id)) return PREDICTIONS["doc-kr-01"] ?? {};
   const last = quizzes[quizzes.length - 1];
   return last ? { 1: { kind: "choice", ...last } } : {};
 }

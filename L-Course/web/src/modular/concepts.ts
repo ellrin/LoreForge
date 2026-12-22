@@ -1,3 +1,4 @@
+import { campus } from "./campus";
 import type { DocSeminarLesson } from "./lectureSeminars";
 
 export type QuestionKind = "what" | "relation" | "apply";
@@ -12,80 +13,11 @@ export interface ConceptCard {
 
 type QA = [question: string, answer: string];
 /** 名稱、一句話、三種問法：它是什麼 / 和誰有關 / 換個情境會怎樣。 */
-type Def = [term: string, summary: string, what: QA, relation: QA, apply: QA];
+export type Def = [term: string, summary: string, what: QA, relation: QA, apply: QA];
 
 /** What finishing a stage or a lecture teaches. The review asks these back when L-Brain says they are due. */
 const TAUGHT: Record<string, Def[]> = {
-  "k8s-01-why-k8s-architecture": [
-    ["kube-scheduler", "替還沒有落腳處的 Pod 挑一台工作節點。",
-      ["kube-scheduler 負責做哪個決定？它自己會啟動容器嗎？", "它只決定新 Pod 要放到哪台節點，並把結果交給 kube-apiserver 記下來；真正啟動容器的是該節點的 kubelet。"],
-      ["cordon 一台節點，影響的是 kube-scheduler 還是 kubelet？", "影響 kube-scheduler：這台節點不再被選中。已經在上面跑的 Pod 照常由 kubelet 管理，不會因此被趕走。"],
-      ["新 Pod 一直停在 Pending，Events 說 CPU 不足。重啟 kubelet 有用嗎？", "沒有用。Pending 表示排程器找不到放得下它的節點，要調低 requests、釋出資源或加節點。"]],
-    ["kubelet", "駐守在每台節點上、把指派給自己的 Pod 跑起來並回報狀態的代理程式。",
-      ["一台節點顯示 NotReady，代表誰沒有回報？", "該節點的 kubelet 沒有按時回報心跳；可能是 kubelet 停了、機器掛了，或網路斷了。"],
-      ["kubelet 怎麼知道自己該跑哪些 Pod？", "它向 kube-apiserver 監看「已指派給本節點」的 Pod，不會直接讀 etcd，也不聽 kube-scheduler 的指令。"],
-      ["控制平面全部停機十分鐘，節點上原本的服務會跟著停嗎？", "不會。kubelet 會讓已經在跑的容器繼續運作；停掉的是新的排程、變更與跨節點的自癒。"]],
-  ],
-  "k8s-02-yaml-declarative-apply": [
-    ["宣告式管理", "只說最後要長什麼樣子，由控制迴圈把現況拉過去。",
-      ["宣告式和命令式最大的差別是什麼？", "命令式下的是一個個動作；宣告式記下期望狀態，由系統持續比對並修正，所以重複套用也會得到同樣的結果。"],
-      ["為什麼用 kubectl scale 改過的副本數，之後會被同事的 apply 蓋掉？", "因為 YAML 裡寫的才是期望狀態。YAML 沒有跟著改，下一次 apply 就把線上拉回檔案裡的數字。"],
-      ["半夜有人手動改了線上設定救火，隔天你要怎麼收尾？", "把同樣的改動寫回 Git 裡的 YAML，先 diff 確認一致，再 apply；否則下次部署就會把救火的改動洗掉。"]],
-  ],
-  "k8s-03-kubectl-debug-triangle": [
-    ["Events 與 logs 的分工", "Events 說平台做了什麼，logs 說程式自己說了什麼。",
-      ["什麼時候該先看 describe 的 Events，而不是 logs？", "容器還沒跑起來的時候，例如 Pending 或 ImagePullBackOff：程式沒執行過，自然沒有 logs。"],
-      ["ImagePullBackOff 和 CrashLoopBackOff，卡住的位置差在哪裡？", "前者連映像檔都拉不下來，屬於平台層，看 Events；後者容器啟動過又退出，看 logs --previous。"],
-      ["Pod 是 Running，但使用者一直收到 500。你從哪裡開始查？", "平台層已經沒事，先看應用程式的 logs；describe 只能幫你確認探針和重啟次數。"]],
-  ],
-  "k8s-04-pod-anatomy": [
-    ["Pod", "K8s 調度的最小單位，裡面的容器共用網路和儲存空間。",
-      ["同一個 Pod 裡的兩個容器，為什麼可以用 localhost 互相連線？", "它們共用同一個 Network Namespace，也就是同一個 IP 和同一組埠，因此兩個容器不能用同一個埠號。"],
-      ["Pod 和 Sidecar 是什麼關係？", "Sidecar 是和主程式放在同一個 Pod 的輔助容器，跟主程式同生共死，共用網路和 Volume。"],
-      ["有人想把網站和資料庫放進同一個 Pod「比較快」。問題在哪裡？", "兩者會被綁著一起擴縮和重啟：網站要三份，資料庫也變三份。生命週期不同的東西應該分成不同的 Pod。"]],
-  ],
-  "k8s-05-pod-resources-oom": [
-    ["requests 與 limits", "requests 決定排得進哪台機器，limits 是執行時的硬上限。",
-      ["requests 和 limits 各由誰使用、用在什麼時候？", "requests 給 kube-scheduler 排程時計算空位；limits 由節點核心的 cgroups 在執行時強制。"],
-      ["超過 CPU limit 和超過 memory limit，下場有什麼不同？", "CPU 超標只會被限速變慢；記憶體超標會被 OOM Killer 終止，Exit Code 137。"],
-      ["把 requests 設得很低、limits 設得很高，會有什麼風險？", "排程器以為每個 Pod 都很省，會塞太多到同一台；大家同時用滿時，節點記憶體不夠就開始驅逐或砍 Pod。"]],
-  ],
-  "side-docker-isolation": [
-    ["Namespace 與 cgroups", "Namespace 管看得到什麼，cgroups 管用得到多少。",
-      ["容器和虛擬機最根本的差別是什麼？", "容器共用主機的核心，只靠 Namespace 隔離視野、cgroups 限制用量；虛擬機則有自己的一套核心。"],
-      ["K8s 的 memory limit 最後是由哪個核心機制執行？", "cgroups。kubelet 透過容器執行環境把 limit 寫進該容器的 cgroup，超過就由核心處理。"],
-      ["容器裡的 ps 只看得到自己，代表它不會拖慢隔壁的容器嗎？", "不代表。看不到是 Namespace 的效果；沒有設 cgroups 上限的話，它照樣可以把 CPU 搶光。"]],
-  ],
-  "k8s-07-replicaset-healing-scale": [
-    ["ReplicaSet 與 Label Selector", "用標籤數出現在有幾個副本，多退少補。",
-      ["ReplicaSet 怎麼認出哪些 Pod 是自己的？", "靠 Label Selector 比對標籤，不看 Pod 的名字。"],
-      ["ReplicaSet 和 Service 都用 Label Selector，目的有什麼不同？", "ReplicaSet 用它計算副本數；Service 用它決定流量要送給誰。"],
-      ["把一個正在跑的 Pod 的標籤改掉，會發生什麼事？", "它脫離 ReplicaSet 的計數，ReplicaSet 會補一個新的；原本那個繼續跑但沒人管。這招常用來把問題 Pod 留下來查。"]],
-  ],
-  "k8s-08-deployment-rolling-update": [
-    ["滾動升級", "新副本就緒一個，才下架一個舊副本。",
-      ["新版一直沒有通過 Readiness Probe，服務為什麼沒有中斷？", "沒就緒的 Pod 不會被加入流量，舊副本也不會繼續被下架，升級停在原地等。"],
-      ["Deployment 和 ReplicaSet 是什麼關係？", "每個版本對應一個 ReplicaSet；Deployment 負責在它們之間搬副本，所以回滾只是把副本搬回舊的那個。"],
-      ["Readiness Probe 只檢查「程序有在跑」，新版卻連不上資料庫。滾動升級保護得了你嗎？", "保護不了。探針會通過，壞掉的新版照樣接流量。探針要檢查「真的能服務」才有用。"]],
-  ],
-  "k8s-10-service-clusterip-endpoints": [
-    ["Service 與 Endpoints", "Service 給固定入口，Endpoints 是背後此刻健康的 Pod 清單。",
-      ["Service 的 Endpoints 是空的，最先檢查哪兩件事？", "Service 的 selector 和 Pod 的 labels 是否完全一致，以及 Pod 是否通過 Readiness Probe。"],
-      ["Pod 重建後 IP 變了，為什麼呼叫端不用改？", "呼叫端連的是 Service 的 ClusterIP 或名稱；Endpoints 會自動換成新 Pod 的 IP。"],
-      ["Pod 全部 Running，Endpoints 卻只有一半。可能是什麼原因？", "另一半沒有通過 Readiness Probe。Running 只代表容器在跑，不代表準備好接流量。"]],
-  ],
-  "k8s-12-coredns-microservices": [
-    ["CoreDNS 服務名稱", "把服務名稱翻譯成 ClusterIP；短名稱只在同一個 Namespace 有效。",
-      ["從別的 Namespace 呼叫 data 裡的 db-svc，名稱要怎麼寫？", "db-svc.data，或完整的 db-svc.data.svc.cluster.local。"],
-      ["DNS 名稱、ClusterIP、Endpoints 三者怎麼接在一起？", "名稱由 CoreDNS 解析成 ClusterIP，連到 ClusterIP 的流量再依 Endpoints 分給健康的 Pod。"],
-      ["名稱解析成功，但連線逾時。問題還在 DNS 嗎？", "不在。DNS 已經完成它的工作，往下查 Endpoints 是否為空、埠號是否正確、有沒有網路政策擋住。"]],
-  ],
-  "ray-01-operator-cluster": [
-    ["Operator Pattern", "CRD 教 K8s 認識新物件，控制器負責讓它成真。",
-      ["只裝了 RayCluster 的 CRD、沒裝 Operator，提交 YAML 會怎樣？", "會被接受並存進 etcd，但不會有任何 Pod 出現，因為沒有人在調和它。"],
-      ["Operator 和內建的 Deployment 控制器有什麼相同的地方？", "都是同一種控制迴圈：監看物件、比較期望與現況、動手補上差距；差別只在它懂的是哪個領域。"],
-      ["你手動刪掉一個 Ray GPU Worker Pod，接著會發生什麼事？", "KubeRay Operator 發現數量比 RayCluster 寫的少，自動補一個。真的要減少，得改 RayCluster 的規格。"]],
-  ],
+  ...campus.taught,
   "rob-01-brain-rl-jax": [
     ["Domain Randomization", "訓練時故意讓模擬世界每次都不一樣，逼策略學會適應。",
       ["為什麼模擬器裡走得很順，上真機卻打滑？", "模擬的摩擦、延遲、重量都是固定的理想值；策略只學會了那一個世界，真實地板落在它沒見過的範圍。"],
@@ -121,22 +53,6 @@ const TAUGHT: Record<string, Def[]> = {
       ["同一段路用兩倍速度飛完，只看阻力，總能量變成幾倍？", "4 倍。功率 8 倍，但時間只有一半。"]],
   ],
   // ── 講堂 ──
-  "doc-k8s-01": [
-    ["kube-apiserver", "控制平面唯一的入口，所有讀寫都經過它。",
-      ["為什麼不能繞過 kube-apiserver 直接改 etcd？", "身分驗證、授權和格式檢查都在這裡；繞過它，壞資料會直接成為整個叢集的真相，也沒有紀錄可查。"],
-      ["kube-apiserver 和 etcd 怎麼分工？", "kube-apiserver 把關並提供 API，本身不保存狀態；etcd 只負責可靠地保存，而且只有 kube-apiserver 會直接讀寫它。"],
-      ["kube-apiserver 暫時連不上，使用者正在用的網站會馬上斷線嗎？", "不會。已經在跑的容器和流量轉發照舊，斷的是變更、排程和自癒。"]],
-    ["etcd", "保存整個叢集期望狀態與現況的資料庫。",
-      ["etcd 裡存的是什麼？", "所有 K8s 物件的狀態，例如 Deployment 要幾個副本、Pod 被指派到哪台節點。"],
-      ["為什麼 etcd 通常放三台或五台，而不是兩台？", "它要過半數同意才能寫入。兩台壞一台就停擺；三台可以壞一台，五台可以壞兩台。"],
-      ["整個叢集要搬家或重建，最重要的備份是哪一份？", "etcd 的快照（或 Git 裡完整的 YAML）加上應用程式自己的資料；節點本身可以隨時重裝。"]],
-  ],
-  "doc-kr-01": [
-    ["CRD", "替 Kubernetes API 註冊一種新的物件和它的欄位。",
-      ["CRD 自己會建立 Pod 嗎？", "不會。它只讓 kube-apiserver 認得、檢查並保存新物件；動手的是對應的控制器。"],
-      ["CRD 和 Operator 是什麼關係？", "CRD 定義「能說什麼」，Operator 的控制器負責「說了之後做到」。兩者合起來才是 Operator Pattern。"],
-      ["YAML 裡把欄位名打錯，會在哪一關被擋下來？", "提交給 kube-apiserver 的時候，依 CRD 的 schema 檢查；控制器還沒看到它。"]],
-  ],
   "doc-paper-robotics-control-survey": [
     ["ZMP", "讓地面反力的作用點留在腳掌範圍內，機器人就不會翻。",
       ["ZMP 步行為什麼總是彎著膝蓋慢慢走？", "它假設腳掌平貼地面、重心高度固定，才能把動力學化簡成線性倒單擺，因此不能騰空，也不敢大動作。"],

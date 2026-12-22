@@ -1,3 +1,4 @@
+import { campus } from "./campus";
 export type ItemCategory = "artifact" | "blueprint" | "cyberware" | "consumable";
 
 export interface CatalogItem {
@@ -231,55 +232,10 @@ export const PROFESSION_OUTFITS: ProfessionOutfit[] = [
 ];
 
 export const DISTRICT_DIALOGUES: Record<string, NpcDialogueScenario> = {
-  "k8s-campaign": {
-    districtId: "k8s-campaign",
-    scholarId: "lin-architect",
-    speakerName: "林深",
-    speakerRole: "控制平面架構師",
-    openingPrompt:
-      "先別急著動手修節點。半夜三點有十台伺服器同時在跑服務，其中一台程式中止、另一台負載飆高——在 Kubernetes 裡，你該先對哪個角色下達指令？",
-    contextBoardTitle: "多機維運現況",
-    contextBoardLines: [
-      "node-01  運行中（正常承接流量）",
-      "node-02  程式異常中止（需要立刻補救）",
-      "node-03  負載偏高（不應再塞入新程式）",
-      "問題：工程師用 kubectl 送出的請求，第一步由誰統一驗證並寫入狀態？",
-    ],
-    options: [
-      {
-        id: "opt-apiserver",
-        label: "送到控制平面的 kube-apiserver，驗證後寫入 etcd 再交給排程元件",
-        outcome: "correct",
-        reply:
-          "完全正確。所有 kubectl 指令都不直接碰工作節點，而是經過唯一入口 kube-apiserver 驗證並記進 etcd，再由 kube-scheduler 挑選空閒節點、交給節點上的 kubelet 啟動程式。手冊中的核心詞彙已解碼。",
-        decodesTerms: ["control-plane", "kube-apiserver", "etcd", "kube-scheduler", "kubelet"],
-        grantsItemId: "blueprint-protocol-slate",
-        citation: {
-          label: "Kubernetes 控制平面調度架構 p.12",
-          url: "http://127.0.0.1:7890/open?sha=k8s-arch-v1&page=12",
-        },
-      },
-      {
-        id: "opt-direct-worker",
-        label: "直接連線到故障的 node-02，讓那台機器上的 kubelet 自己決定怎麼搬家",
-        outcome: "wrong",
-        reply:
-          "單一台工作節點上的 kubelet 看不到其他九台機器的負載全貌，也沒辦法替整個叢集寫入全域狀態。試著回到「誰負責決策、誰負責執行」這條界線再想一次。",
-        decodesTerms: ["worker-node"],
-      },
-      {
-        id: "opt-etcd-direct",
-        label: "直接手動修改 etcd 資料庫，跳過中間層比較快",
-        outcome: "partial",
-        reply:
-          "你記住了狀態最後保存在 etcd，但實務上絕不讓開發者繞過總入口直接改寫 etcd，否則會失去權限驗證與格式檢查。負責擋在最前面統一把關的是哪個元件？",
-        decodesTerms: ["etcd"],
-      },
-    ],
-  },
+  ...campus.dialogues,
   "robotics-control": {
     districtId: "robotics-control",
-    scholarId: "hutter-mentor",
+    scholarId: "gait-mentor",
     speakerName: "周衡",
     speakerRole: "機器人控制導師",
     openingPrompt:
@@ -320,80 +276,10 @@ export const DISTRICT_DIALOGUES: Record<string, NpcDialogueScenario> = {
       },
     ],
   },
-  "kuberay-campaign": {
-    districtId: "kuberay-campaign",
-    scholarId: "ray-captain",
-    speakerName: "陳曜",
-    speakerRole: "算力港灣領航員",
-    openingPrompt:
-      "當你送出一份 RayCluster YAML 時，是誰持續比對實際 Pod 與期望規格、在 Worker 掉線時自動補齊？",
-    contextBoardTitle: "RayCluster 宣告式調度",
-    contextBoardLines: [
-      "RayCluster 規格：定義 Head 節點與 Worker 群組期望副本數",
-      "五大標準埠：6379 GCS / 8265 Dashboard / 10001 Client / 8000 Serve / 8080 Metrics",
-    ],
-    options: [
-      {
-        id: "opt-reconcile",
-        label: "KubeRay Operator 的 Reconcile 迴圈持續將現況收斂至期望狀態",
-        outcome: "correct",
-        reply:
-          "沒錯。這就是 Operator Pattern 的核心：把分散式算力維運經驗寫進控制迴圈，任何 Worker 掉線都能自動補齊。",
-        decodesTerms: ["control-plane", "kube-apiserver"],
-        grantsItemId: "blueprint-protocol-slate",
-      },
-      {
-        id: "opt-manual-pod",
-        label: "由 Dashboard 網頁手動點按鈕一台一台啟動",
-        outcome: "wrong",
-        reply:
-          "Dashboard（8265 埠）主要用來觀測叢集與工作進度，真正負責自動補齊與伸縮的是背後的 Operator 控制迴圈。",
-      },
-    ],
-  },
 };
 
 export const DISTRICT_MANUAL_ENTRIES: Record<string, ManualEntry[]> = {
-  "k8s-campaign": [
-    {
-      termId: "control-plane",
-      title: "控制平面（Control Plane）",
-      summary: "整個叢集的大腦，負責接收指令、保存狀態與做出排程決策，不跑一般對外應用。",
-      keyRelation: "對應機房左側藍色中樞機櫃，與右側工作節點嚴格分工。",
-      unlockedByDefault: true,
-    },
-    {
-      termId: "worker-node",
-      title: "工作節點（Worker Node）",
-      summary: "提供 CPU 與記憶體算力，實際執行你部署的應用程式容器。",
-      keyRelation: "對應機房右側琥珀色機櫃群，故障時需先隔離再遷移負載。",
-      unlockedByDefault: true,
-    },
-    {
-      termId: "kube-apiserver",
-      title: "總入口（kube-apiserver）",
-      summary: "叢集唯一的對外窗口，所有 kubectl 請求與內部元件通訊都必須經過它驗證。",
-      keyRelation: "位於 kubectl 與 etcd 之間，防止未驗證的狀態寫入。",
-    },
-    {
-      termId: "etcd",
-      title: "狀態資料庫（etcd）",
-      summary: "高可用鍵值資料庫，持久化保存整個叢集的期望規格與當前狀態。",
-      keyRelation: "只由 kube-apiserver 讀寫，確保叢集重啟後狀態不遺失。",
-    },
-    {
-      termId: "kube-scheduler",
-      title: "排程器（kube-scheduler）",
-      summary: "持續監看尚未指派節點的新任務，依資源與約束挑選最適合的工作節點。",
-      keyRelation: "決策完成後寫回 apiserver，不會直接登入節點啟動程式。",
-    },
-    {
-      termId: "kubelet",
-      title: "節點代理（kubelet）",
-      summary: "常駐在每台工作節點上的代理人，負責領取指派任務、啟動容器並回報心跳。",
-      keyRelation: "心跳逾時時，節點會轉為 NotReady。",
-    },
-  ],
+  ...campus.manual,
   "robotics-control": [
     {
       termId: "dof-fk",
@@ -422,35 +308,10 @@ export const DISTRICT_MANUAL_ENTRIES: Record<string, ManualEntry[]> = {
       keyRelation: "位於分岔校區側翼「強化學習艙」。",
     },
   ],
-  "kuberay-campaign": [
-    {
-      termId: "control-plane",
-      title: "KubeRay Operator 控制迴圈",
-      summary: "監聽 RayCluster / RayJob / RayService 自訂資源，自動收斂 Head 與 Worker Pod。",
-      keyRelation: "建立在 K8s 控制平面之上，將分散式 AI 算力自動化。",
-      unlockedByDefault: true,
-    },
-    {
-      termId: "kube-apiserver",
-      title: "RayCluster 五大標準埠",
-      summary: "6379（GCS）、8265（Dashboard）、10001（Client）、8000（Serve）、8080（Metrics）。",
-      keyRelation: "排查跨節點連線與服務暴露問題時的核心檢查清單。",
-    },
-  ],
 };
 
 export const DISTRICT_FAR_BRIDGES: Record<string, FarBridgeCard[]> = {
-  "k8s-campaign": [
-    {
-      id: "bridge-docker-isolation",
-      topic: "容器隔離速查（Linux Namespace / cgroups）",
-      whyNow: "解釋為何工作節點上同時跑數十個容器卻互不干擾。",
-      essence: [
-        "Namespace 負責視線隔離：每個容器只看見自己的程序編號、網路介面與檔案系統。",
-        "cgroups 負責資源上限：鎖死 CPU 與記憶體配額，防止單一程式耗盡整台機器。",
-      ],
-    },
-  ],
+  ...campus.bridges,
   "robotics-control": [
     {
       id: "bridge-mechanics-of-materials",
@@ -472,216 +333,4 @@ export const DISTRICT_FAR_BRIDGES: Record<string, FarBridgeCard[]> = {
       ],
     },
   ],
-  "kuberay-campaign": [
-    {
-      id: "bridge-plasma-store",
-      topic: "共享記憶體零拷貝速查（Plasma Object Store）",
-      whyNow: "解釋為何同節點多個 Ray Worker 讀取大型張量幾乎沒有序列化開銷。",
-      essence: [
-        "不可變物件透過記憶體映射（mmap）在同節點共享，省去反覆複製。",
-        "跨節點傳遞時才透過網路拉取，因此排程器優先把相依任務放同一台機器。",
-      ],
-    },
-  ],
 };
-
-export interface AcademyQuestContext {
-  districtId: string;
-  completedLectureIds: string[];
-  completedStageIds: string[];
-  dueReviewCount: number;
-}
-
-export function buildDistrictQuests(
-  districtId: string,
-  completedLectureIds: string[] = [],
-  completedStageIds: string[] = [],
-  dueReviewCount = 0,
-): QuestDef[] {
-  const hasStage = (...ids: string[]) => ids.some((id) => completedStageIds.includes(id));
-  const hasLectureMatch = (pred: (id: string) => boolean) => completedLectureIds.some(pred);
-
-  if (districtId === "robotics-control") {
-    const pidDone = hasLectureMatch((id) => id.includes("robotics") || id.includes("pid") || id.includes("paper"));
-    return [
-      {
-        id: "q-rob-main-01",
-        districtId,
-        kind: "main",
-        title: "機器人全端控制與力學",
-        location: "數位講堂 → 機器人全端工廠 1–4 號工位",
-        rewardItemId: "artifact-synapse-cube",
-        steps: [
-          {
-            id: "r-lec",
-            label: "數位講堂 · 向 Russ Tedrake 學習關節 PID 與微分阻尼",
-            done: pidDone,
-            action: { kind: "lecture", targetId: "math-robotics-pid", ctaLabel: "前往數位講堂上課" },
-          },
-          {
-            id: "r-b1",
-            label: "1 號工位 · 調校大腦中控與 JAX 平行強化學習",
-            done: hasStage("rob-01-brain-rl-jax", "rob-02-brain-fuzzy-pid"),
-            action: { kind: "robotics-bay", targetId: "bay-r1-brain", ctaLabel: "前往 1 號工位" },
-          },
-          {
-            id: "r-b2",
-            label: "2 號工位 · 排查心臟馬達焦耳熱與能量預算",
-            done: hasStage("rob-03-heart-motor-energy"),
-            action: { kind: "robotics-bay", targetId: "bay-r2-heart", ctaLabel: "前往 2 號工位" },
-          },
-          {
-            id: "r-b3",
-            label: "3 號工位 · 校準行星減速關節承重與背隙",
-            done: hasStage("rob-04-joints-gear-load"),
-            action: { kind: "robotics-bay", targetId: "bay-r3-joints", ctaLabel: "前往 3 號工位" },
-          },
-          {
-            id: "r-b4",
-            label: "4 號工位 · 驗證材料抗彎與四足步態動力學",
-            done: hasStage("rob-05-locomotion-materials-fluid"),
-            action: { kind: "robotics-bay", targetId: "bay-r4-locomotion", ctaLabel: "前往 4 號工位" },
-          },
-        ],
-      },
-      {
-        id: "q-rob-side-01",
-        districtId,
-        kind: "side",
-        title: "前沿論文精讀與記憶複習",
-        location: "數位講堂 · 複習抽屜",
-        rewardItemId: "blueprint-module-chip",
-        steps: [
-          {
-            id: "r-paper",
-            label: "數位講堂 · 精讀 Sim-to-Real 足式控制綜述論文",
-            done: hasLectureMatch((id) => id.includes("paper-robotics")),
-            action: { kind: "lecture", targetId: "doc-paper-robotics-control", ctaLabel: "開啟論文精讀" },
-          },
-          {
-            id: "r-rev",
-            label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
-            done: dueReviewCount === 0,
-            action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
-          },
-        ],
-      },
-    ];
-  }
-
-  if (districtId === "kuberay-campaign") {
-    const krLecDone = hasLectureMatch((id) => id.includes("kr") || id.includes("kuberay"));
-    return [
-      {
-        id: "q-kr-main-01",
-        districtId,
-        kind: "main",
-        title: "KubeRay Operator 與分散式 GPU 算力",
-        location: "數位講堂 → 超級運算機房 E 區",
-        rewardItemId: "artifact-prism-core",
-        steps: [
-          {
-            id: "kr-lec",
-            label: "數位講堂 · 向 Ion Stoica 精讀 CRD 與 Operator 控制迴圈",
-            done: krLecDone,
-            action: { kind: "lecture", targetId: "doc-kr-01", ctaLabel: "前往數位講堂聽課" },
-          },
-          {
-            id: "kr-bay",
-            label: "E 區 · 排查 RayCluster 五大標準埠與 GPU 工作節點",
-            done: hasStage("ray-01-operator-cluster"),
-            action: { kind: "datacenter-bay", targetId: "bay-e-kuberay", ctaLabel: "前往 E 區算力區" },
-          },
-        ],
-      },
-      {
-        id: "q-kr-side-01",
-        districtId,
-        kind: "alert",
-        title: "自動擴容推導與記憶鞏固",
-        location: "數位講堂 · 複習抽屜",
-        rewardItemId: "blueprint-protocol-slate",
-        steps: [
-          {
-            id: "kr-hpa",
-            label: "數位講堂 · 推導 HPA 自動擴容副本數公式",
-            done: hasLectureMatch((id) => id === "math-k8s-hpa"),
-            action: { kind: "lecture", targetId: "math-k8s-hpa", ctaLabel: "推導 HPA 公式" },
-          },
-          {
-            id: "kr-rev",
-            label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
-            done: dueReviewCount === 0,
-            action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
-          },
-        ],
-      },
-    ];
-  }
-
-  const k8sLecDone = hasLectureMatch((id) => id.includes("k8s") && !id.includes("hpa"));
-  return [
-    {
-      id: "q-k8s-main-01",
-      districtId,
-      kind: "main",
-      title: "Kubernetes 控制平面與叢集",
-      location: "數位講堂 → 超級運算機房 A–D 區",
-      rewardItemId: "artifact-prism-core",
-      steps: [
-        {
-          id: "k-lec",
-          label: "數位講堂 · 向 Kelsey Hightower 精讀控制平面架構",
-          done: k8sLecDone,
-          action: { kind: "lecture", targetId: "doc-k8s-01", ctaLabel: "前往數位講堂聽課" },
-        },
-        {
-          id: "k-a",
-          label: "A 區 · 排查控制平面叢集（01–03 關）",
-          done: hasStage("k8s-01-why-k8s-architecture", "k8s-02-yaml-declarative-apply", "k8s-03-kubectl-debug-triangle"),
-          action: { kind: "datacenter-bay", targetId: "bay-a-control", ctaLabel: "前往 A 區機櫃" },
-        },
-        {
-          id: "k-b",
-          label: "B 區 · 診斷 Pod 隔離與 OOMKilled",
-          done: hasStage("k8s-04-pod-anatomy", "k8s-05-pod-resources-oom"),
-          action: { kind: "datacenter-bay", targetId: "bay-b-pods", ctaLabel: "前往 B 區機櫃" },
-        },
-        {
-          id: "k-c",
-          label: "C 區 · 演練自癒擴縮與滾動升級",
-          done: hasStage("k8s-07-replicaset-healing-scale", "k8s-08-deployment-rolling-update"),
-          action: { kind: "datacenter-bay", targetId: "bay-c-deploy", ctaLabel: "前往 C 區機櫃" },
-        },
-        {
-          id: "k-d",
-          label: "D 區 · 打通 Service 與 CoreDNS 路由",
-          done: hasStage("k8s-10-service-clusterip-endpoints", "k8s-12-coredns-microservices"),
-          action: { kind: "datacenter-bay", targetId: "bay-d-network", ctaLabel: "前往 D 區機櫃" },
-        },
-      ],
-    },
-    {
-      id: "q-k8s-alert-01",
-      districtId,
-      kind: "alert",
-      title: "支線排查與遺忘曲線複習",
-      location: "超級運算機房 B 區 · 複習抽屜",
-      rewardItemId: "blueprint-protocol-slate",
-      steps: [
-        {
-          id: "k-side",
-          label: "支線 · B 區排查 Linux Namespace 與 cgroups 底層隔離",
-          done: hasStage("side-docker-isolation"),
-          action: { kind: "datacenter-bay", targetId: "bay-b-pods", ctaLabel: "前往 B 區支線" },
-        },
-        {
-          id: "k-rev",
-          label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
-          done: dueReviewCount === 0,
-          action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
-        },
-      ],
-    },
-  ];
-}

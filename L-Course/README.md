@@ -42,10 +42,11 @@ cargo run -p crs-server                    # http://127.0.0.1:7910
 ## Your data
 
 - Progress, courses, papers and notes: `private/LoreCourse/`. Review dates live in L-Brain.
+- `packs/` holds one short example course. Your own courses go in `private/LoreCourse/packs/` (same layout); when that folder has an `index.json`, it is used instead.
 - Looking for papers and writing lessons need the network and a model; everything already on a street works without them.
 
 What was tested, and how: [`docs/testing.md`](docs/testing.md) (繁體中文)
 
 ## Development notes
 
-Developed by ellrin together with AI: Claude (Anthropic) for the code, and Astra for the first front end and the art.
+Developed by ellrin together with AI: Claude (Anthropic) for the code, Astra for the first front end and the art, and Neon for the architecture, lesson design and UI review.

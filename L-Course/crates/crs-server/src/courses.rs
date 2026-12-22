@@ -68,7 +68,7 @@ fn mine(st: &AppState) -> Vec<Value> {
 
 /// Every course as the search sees it: what it is about grows with what was learned in it.
 pub fn all(st: &AppState) -> Vec<Course> {
-    let mut out = built_in();
+    let mut out: Vec<Course> = built_in().into_iter().filter(|c| crate::has_pack(st, &c.id)).collect();
     for d in mine(st) {
         let (Some(id), Some(title)) = (d["id"].as_str(), d["title"].as_str()) else { continue };
         if out.iter().any(|c| c.id == id) || id == LAB {

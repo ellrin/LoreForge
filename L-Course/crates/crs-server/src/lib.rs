@@ -135,6 +135,17 @@ pub fn start_background(state: &AppState) {
     papers::start(state);
 }
 
+/// The learner's own courses (`private/LoreCourse/packs`), else the short example that ships with the app.
+pub fn packs_dir(store_dir: &std::path::Path, shipped: PathBuf) -> PathBuf {
+    let own = store_dir.join("packs");
+    if own.join("index.json").is_file() { own } else { shipped }
+}
+
+/// A ready-made course is on offer only when its pack is there.
+pub(crate) fn has_pack(st: &AppState, id: &str) -> bool {
+    id != "kuberay-campaign" || st.packs_dir.join(id).is_dir()
+}
+
 /// Paper indexes that find nothing (tests, `--mock`).
 fn offline_research() -> lore_research::Client {
     let cfg = lore_research::Config { pace: lore_research::Pace::none(), ..Default::default() };
@@ -827,8 +838,8 @@ struct LectureAskResponse {
 async fn get_lecture_pack_lessons(State(st): State<AppState>) -> Json<Value> {
     let mut lessons: Vec<Value> = Vec::new();
     let specs = [
-        ("k8s-campaign", "Kelsey Hightower", "Kubernetes 控制平面架構大師", "kelsey"),
-        ("kuberay-campaign", "Ion Stoica", "Ray 與分散式運算系統教授", "ion"),
+        ("k8s-campaign", "塔台教授", "Kubernetes 控制平面架構大師", "tower"),
+        ("kuberay-campaign", "流光教授", "Ray 與分散式運算系統教授", "flux"),
     ];
     for (pack_id, lecturer, lecturer_title, prof_id) in specs {
         let stages_dir = st.packs_dir.join(pack_id).join("stages");
@@ -1285,25 +1296,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn datacenter_missions_include_both_real_campaigns() {
+    async fn datacenter_missions_come_from_the_example_pack() {
         let request = Request::get("/api/facilities/datacenter/missions")
             .body(Body::empty())
             .unwrap();
         let body = facility_response(request).await;
         let missions = body["missions"].as_array().unwrap();
-        assert_eq!(body["count"], 24);
-        assert_eq!(missions.len(), 24);
-        assert!(missions[..14].iter().all(|m| m["packId"] == "k8s-campaign"));
-        assert!(missions[14..].iter().all(|m| m["packId"] == "kuberay-campaign"));
+        assert_eq!(body["count"], 3);
+        assert!(missions.iter().all(|m| m["packId"] == "k8s-campaign"));
         let first = &missions[0];
         assert_eq!(first["stageId"], "k8s-01-why-k8s-architecture");
         assert_eq!(first["chapterRef"], "K8s 基礎 · 第 1 關");
         assert_eq!(first["rewardXp"], 150);
         assert_eq!(first["concepts"][0], "kubernetes");
-        assert_eq!(missions[1]["isSide"], true);
-        assert_eq!(missions[1]["bayId"], "bay-b-pods");
-        assert_eq!(missions[14]["masterId"], "master-ion");
-        assert_eq!(missions[14]["masterName"], "Ion Stoica");
+        assert_eq!(first["masterName"], "塔台教授");
+    }
+
+    #[tokio::test]
+    async fn own_packs_come_before_the_example() {
+        let dir = TempDir::new().unwrap();
+        let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        assert_eq!(packs_dir(dir.path(), shipped.clone()), shipped);
+        let own = dir.path().join("packs");
+        std::fs::create_dir_all(own.join("kuberay-campaign")).unwrap();
+        std::fs::write(own.join("index.json"), "{}").unwrap();
+        assert_eq!(packs_dir(dir.path(), shipped.clone()), own);
+        let state = |packs| AppState::new(dir.path().into(), packs, dir.path().join("logs"), "ellrin".into(), true);
+        assert!(has_pack(&state(own), "kuberay-campaign"));
+        assert!(!has_pack(&state(shipped), "kuberay-campaign"), "not offered without its pack");
     }
 
     #[tokio::test]
@@ -1384,7 +1404,7 @@ mod tests {
     #[tokio::test]
     async fn lecture_pack_lessons_and_ask_work_end_to_end() {
         let res = facility_response(Request::get("/api/lecture/pack-lessons").body(Body::empty()).unwrap()).await;
-        assert_eq!(res["count"], 24);
+        assert_eq!(res["count"], 3);
         let lessons = res["lessons"].as_array().unwrap();
         assert_eq!(lessons[0]["packId"], "k8s-campaign");
         assert!(lessons[0]["dialogue"].as_array().unwrap().len() >= 8);
@@ -1394,7 +1414,7 @@ mod tests {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
                 json!({
-                    "lecturerName": "Russ Tedrake",
+                    "lecturerName": "軌跡教授",
                     "lecturerTitle": "控制理論與動力學教授",
                     "courseTitle": "機器人關節 PID 閉迴路與微分阻尼",
                     "sectionHeading": "微分煞車項 Kd 的代數與物理意義",
@@ -1406,7 +1426,7 @@ mod tests {
             ))
             .unwrap();
         let ask_body = facility_response(ask_req).await;
-        assert_eq!(ask_body["lecturerName"], "Russ Tedrake");
+        assert_eq!(ask_body["lecturerName"], "軌跡教授");
         assert!(ask_body["answer"].as_str().unwrap().contains("PID"));
     }
 
@@ -1441,7 +1461,7 @@ mod tests {
                 json!({
                     "courseId": "math-robotics-pid",
                     "courseTitle": "機器人關節 PID 閉迴路與微分阻尼",
-                    "lecturer": "Russ Tedrake",
+                    "lecturer": "軌跡教授",
                     "keyPoint": {
                         "id": "pid-1",
                         "heading": "追蹤誤差 e(t)",

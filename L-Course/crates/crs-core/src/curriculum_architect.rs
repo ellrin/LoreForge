@@ -558,7 +558,7 @@ pub fn sample_robotics_control_syllabus() -> CourseSyllabus {
             SeedReviewPaper {
                 paper_id: "hwangbo-legged-rl-2019".into(),
                 title: "Learning Agile and Dynamic Motor Skills for Legged Robots".into(),
-                authors: vec!["Jemin Hwangbo".into(), "Marco Hutter".into()],
+                authors: vec!["Jemin Hwangbo".into(), "步態教授".into()],
                 year: 2019,
                 citations: 2150,
                 key_concepts: vec![

@@ -50,14 +50,14 @@ try {
   step("home");
   const home = await state();
   assert.equal(home.view, "home");
-  assert.deepEqual(home.districts.map((d) => d.id), ["k8s-campaign", "kuberay-campaign"]);
+  assert.deepEqual(home.districts.map((d) => d.id), ["k8s-campaign"]);
   assert.ok(await button("繼續今天的學習").isVisible());
   await shot("01-home");
 
   step("map: a course from a template lands on the chosen place, deleting it moves nothing");
   await button("進入學院地圖").click();
   const at = (id) => page.locator(`[data-district-id="${id}"]`).getAttribute("data-hex-coord");
-  const [k8sAt, rayAt] = [await at("k8s-campaign"), await at("kuberay-campaign")];
+  const k8sAt = await at("k8s-campaign");
   const frontier = page.locator("[data-frontier-hex]").first();
   const chosen = await frontier.getAttribute("data-frontier-hex");
   await frontier.click();
@@ -68,7 +68,7 @@ try {
   const plan = page.locator(".create-course-modal input[type=checkbox]").first();
   if (await plan.isChecked()) await plan.uncheck(); // L-Chron is not reachable here
   await button(/^建立特區/).click();
-  await page.waitForFunction(() => window.__MODULAR_WORLD__.getState().districts.length === 3);
+  await page.waitForFunction(() => window.__MODULAR_WORLD__.getState().districts.length === 2);
   assert.equal(await at("robotics-control"), chosen);
   await lightAndBack("03-map-light");
   await page.locator(".worldmap-inspector").getByRole("button", { name: "管理特區" }).click();
@@ -78,8 +78,8 @@ try {
   assert.ok(await remove.isDisabled());
   await page.locator(".delete-guard-modal .text-input").fill("機器人控制工程");
   await remove.click();
-  await page.waitForFunction(() => window.__MODULAR_WORLD__.getState().districts.length === 2);
-  assert.deepEqual([await at("k8s-campaign"), await at("kuberay-campaign")], [k8sAt, rayAt]);
+  await page.waitForFunction(() => window.__MODULAR_WORLD__.getState().districts.length === 1);
+  assert.equal(await at("k8s-campaign"), k8sAt);
 
   step("street");
   await page.locator('[data-district-id="k8s-campaign"]').click();
@@ -141,7 +141,7 @@ try {
   await page.evaluate(() => { window.__MODULAR_WORLD__.teleport(5.8, 12.6, 0, 9.6, 0.42); window.__MODULAR_WORLD__.selectBay("bay-a-control"); });
   await button(/過來指導/).click();
   await page.waitForFunction(() => window.__MODULAR_WORLD__.getState().masterWalkState === "arrived");
-  const master = Object.keys(before.datacenter.npcPositions).find((k) => k.startsWith("master-kelsey"));
+  const master = Object.keys(before.datacenter.npcPositions).find((k) => k.startsWith("master-tower"));
   const [a, b] = [before, await state()].map((s) => s.datacenter.npcPositions[master]);
   assert.ok(Math.hypot(b[0] - a[0], b[1] - a[1]) > 3.5, "the master walks over");
   const drawer = page.locator(".bay-mission-drawer");

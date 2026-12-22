@@ -1,25 +1,11 @@
+import { campus } from "./campus";
 import type { CourseLearning } from "./useWorld";
 
 export interface ConceptLink { id: string; a: string; b: string; options: string[]; answer: number }
 
-type Def = [a: string, b: string, relation: string, wrong1: string, wrong2: string];
+export type Def = [a: string, b: string, relation: string, wrong1: string, wrong2: string];
 const LINKS: Record<string, Def[]> = {
-  "k8s-campaign": [
-    ["kubectl", "kube-apiserver", "把請求送到唯一入口", "直接啟動本機容器", "寫入磁碟快照"],
-    ["kube-apiserver", "etcd", "驗證後保存期望狀態", "挑選工作節點", "轉發外部 HTTP 流量"],
-    ["kube-apiserver", "kube-scheduler", "讓它看到還沒安排的 Pod", "命令它啟動容器", "把日誌傳給它"],
-    ["kube-scheduler", "kubelet", "決定由哪台節點的它來啟動 Pod", "備份它的設定", "替它拉映像檔"],
-    ["kubelet", "Pod", "在節點上啟動並回報狀態", "決定總共要幾個副本", "分配外網網域"],
-    ["ReplicaSet", "Pod", "用標籤清點，多退少補", "替它解析名稱", "限制它的記憶體"],
-    ["Service", "Pod", "用標籤找到健康的，分配流量", "決定它的副本數", "檢查它的 YAML 格式"],
-    ["CoreDNS", "Service", "把名稱翻成它的 ClusterIP", "檢查它的 Pod 是否就緒", "替它擴充副本"],
-  ],
-  "kuberay-campaign": [
-    ["CRD", "kube-apiserver", "教它認識新的物件和欄位", "替它備份狀態", "替它挑節點"],
-    ["KubeRay Operator", "RayCluster", "監看規格，把現況補齊", "只負責檢查欄位格式", "提供網頁介面"],
-    ["RayCluster", "Head Pod", "規格裡指定一個，負責協調", "每張 GPU 各要一個", "只在除錯時才建立"],
-    ["Head Pod", "GPU Worker", "分派工作並追蹤狀態", "替它安裝作業系統", "複製一份自己過去"],
-  ],
+  ...campus.links,
   "robotics-control": [
     ["正運動學", "末端姿態", "由關節角度算出來", "用試錯更新權重", "量測材料剛度"],
     ["微分阻尼", "過衝", "依速度反向出力來吸收", "累積誤差來放大", "直接鎖住關節"],

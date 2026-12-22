@@ -443,7 +443,7 @@ async fn look_up(st: &AppState, reference: &str) -> Result<Paper, Fail> {
 fn place_view(st: &AppState, p: &Paper) -> Value {
     let all = courses::all(st);
     let at = frontier::place(p, &all);
-    let name = |id: &str| all.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_else(|| "獨立研究室".into());
+    let name = |id: &str| all.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_else(|| "自選論文".into());
     json!({ "districtId": at.district_id, "title": name(&at.district_id), "roadTo": at.road_to, "roadTitle": at.road_to.as_deref().map(name) })
 }
 
@@ -530,7 +530,7 @@ async fn add(State(st): State<AppState>, Json(b): Json<AddBody>) -> R {
     });
     let s = shelf(&st);
     let at = s.papers.iter().find(|p| ids.contains(&p.id)).map(|p| p.district_id.clone()).unwrap_or_default();
-    let place = all.iter().find(|c| c.id == at).map(|c| c.title.clone()).unwrap_or_else(|| "獨立研究室".into());
+    let place = all.iter().find(|c| c.id == at).map(|c| c.title.clone()).unwrap_or_else(|| "自選論文".into());
     Ok(Json(json!({ "ok": true, "place": { "title": place, "districtId": at }, "stations": s.papers.iter().filter(|p| ids.contains(&p.id)).map(|p| view(p, false)).collect::<Vec<_>>(), "ripe": frontier::ripe_topics(&s) })))
 }
 

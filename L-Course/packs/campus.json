@@ -1,0 +1,828 @@
+{
+  "buildings": {
+    "宣告工坊": {
+      "buildingTitle": "宣告工坊",
+      "stageId": "k8s-02-yaml-declarative-apply",
+      "stageTitle": "宣告式 YAML 與 kubectl apply",
+      "concepts": [
+        "宣告式設定",
+        "kubectl apply",
+        "Desired State"
+      ],
+      "dialogue": {
+        "districtId": "k8s-campaign",
+        "scholarId": "lin-architect",
+        "speakerName": "林深",
+        "speakerRole": "控制平面架構師",
+        "openingPrompt": "寫設定檔時，為什麼 Kubernetes 鼓勵用 `kubectl apply -f` 宣告「你要的最終狀態」，而不是一步一步下指令叫機器手動建立？",
+        "contextBoardTitle": "指令式 vs 宣告式比對",
+        "contextBoardLines": [
+          "指令式：逐條手動下 create / scale，檔案與實際叢集容易飄移",
+          "宣告式：把目標規格寫在 YAML，交由控制迴圈持續對齊現況"
+        ],
+        "options": [
+          {
+            "id": "opt-yaml-apply",
+            "label": "宣告式把目標寫進可版控的 YAML，重複執行 apply 能收斂到一致狀態",
+            "outcome": "correct",
+            "reply": "完全正確。宣告式讓 Git 裡的 YAML 成為唯一真相來源，任何成員或控制迴圈都能重現相同叢集狀態。",
+            "decodesTerms": [
+              "kube-apiserver",
+              "etcd"
+            ],
+            "grantsItemId": "blueprint-holo-scroll"
+          },
+          {
+            "id": "opt-yaml-fast",
+            "label": "只是因為 YAML 檔案字數比較少、不用背指令",
+            "outcome": "wrong",
+            "reply": "字數不是重點。真正關鍵在於「可重複收斂」與「版本控制」——當叢集偏離規格時，控制平面知道該拉回哪裡。"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "yaml-diff",
+          "label": "檢視宣告規格差異",
+          "activeNode": "control",
+          "socraticQuestion": "套用 YAML 之前，先看 diff 能避免什麼意外覆蓋？",
+          "output": "$ kubectl diff -f deploy.yaml\n+ replicas: 3（目前線上為 1，將自動補齊 2 個副本）"
+        },
+        {
+          "id": "yaml-apply",
+          "label": "套用宣告式 YAML",
+          "activeNode": "both",
+          "prereqHint": "請先檢視規格差異，再執行 apply。",
+          "socraticQuestion": "apply 送出後，規格會先寫進控制平面的哪個元件？",
+          "output": "$ kubectl apply -f deploy.yaml\ndeployment.apps/web configured（期望狀態已寫入 etcd）"
+        },
+        {
+          "id": "yaml-verify",
+          "label": "確認現況收斂至期望狀態",
+          "activeNode": "workers",
+          "prereqHint": "請先執行 apply 送出宣告規格。",
+          "socraticQuestion": "如何確認工作節點已真正把新副本跑起來？",
+          "output": "$ kubectl get deploy web\nREADY 3/3 · 實際狀態已完全對齊 YAML 期望規格。"
+        }
+      ]
+    }
+  },
+  "dialogues": {
+    "k8s-campaign": {
+      "districtId": "k8s-campaign",
+      "scholarId": "lin-architect",
+      "speakerName": "林深",
+      "speakerRole": "控制平面架構師",
+      "openingPrompt": "先別急著動手修節點。半夜三點有十台伺服器同時在跑服務，其中一台程式中止、另一台負載飆高——在 Kubernetes 裡，你該先對哪個角色下達指令？",
+      "contextBoardTitle": "多機維運現況",
+      "contextBoardLines": [
+        "node-01  運行中（正常承接流量）",
+        "node-02  程式異常中止（需要立刻補救）",
+        "node-03  負載偏高（不應再塞入新程式）",
+        "問題：工程師用 kubectl 送出的請求，第一步由誰統一驗證並寫入狀態？"
+      ],
+      "options": [
+        {
+          "id": "opt-apiserver",
+          "label": "送到控制平面的 kube-apiserver，驗證後寫入 etcd 再交給排程元件",
+          "outcome": "correct",
+          "reply": "完全正確。所有 kubectl 指令都不直接碰工作節點，而是經過唯一入口 kube-apiserver 驗證並記進 etcd，再由 kube-scheduler 挑選空閒節點、交給節點上的 kubelet 啟動程式。手冊中的核心詞彙已解碼。",
+          "decodesTerms": [
+            "control-plane",
+            "kube-apiserver",
+            "etcd",
+            "kube-scheduler",
+            "kubelet"
+          ],
+          "grantsItemId": "blueprint-protocol-slate",
+          "citation": {
+            "label": "Kubernetes 控制平面調度架構 p.12",
+            "url": "http://127.0.0.1:7890/open?sha=k8s-arch-v1&page=12"
+          }
+        },
+        {
+          "id": "opt-direct-worker",
+          "label": "直接連線到故障的 node-02，讓那台機器上的 kubelet 自己決定怎麼搬家",
+          "outcome": "wrong",
+          "reply": "單一台工作節點上的 kubelet 看不到其他九台機器的負載全貌，也沒辦法替整個叢集寫入全域狀態。試著回到「誰負責決策、誰負責執行」這條界線再想一次。",
+          "decodesTerms": [
+            "worker-node"
+          ]
+        },
+        {
+          "id": "opt-etcd-direct",
+          "label": "直接手動修改 etcd 資料庫，跳過中間層比較快",
+          "outcome": "partial",
+          "reply": "你記住了狀態最後保存在 etcd，但實務上絕不讓開發者繞過總入口直接改寫 etcd，否則會失去權限驗證與格式檢查。負責擋在最前面統一把關的是哪個元件？",
+          "decodesTerms": [
+            "etcd"
+          ]
+        }
+      ]
+    }
+  },
+  "manual": {
+    "k8s-campaign": [
+      {
+        "termId": "control-plane",
+        "title": "控制平面（Control Plane）",
+        "summary": "整個叢集的大腦，負責接收指令、保存狀態與做出排程決策，不跑一般對外應用。",
+        "keyRelation": "對應機房左側藍色中樞機櫃，與右側工作節點嚴格分工。",
+        "unlockedByDefault": true
+      },
+      {
+        "termId": "worker-node",
+        "title": "工作節點（Worker Node）",
+        "summary": "提供 CPU 與記憶體算力，實際執行你部署的應用程式容器。",
+        "keyRelation": "對應機房右側琥珀色機櫃群，故障時需先隔離再遷移負載。",
+        "unlockedByDefault": true
+      },
+      {
+        "termId": "kube-apiserver",
+        "title": "總入口（kube-apiserver）",
+        "summary": "叢集唯一的對外窗口，所有 kubectl 請求與內部元件通訊都必須經過它驗證。",
+        "keyRelation": "位於 kubectl 與 etcd 之間，防止未驗證的狀態寫入。"
+      },
+      {
+        "termId": "etcd",
+        "title": "狀態資料庫（etcd）",
+        "summary": "高可用鍵值資料庫，持久化保存整個叢集的期望規格與當前狀態。",
+        "keyRelation": "只由 kube-apiserver 讀寫，確保叢集重啟後狀態不遺失。"
+      },
+      {
+        "termId": "kube-scheduler",
+        "title": "排程器（kube-scheduler）",
+        "summary": "持續監看尚未指派節點的新任務，依資源與約束挑選最適合的工作節點。",
+        "keyRelation": "決策完成後寫回 apiserver，不會直接登入節點啟動程式。"
+      },
+      {
+        "termId": "kubelet",
+        "title": "節點代理（kubelet）",
+        "summary": "常駐在每台工作節點上的代理人，負責領取指派任務、啟動容器並回報心跳。",
+        "keyRelation": "心跳逾時時，節點會轉為 NotReady。"
+      }
+    ]
+  },
+  "bridges": {},
+  "links": {
+    "k8s-campaign": [
+      [
+        "kubectl",
+        "kube-apiserver",
+        "把請求送到唯一入口",
+        "直接啟動本機容器",
+        "寫入磁碟快照"
+      ],
+      [
+        "kube-apiserver",
+        "etcd",
+        "驗證後保存期望狀態",
+        "挑選工作節點",
+        "轉發外部 HTTP 流量"
+      ],
+      [
+        "kube-apiserver",
+        "kube-scheduler",
+        "讓它看到還沒安排的 Pod",
+        "命令它啟動容器",
+        "把日誌傳給它"
+      ],
+      [
+        "kube-scheduler",
+        "kubelet",
+        "決定由哪台節點的它來啟動 Pod",
+        "備份它的設定",
+        "替它拉映像檔"
+      ],
+      [
+        "kubelet",
+        "Pod",
+        "在節點上啟動並回報狀態",
+        "決定總共要幾個副本",
+        "分配外網網域"
+      ]
+    ]
+  },
+  "taught": {
+    "k8s-01-why-k8s-architecture": [
+      [
+        "kube-scheduler",
+        "替還沒有落腳處的 Pod 挑一台工作節點。",
+        [
+          "kube-scheduler 負責做哪個決定？它自己會啟動容器嗎？",
+          "它只決定新 Pod 要放到哪台節點，並把結果交給 kube-apiserver 記下來；真正啟動容器的是該節點的 kubelet。"
+        ],
+        [
+          "cordon 一台節點，影響的是 kube-scheduler 還是 kubelet？",
+          "影響 kube-scheduler：這台節點不再被選中。已經在上面跑的 Pod 照常由 kubelet 管理，不會因此被趕走。"
+        ],
+        [
+          "新 Pod 一直停在 Pending，Events 說 CPU 不足。重啟 kubelet 有用嗎？",
+          "沒有用。Pending 表示排程器找不到放得下它的節點，要調低 requests、釋出資源或加節點。"
+        ]
+      ],
+      [
+        "kubelet",
+        "駐守在每台節點上、把指派給自己的 Pod 跑起來並回報狀態的代理程式。",
+        [
+          "一台節點顯示 NotReady，代表誰沒有回報？",
+          "該節點的 kubelet 沒有按時回報心跳；可能是 kubelet 停了、機器掛了，或網路斷了。"
+        ],
+        [
+          "kubelet 怎麼知道自己該跑哪些 Pod？",
+          "它向 kube-apiserver 監看「已指派給本節點」的 Pod，不會直接讀 etcd，也不聽 kube-scheduler 的指令。"
+        ],
+        [
+          "控制平面全部停機十分鐘，節點上原本的服務會跟著停嗎？",
+          "不會。kubelet 會讓已經在跑的容器繼續運作；停掉的是新的排程、變更與跨節點的自癒。"
+        ]
+      ]
+    ],
+    "k8s-02-yaml-declarative-apply": [
+      [
+        "宣告式管理",
+        "只說最後要長什麼樣子，由控制迴圈把現況拉過去。",
+        [
+          "宣告式和命令式最大的差別是什麼？",
+          "命令式下的是一個個動作；宣告式記下期望狀態，由系統持續比對並修正，所以重複套用也會得到同樣的結果。"
+        ],
+        [
+          "為什麼用 kubectl scale 改過的副本數，之後會被同事的 apply 蓋掉？",
+          "因為 YAML 裡寫的才是期望狀態。YAML 沒有跟著改，下一次 apply 就把線上拉回檔案裡的數字。"
+        ],
+        [
+          "半夜有人手動改了線上設定救火，隔天你要怎麼收尾？",
+          "把同樣的改動寫回 Git 裡的 YAML，先 diff 確認一致，再 apply；否則下次部署就會把救火的改動洗掉。"
+        ]
+      ]
+    ],
+    "k8s-03-kubectl-debug-triangle": [
+      [
+        "Events 與 logs 的分工",
+        "Events 說平台做了什麼，logs 說程式自己說了什麼。",
+        [
+          "什麼時候該先看 describe 的 Events，而不是 logs？",
+          "容器還沒跑起來的時候，例如 Pending 或 ImagePullBackOff：程式沒執行過，自然沒有 logs。"
+        ],
+        [
+          "ImagePullBackOff 和 CrashLoopBackOff，卡住的位置差在哪裡？",
+          "前者連映像檔都拉不下來，屬於平台層，看 Events；後者容器啟動過又退出，看 logs --previous。"
+        ],
+        [
+          "Pod 是 Running，但使用者一直收到 500。你從哪裡開始查？",
+          "平台層已經沒事，先看應用程式的 logs；describe 只能幫你確認探針和重啟次數。"
+        ]
+      ]
+    ],
+    "doc-k8s-01": [
+      [
+        "kube-apiserver",
+        "控制平面唯一的入口，所有讀寫都經過它。",
+        [
+          "為什麼不能繞過 kube-apiserver 直接改 etcd？",
+          "身分驗證、授權和格式檢查都在這裡；繞過它，壞資料會直接成為整個叢集的真相，也沒有紀錄可查。"
+        ],
+        [
+          "kube-apiserver 和 etcd 怎麼分工？",
+          "kube-apiserver 把關並提供 API，本身不保存狀態；etcd 只負責可靠地保存，而且只有 kube-apiserver 會直接讀寫它。"
+        ],
+        [
+          "kube-apiserver 暫時連不上，使用者正在用的網站會馬上斷線嗎？",
+          "不會。已經在跑的容器和流量轉發照舊，斷的是變更、排程和自癒。"
+        ]
+      ],
+      [
+        "etcd",
+        "保存整個叢集期望狀態與現況的資料庫。",
+        [
+          "etcd 裡存的是什麼？",
+          "所有 K8s 物件的狀態，例如 Deployment 要幾個副本、Pod 被指派到哪台節點。"
+        ],
+        [
+          "為什麼 etcd 通常放三台或五台，而不是兩台？",
+          "它要過半數同意才能寫入。兩台壞一台就停擺；三台可以壞一台，五台可以壞兩台。"
+        ],
+        [
+          "整個叢集要搬家或重建，最重要的備份是哪一份？",
+          "etcd 的快照（或 Git 裡完整的 YAML）加上應用程式自己的資料；節點本身可以隨時重裝。"
+        ]
+      ]
+    ]
+  },
+  "predictions": {
+    "doc-k8s-01": {
+      "3": {
+        "kind": "choice",
+        "id": "k8s-entry",
+        "question": "kubectl 送出一個新部署，最先收到的是誰？",
+        "options": [
+          "要執行它的那台工作節點",
+          "kube-scheduler",
+          "kube-apiserver"
+        ],
+        "answer": 2,
+        "explanation": "一律是 kube-apiserver。先驗證、寫進 etcd，其他元件才各自看到並動手。"
+      },
+      "4": {
+        "kind": "choice",
+        "id": "k8s-start",
+        "question": "排程器選好節點之後，是誰把容器啟動起來？",
+        "options": [
+          "kube-scheduler 自己",
+          "那台節點上的 kubelet",
+          "etcd"
+        ],
+        "answer": 1,
+        "explanation": "kubelet。排程器只做決定並寫下來，每台節點的 kubelet 看到指派給自己的 Pod 才動手。"
+      }
+    }
+  },
+  "diagnoses": {
+    "k8s-01-why-k8s-architecture": {
+      "checks": [
+        {
+          "label": "看所有節點的狀態",
+          "key": true,
+          "output": "$ kubectl get nodes\ncontrol-plane   Ready\nworker-01       Ready\nworker-02       NotReady   （最後心跳：7 分鐘前）"
+        },
+        {
+          "label": "看 worker-02 上有哪些 Pod",
+          "output": "$ kubectl get pods -o wide --field-selector spec.nodeName=worker-02\napi-gateway-6c9   Running*   worker-02\n* 節點失聯時，這裡顯示的是最後一次回報的狀態"
+        },
+        {
+          "label": "看 api-gateway 的程式日誌",
+          "output": "$ kubectl logs deploy/api-gateway\nError: dial tcp worker-02:10250: i/o timeout\n拿不到日誌，因為要透過那台節點才讀得到"
+        }
+      ],
+      "causes": [
+        {
+          "text": "worker-02 的 kubelet 沒有回報心跳",
+          "ok": true,
+          "result": "對。NotReady 表示控制平面聽不到這台節點，不是應用程式壞了。"
+        },
+        {
+          "text": "api-gateway 的程式有 bug",
+          "result": "如果是程式問題，節點會是 Ready，日誌也讀得到。這裡連日誌都拿不到。"
+        },
+        {
+          "text": "kube-scheduler 停了",
+          "result": "排程器停掉只會讓新 Pod 停在 Pending，不會讓一台節點變成 NotReady。"
+        }
+      ],
+      "fixes": [
+        {
+          "text": "直接 rollout restart，讓 Pod 重新排程",
+          "result": "新 Pod 又被派回 worker-02，卡在 ContainerCreating。排程器不知道你不想用這台。"
+        },
+        {
+          "text": "先 cordon worker-02，再 rollout restart",
+          "ok": true,
+          "result": "$ kubectl cordon worker-02\n$ kubectl rollout restart deploy/api-gateway\n新 Pod 全部落在 worker-01，服務恢復。worker-02 可以慢慢查。"
+        },
+        {
+          "text": "SSH 進 worker-02 手動啟動容器",
+          "result": "容器跑起來了，但叢集不知道它存在：沒有 Service 會送流量給它，也沒人替它自癒。"
+        }
+      ]
+    },
+    "k8s-02-yaml-declarative-apply": {
+      "checks": [
+        {
+          "label": "比較 YAML 和線上的差異",
+          "key": true,
+          "output": "$ kubectl diff -f deploy-web.yaml\n- replicas: 3   （線上，昨天手動改的）\n+ replicas: 1   （Git 裡的檔案）"
+        },
+        {
+          "label": "看線上現在幾個副本",
+          "output": "$ kubectl get deploy web\nweb   1/1"
+        },
+        {
+          "label": "看 Pod 有沒有崩潰",
+          "output": "$ kubectl get pods -l app=web\nweb-5d8f   1/1   Running   0 次重啟"
+        }
+      ],
+      "causes": [
+        {
+          "text": "副本崩潰了，只剩一個",
+          "result": "Pod 沒有重啟紀錄，而且 READY 是 1/1：叢集認為本來就該是一個。"
+        },
+        {
+          "text": "手動改的數字沒寫回 YAML，被下一次 apply 蓋掉",
+          "ok": true,
+          "result": "對。YAML 才是期望狀態，線上被拉回檔案寫的 1。"
+        },
+        {
+          "text": "節點資源不足，排不下三個",
+          "result": "資源不足會看到 Pending 的 Pod，期望值也還是 3。這裡期望值本身就變成 1。"
+        }
+      ],
+      "fixes": [
+        {
+          "text": "再下一次 kubectl scale --replicas=3",
+          "result": "現在是 3 了。但下次有人 apply 同一份檔案，又會掉回 1。"
+        },
+        {
+          "text": "把 YAML 改成 3，diff 確認後 apply",
+          "ok": true,
+          "result": "$ kubectl apply -f deploy-web.yaml\n$ kubectl get deploy web\nweb   3/3\n檔案和線上一致，誰來部署都不會再飄走。"
+        },
+        {
+          "text": "刪掉 Deployment 重建",
+          "result": "服務中斷了幾十秒，重建出來的還是 YAML 裡的 1 個。"
+        }
+      ]
+    },
+    "k8s-03-kubectl-debug-triangle": {
+      "checks": [
+        {
+          "label": "看 billing 的狀態",
+          "output": "$ kubectl get pods\nbilling-6f8d   0/1   ImagePullBackOff   0 次重啟"
+        },
+        {
+          "label": "看程式日誌",
+          "output": "$ kubectl logs billing-6f8d\nError: container is waiting to start: trying and failing to pull image\n容器還沒跑過，沒有日誌"
+        },
+        {
+          "label": "看 Events",
+          "key": true,
+          "output": "$ kubectl describe pod billing-6f8d\nEvents:\n  Failed to pull image \"registry.local/billing:v2.99\": manifest unknown"
+        }
+      ],
+      "causes": [
+        {
+          "text": "程式啟動就崩潰",
+          "result": "崩潰會顯示 CrashLoopBackOff，而且會有重啟次數。這裡是 0 次。"
+        },
+        {
+          "text": "映像檔版號打錯，倉庫裡沒有 v2.99",
+          "ok": true,
+          "result": "對。manifest unknown 表示倉庫認得這個名稱，但沒有這個版本。"
+        },
+        {
+          "text": "倉庫的帳號密碼過期",
+          "result": "權限問題會寫 unauthorized 或 denied，不是 manifest unknown。"
+        }
+      ],
+      "fixes": [
+        {
+          "text": "刪掉 Pod 讓它重建",
+          "result": "新 Pod 用同一個版號，一分鐘後又是 ImagePullBackOff。"
+        },
+        {
+          "text": "把映像檔改回正確的 v2.9",
+          "ok": true,
+          "result": "$ kubectl set image deploy/billing app=registry.local/billing:v2.9\n$ kubectl logs deploy/billing\n[INFO] Billing service listening on :8080"
+        },
+        {
+          "text": "調高記憶體上限",
+          "result": "容器連映像檔都沒有，給再多記憶體也不會啟動。"
+        }
+      ]
+    }
+  },
+  "missions": [
+    {
+      "stageId": "k8s-01-why-k8s-architecture",
+      "bayId": "bay-a-control",
+      "order": 1,
+      "title": "01. 控制平面與工作節點架構",
+      "concepts": [
+        "Control Plane",
+        "kube-apiserver",
+        "etcd",
+        "kube-scheduler",
+        "kubelet"
+      ],
+      "juniorName": "小安",
+      "juniorCry": "糟了！A 區有一台工作節點心跳逾時，我剛試著直接 SSH 進去手動重啟服務，結果叢集狀態越改越亂，你能幫我排查嗎？",
+      "masterId": "master-tower",
+      "masterName": "塔台教授",
+      "masterTitle": "Kubernetes 控制平面架構大師",
+      "masterSocraticHint": "先別碰個別機器。回想一下：在 Kubernetes 裡，唯一能驗證請求並寫入全叢集狀態的「總入口」是誰？先查看所有節點狀態，再標記故障機不可排程。",
+      "masterExplanation": "Kubernetes 把「決策（Control Plane）」與「執行（Worker Nodes）」嚴格分開：所有 kubectl 請求都經由 kube-apiserver 寫入 etcd，再由 scheduler 派發給各節點的 kubelet。",
+      "lectureTopicId": "flow-k8s-control-plane",
+      "decodesTerms": [
+        "control-plane",
+        "worker-node",
+        "kube-apiserver",
+        "etcd",
+        "kube-scheduler",
+        "kubelet"
+      ],
+      "steps": [
+        {
+          "id": "s01-nodes",
+          "label": "1. 查詢叢集節點健康狀態",
+          "activeNode": "both",
+          "socraticQuestion": "要看整個叢集哪些機器正常、哪些失聯，該向哪個入口查詢節點清單？",
+          "output": "$ kubectl get nodes\ncontrol-plane   Ready      28d   v1.31\nworker-01       Ready      28d   v1.31\nworker-02       NotReady   28d   v1.31（心跳逾時）"
+        },
+        {
+          "id": "s01-cordon",
+          "label": "2. 隔離異常節點避免新任務誤派",
+          "activeNode": "workers",
+          "prereqHint": "請先執行步驟 1 確認哪一台節點 NotReady。",
+          "socraticQuestion": "如果直接重啟服務而不先標記 worker-02 不可排程，kube-scheduler 可能會做什麼？",
+          "output": "$ kubectl cordon worker-02\nnode/worker-02 cordoned（排程器將避開異常機櫃）"
+        },
+        {
+          "id": "s01-rollout",
+          "label": "3. 透過控制平面重新調度至健康節點",
+          "activeNode": "control",
+          "prereqHint": "請先隔離異常節點，再重新調度工作負載。",
+          "socraticQuestion": "現在誰會依期望狀態把新 Pod 排程到健康的 worker-01？",
+          "output": "$ kubectl rollout restart deploy/api-gateway\ncontrol-plane 已寫入 etcd，scheduler 將工作負載遷移至 worker-01，A 區恢復綠燈！"
+        }
+      ]
+    },
+    {
+      "stageId": "k8s-02-yaml-declarative-apply",
+      "bayId": "bay-a-control",
+      "order": 2,
+      "title": "02. 宣告式 YAML 與 kubectl apply",
+      "concepts": [
+        "Desired State",
+        "YAML Manifest",
+        "kubectl diff",
+        "kubectl apply"
+      ],
+      "juniorName": "小安",
+      "juniorCry": "我昨天用手動指令 `kubectl scale` 改了副本數，今天同事推版蓋掉設定，線上副本又掉回 1 個了！到底該怎麼管理規格才不會飄移？",
+      "masterId": "master-tower",
+      "masterName": "塔台教授",
+      "masterTitle": "Kubernetes 控制平面架構大師",
+      "masterSocraticHint": "不要告訴叢集「一步步怎麼做」，改成在 YAML 宣告「最終要長什麼樣子」。套用前先看 diff 確認差異。",
+      "masterExplanation": "宣告式管理讓 Git 裡的 YAML 成為唯一真相來源。反覆執行 kubectl apply 具冪等性（Idempotent），控制迴圈會不斷將現況收斂至 YAML 期望狀態。",
+      "lectureTopicId": "flow-k8s-control-plane",
+      "decodesTerms": [
+        "kube-apiserver",
+        "etcd"
+      ],
+      "steps": [
+        {
+          "id": "s02-diff",
+          "label": "1. 預覽 YAML 與線上現況差異",
+          "activeNode": "control",
+          "socraticQuestion": "在正式 apply 寫入 etcd 前，如何先預覽哪些欄位會被改動？",
+          "output": "$ kubectl diff -f deploy-web.yaml\n- replicas: 1\n+ replicas: 3"
+        },
+        {
+          "id": "s02-apply",
+          "label": "2. 宣告式套用設定檔",
+          "activeNode": "both",
+          "prereqHint": "請先用 kubectl diff 確認規格變更內容。",
+          "socraticQuestion": "apply 送出後，規格會寫入哪個持久化元件保存？",
+          "output": "$ kubectl apply -f deploy-web.yaml\ndeployment.apps/web configured（Desired State 已寫入 etcd）"
+        },
+        {
+          "id": "s02-verify",
+          "label": "3. 驗證現況已收斂至 3/3",
+          "activeNode": "workers",
+          "prereqHint": "請先執行 kubectl apply。",
+          "socraticQuestion": "如何確認工作節點已實際啟動 3 個副本？",
+          "output": "$ kubectl get deploy web\nNAME   READY   UP-TO-DATE   AVAILABLE\nweb    3/3     3            3"
+        }
+      ]
+    },
+    {
+      "stageId": "k8s-03-kubectl-debug-triangle",
+      "bayId": "bay-a-control",
+      "order": 3,
+      "title": "03. 排錯鐵三角：get / describe / logs",
+      "concepts": [
+        "ImagePullBackOff",
+        "Events",
+        "kubectl describe",
+        "kubectl logs"
+      ],
+      "juniorName": "小安",
+      "juniorCry": "新部署的 `billing` Pod 一直起不來，但我只看 `kubectl get pods` 看不出死因，這該從哪裡查起？",
+      "masterId": "master-tower",
+      "masterName": "塔台教授",
+      "masterTitle": "Kubernetes 控制平面架構大師",
+      "masterSocraticHint": "K8s 排錯有黃金三部曲：先 get 看狀態、再 describe 查 Events（排程／拉映像檔問題）、若容器曾啟動就用 logs 看程式崩潰訊息。",
+      "masterExplanation": "Events 告訴你 K8s 平台層發生什麼事（如映像檔打錯字、CPU 不足），logs 則告訴你容器內應用程式為什麼退出。",
+      "lectureTopicId": "flow-k8s-control-plane",
+      "decodesTerms": [
+        "kubelet"
+      ],
+      "steps": [
+        {
+          "id": "s03-get",
+          "label": "1. 用 get 鎖定異常狀態碼",
+          "activeNode": "control",
+          "socraticQuestion": "第一步先看 Pod 列表會看到什麼異常狀態？",
+          "output": "$ kubectl get pods\nbilling-6f8d   0/1   ImagePullBackOff   0   2m"
+        },
+        {
+          "id": "s03-describe",
+          "label": "2. 用 describe 檢查 Events 根因",
+          "activeNode": "workers",
+          "prereqHint": "先執行 kubectl get pods 鎖定目標 Pod 名稱。",
+          "socraticQuestion": "ImagePullBackOff 代表容器根本還沒跑起來，應該看 logs 還是 describe Events？",
+          "output": "$ kubectl describe pod billing-6f8d\nEvents: Failed to pull image \"registry.local/billing:v2.99\": manifest unknown（版號誤植）"
+        },
+        {
+          "id": "s03-fix",
+          "label": "3. 修正映像檔版號並驗證日誌",
+          "activeNode": "both",
+          "prereqHint": "請先用 describe 確認錯誤根因。",
+          "socraticQuestion": "映像檔修回正確版號並啟動後，最後怎麼確認程式內部沒報錯？",
+          "output": "$ kubectl set image deploy/billing app=registry.local/billing:v2.9 && kubectl logs deploy/billing\n[INFO] Billing service listening on :8080（排錯完成）"
+        }
+      ]
+    }
+  ],
+  "lessons": [
+    {
+      "id": "doc-k8s-01-why-k8s-architecture",
+      "packId": "k8s-campaign",
+      "shortTitle": "K8s 01 · 控制平面原典",
+      "title": "為什麼需要 Kubernetes 與控制平面架構",
+      "chapterRef": "K8s 原典 · 第 1 課",
+      "summary": "一行一行讀懂多機維運痛點、Cluster、Control Plane、Worker Node 與完整指令流五元件職責。",
+      "professorId": "tower",
+      "lecturer": "塔台教授",
+      "lecturerTitle": "Kubernetes 控制平面架構大師",
+      "accentHex": "#5DDEFA",
+      "beats": [
+        {
+          "id": "d1",
+          "speakerName": "塔台教授",
+          "nodeKind": "起源與痛點",
+          "heading": "第 1 段 · 從 10 台伺服器半夜救火到自動調度系統",
+          "causalBridge": "多台伺服器靠人工逐台排查無法擴展，需由自動調度系統統一監控與自癒。",
+          "takeaway": "Kubernetes（K8s）負責 24 小時監控多台伺服器，異常中止時自動補救並依資源空位自動調度。",
+          "professorVoice": "先看最真實的維運痛點：當伺服器擴大到十幾台，半夜節點異常中止，靠人逐台 SSH 登入重啟根本來不及。Kubernetes 的使命就是把「持續監控、異常自動補救、依空位自動調度」全數交給系統自動執行。",
+          "monitorTitle": "DEF · Kubernetes (K8s)",
+          "monitorCode": "# 單機手動：當掉 -> 人工登入 -> 重新啟動\n# 多機系統 (Kubernetes)：\n#   持續監控多台伺服器上的程式狀態\n#   異常中止時自動補救、依空位自動調度",
+          "highlightLines": [
+            2,
+            3,
+            4
+          ],
+          "introduces": [
+            "kubernetes"
+          ]
+        },
+        {
+          "id": "d2",
+          "speakerName": "塔台教授",
+          "nodeKind": "核心定義",
+          "heading": "第 2 段 · Cluster（叢集）：把多台機器抽象為統一算力池",
+          "causalBridge": "工程師不再對單一實體機器下指令，而是對整個叢集宣告期望狀態。",
+          "takeaway": "Cluster 將多台實體伺服器抽象為統一算力池，改由系統依資源空位決定程式落點。",
+          "professorVoice": "把伺服器 A、B、C 交給 Kubernetes 統一納管後，這整群機器就稱為一個「叢集（Cluster）」。從這一刻起，工程師不再指定單台 IP，而是對整個叢集宣告期望目標，讓系統自己挑機器。",
+          "monitorTitle": "DEF · Cluster (叢集)",
+          "monitorCode": "[ Cluster 叢集 ]\n  ├── 伺服器 A\n  ├── 伺服器 B\n  └── 伺服器 C\n# 對外視為一個整體，統一交由 K8s 調度",
+          "highlightLines": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "introduces": [
+            "cluster"
+          ]
+        },
+        {
+          "id": "d3",
+          "speakerName": "塔台教授",
+          "nodeKind": "架構分工",
+          "heading": "第 3 段 · Control Plane（控制平面）vs Worker Node（工作節點）",
+          "causalBridge": "控制平面專責決策排程、工作節點專責運行容器，避免業務塞爆拖垮大腦。",
+          "takeaway": "Control Plane 是決策大腦（接單、驗證、排程），Worker Node 是執行手腳（提供算力跑業務容器）。",
+          "professorVoice": "叢集裡的機器嚴格拆成兩種角色。控制平面（Control Plane）是決策大腦，只管接單、驗證與排程，不跑業務網站；工作節點（Worker Node）則提供 CPU 與記憶體，專心執行你的應用程式。",
+          "monitorTitle": "ROLE · Control Plane vs Worker Node",
+          "monitorCode": "[ Control Plane 控制平面 ]  --> 決策大腦（接收指令、記錄狀態、排程）\n[ Worker Node 1 工作節點 ]  --> 實際執行應用程式與容器\n[ Worker Node 2 工作節點 ]  --> 實際執行應用程式與容器\n# 職責分離：避免業務流量暴增拖垮叢集大腦",
+          "highlightLines": [
+            1,
+            2,
+            4
+          ],
+          "introduces": [
+            "control-plane",
+            "worker-node"
+          ]
+        },
+        {
+          "id": "d4",
+          "speakerName": "塔台教授",
+          "nodeKind": "總入口與真相庫",
+          "heading": "第 4 段 · kubectl → kube-apiserver → etcd 三段核心鏈路",
+          "causalBridge": "所有指令必須經唯一入口 kube-apiserver 驗證後，才能寫入 etcd。",
+          "takeaway": "kube-apiserver 是控制平面唯一驗證授權總入口，也是唯一可直接讀寫狀態真相庫 etcd 的元件。",
+          "professorVoice": "逐行追蹤指令怎麼穿過控制平面：kubectl 送出的請求一律先進入唯一總入口 kube-apiserver 驗證權限與格式。通過後，只有 kube-apiserver 有權把期望狀態寫入叢集真相庫 etcd，絕不允許其他元件繞過偷改。",
+          "monitorTitle": "FLOW 1 · 唯一入口與真相寫入",
+          "monitorCode": "kubectl          -> 簽署憑證並發送 HTTPS 宣告請求\nkube-apiserver   -> 唯一驗證入口（AuthN / AuthZ / Schema）\netcd             -> 持久化寫入 Desired State（叢集唯一真相）\n# 鐵律：所有讀寫狀態一律經由 kube-apiserver 統一協調",
+          "highlightLines": [
+            2,
+            3,
+            4
+          ],
+          "introduces": [
+            "kubectl",
+            "kube-apiserver",
+            "etcd"
+          ]
+        },
+        {
+          "id": "d5",
+          "speakerName": "塔台教授",
+          "nodeKind": "排程與落地",
+          "heading": "第 5 段 · kube-scheduler 排程指派與 kubelet 實機啟動",
+          "causalBridge": "排程器挑出最適合的工作節點後，由該節點的 kubelet 落地啟動容器。",
+          "takeaway": "kube-scheduler 監看未排程 Pod 並綁定最佳工作節點；節點上的 kubelet 負責啟動容器並回報心跳。",
+          "professorVoice": "期望狀態存進 etcd 後，kube-scheduler 立刻掃描工作節點剩餘資源，把新 Pod 指派給最適合的節點。接著駐守在該節點的 kubelet 領取指派清單、啟動容器並定時回報心跳，串起完整五元件協作鏈。",
+          "monitorTitle": "FLOW 2 · 完整五元件宣告式協作鏈",
+          "monitorCode": "kubectl        -> 送出期望狀態 YAML\nkube-apiserver -> 驗證請求並協調全叢集\netcd           -> 寫入期望狀態真相\nkube-scheduler -> 掃描資源並綁定最佳工作節點\nkubelet        -> 在工作節點啟動容器並持續回報心跳",
+          "highlightLines": [
+            4,
+            5
+          ],
+          "introduces": [
+            "kube-scheduler",
+            "kubelet"
+          ]
+        }
+      ],
+      "quizzes": [
+        {
+          "id": "quiz-doc-k8s-0",
+          "minBeatIdx": 0,
+          "question": "把多台伺服器整合成 Kubernetes Cluster（叢集）後，工程師部署服務的核心思維有什麼改變？",
+          "options": [
+            "對整個叢集宣告期望目標，交由系統統一調度與故障補救",
+            "仍須手動記錄每台伺服器 IP，逐台 SSH 登入重啟程式",
+            "把所有程式全部集中塞進單一台效能最強的實體主機"
+          ],
+          "answer": 0,
+          "explanation": "Cluster 將多台機器抽象為統一算力池，讓工程師改用宣告式目標取代易出錯的手動單機維運。"
+        },
+        {
+          "id": "quiz-doc-k8s-1",
+          "minBeatIdx": 3,
+          "question": "在控制平面架構中，哪一個元件是唯一驗證總入口，且唯一能直接讀寫 etcd？",
+          "options": [
+            "kube-scheduler",
+            "kube-apiserver",
+            "kubelet"
+          ],
+          "answer": 1,
+          "explanation": "kube-apiserver 負責所有請求的身分認證、授權與格式檢核，也是整個控制平面唯一直接對接 etcd 的總樞紐。"
+        },
+        {
+          "id": "quiz-doc-k8s-2",
+          "minBeatIdx": 4,
+          "question": "當你透過 kubectl 送出新部署後，完整指令流的正確先後順序為何？",
+          "options": [
+            "kubectl → kubelet → etcd → kube-scheduler → kube-apiserver",
+            "kubectl → kube-apiserver → etcd → kube-scheduler → kubelet",
+            "kubectl → kube-scheduler → kubelet → kube-apiserver → etcd"
+          ],
+          "answer": 1,
+          "explanation": "請求先經 kube-apiserver 驗證寫入 etcd，再由 kube-scheduler 綁定節點，最後由該節點的 kubelet 啟動容器。"
+        }
+      ]
+    }
+  ],
+  "districts": [
+    {
+      "id": "k8s-campaign",
+      "title": "Kubernetes 容器調度",
+      "shortTitle": "Kubernetes",
+      "topicSummary": "控制平面 · YAML · 排錯",
+      "domain": "systems",
+      "defaultLayout": "linear-avenue",
+      "accent": "#38BDF8",
+      "hexCoord": [
+        -1,
+        0
+      ],
+      "buildings": [
+        {
+          "id": "d01",
+          "stageId": "k8s-01-why-k8s-architecture",
+          "title": "調度塔",
+          "topic": "控制平面與工作節點架構",
+          "powerState": "lit"
+        },
+        {
+          "id": "d02",
+          "stageId": "k8s-02-yaml-declarative-apply",
+          "title": "宣告工坊",
+          "topic": "宣告式 YAML 與 apply",
+          "powerState": "lit"
+        },
+        {
+          "id": "d07",
+          "stageId": "k8s-03-kubectl-debug-triangle",
+          "title": "排錯站",
+          "topic": "get、describe、logs",
+          "powerState": "dim"
+        }
+      ]
+    }
+  ]
+}

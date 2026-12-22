@@ -30,7 +30,7 @@
 
 兩支瀏覽器檢查彼此獨立，可以同時跑；但不要再同時編譯 Rust，沒有顯示卡時會搶 CPU 而逾時。
 
-`web/scripts/verify-budgets.mjs`：核心 ≤ 260,000 B、總計 ≤ 560,000 B（gzip）。最近一次 249,881 / 554,143，**總量只剩約 5.8 kB**。
+`web/scripts/verify-budgets.mjs`：核心 ≤ 260,000 B、總計 ≤ 560,000 B（gzip）。最近一次 232,686 / 536,948（課程內容移出程式之後），總量剩約 23 kB。
 
 ## 手動測過的（連網、真的模型，暫存資料）
 
@@ -51,8 +51,10 @@
 | 2026-12-22 | 下課講給 Echo 途中改去地圖，再回書房 | 回到書房本身，不再跳回那堂課的講解（已修） |
 | 2026-12-22 | 頁邊筆記改存 `private/LoreCourse/players/<id>/margin-notes.json` | 舊版瀏覽器裡的會自動搬過去；清掉瀏覽器資料還在；離線寫的下次補存；檔案壞掉時不覆蓋 |
 | 2026-12-22 | 直接跑 `crs-server --mock` | 資料寫在系統暫存資料夾，沒有產生 `private/`（設了 `LOREFORGE_PRIVATE` 就照設定） |
+| 2026-12-22 | 沒有 `private/LoreCourse/packs/`（只有公開範例） | 一門課、三關、三堂課；沒有 KubeRay |
+| 2026-12-22 | `private/LoreCourse/packs/` 放作者的完整課程 | 自動改用完整版：兩門課、24 關、24 堂課，A、B、E 區都有內容 |
 
-`cargo test`（L-Course 全部，69 項）與兩支瀏覽器檢查：最後一輪全部通過；之後只改了上面最後一列，單獨測過。
+`cargo test`（L-Course 全部；改用範例課程後重跑，全部通過）與兩支瀏覽器檢查：最後一輪全部通過。
 
 `cargo test -p lore-shell`（改到共用的 `shell.js`、`icons.js`）：44 項通過。
 
@@ -68,6 +70,7 @@
 
 - 真正上課的內容來自伺服器的課程包（`/api/lecture/pack-lessons`），`lectureSeminars.ts` 裡的課只是連不上時的備用。
   兩邊的段落編號不同：改課堂功能要接著伺服器測，不能只看備用課。
+- `packs/` 只有三關範例：測試不要假設有第 4 關以後或 KubeRay；要測完整課程，用 `DATA=<資料夾>` 並放進 `private/LoreCourse/packs/`。
 - 完成一關會依序送出好幾筆紀錄；檢查要等資料出現，不能只等固定秒數。
 - 沒有顯示卡時一個畫面要幾秒才穩定，換場景後要等 `castReady`。
 - `scripts/check-street.mjs`、`scripts/review.mjs`、`scripts/course-sample.mjs` 測的是舊介面（`src/main.tsx`、`Shell.tsx`、

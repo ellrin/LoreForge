@@ -1,3 +1,4 @@
+import { campus } from "./campus";
 import type { SourceRef } from "./lessonAdapter";
 import type { LivingEquationLesson } from "./livingEquationEngine";
 import { guessesOf, type Predict } from "./predictions";
@@ -113,40 +114,40 @@ export interface ProfessorProfile {
 }
 
 export const PROFESSOR_PROFILES: Record<string, ProfessorProfile> = {
-  kelsey: {
-    id: "kelsey",
-    name: "Kelsey Hightower",
+  tower: {
+    id: "tower",
+    name: "塔台教授",
     title: "Kubernetes 控制平面架構大師",
     accentHex: "#5DDEFA",
-    initials: "KH",
+    initials: "塔",
   },
-  ion: {
-    id: "ion",
-    name: "Ion Stoica",
+  flux: {
+    id: "flux",
+    name: "流光教授",
     title: "Ray 與分散式運算系統教授",
     accentHex: "#A3E635",
-    initials: "IS",
+    initials: "流",
   },
-  karpathy: {
-    id: "karpathy",
-    name: "Andrej Karpathy",
+  gradient: {
+    id: "gradient",
+    name: "梯度教授",
     title: "深度學習與論文精讀導師",
     accentHex: "#C084FC",
-    initials: "AK",
+    initials: "梯",
   },
-  tedrake: {
-    id: "tedrake",
-    name: "Russ Tedrake",
+  orbit: {
+    id: "orbit",
+    name: "軌跡教授",
     title: "機器人控制與動力學教授",
     accentHex: "#F2BE78",
-    initials: "RT",
+    initials: "軌",
   },
-  hutter: {
-    id: "hutter",
-    name: "Marco Hutter",
+  gait: {
+    id: "gait",
+    name: "步態教授",
     title: "足式機器人與高爆發驅動教授",
     accentHex: "#FB923C",
-    initials: "MH",
+    initials: "步",
   },
 };
 
@@ -155,12 +156,8 @@ const HOUSE: ProfessorProfile = { id: "house", name: "駐館教授", title: "", 
 
 export function professorForName(name: string): ProfessorProfile {
   if (name === HOUSE.name) return HOUSE;
-  const lower = name.toLowerCase();
-  if (lower.includes("kelsey") || lower.includes("brendan")) return PROFESSOR_PROFILES.kelsey;
-  if (lower.includes("ion")) return PROFESSOR_PROFILES.ion;
-  if (lower.includes("karpathy")) return PROFESSOR_PROFILES.karpathy;
-  if (lower.includes("hutter")) return PROFESSOR_PROFILES.hutter;
-  return PROFESSOR_PROFILES.tedrake;
+  if (name === "艙位教授") return PROFESSOR_PROFILES.tower; // shares the machine room's lectern
+  return Object.values(PROFESSOR_PROFILES).find((p) => p.name === name) ?? PROFESSOR_PROFILES.orbit;
 }
 
 /**
@@ -170,8 +167,8 @@ export function professorForName(name: string): ProfessorProfile {
 export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
   "math-robotics-pid": {
     lessonId: "math-robotics-pid",
-    professorId: "tedrake",
-    professorName: "Russ Tedrake",
+    professorId: "orbit",
+    professorName: "軌跡教授",
     professorTitle: "控制理論與動力學教授",
     accentHex: "#F2BE78",
     syllabusSummary: "從 1922 年船舶自動舵起源出發，逐項推導 PID 三項代數結構、重力前饋與實作阻尼調參。",
@@ -310,8 +307,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-focal-loss": {
     lessonId: "math-focal-loss",
-    professorId: "karpathy",
-    professorName: "Andrej Karpathy",
+    professorId: "gradient",
+    professorName: "梯度教授",
     professorTitle: "深度學習與論文精讀導師",
     accentHex: "#C084FC",
     syllabusSummary: "精讀 RetinaNet 經典論文（Lin et al., ICCV 2017）：拆解 1:1000 類別不平衡痛點與調製因子 (1−pₜ)ᵞ 的數學威力。",
@@ -393,8 +390,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-k8s-hpa": {
     lessonId: "math-k8s-hpa",
-    professorId: "kelsey",
-    professorName: "Kelsey Hightower",
+    professorId: "tower",
+    professorName: "塔台教授",
     professorTitle: "Kubernetes 控制平面架構大師",
     accentHex: "#5DDEFA",
     syllabusSummary: "拆解 Kubernetes HorizontalPodAutoscaler 控制迴圈背後的比例縮放公式、無條件進位與防震盪機制。",
@@ -448,8 +445,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-llm-attention": {
     lessonId: "math-llm-attention",
-    professorId: "karpathy",
-    professorName: "Andrej Karpathy",
+    professorId: "gradient",
+    professorName: "梯度教授",
     professorTitle: "深度學習與論文精讀導師",
     accentHex: "#C084FC",
     syllabusSummary: "精讀《Attention Is All You Need》(NeurIPS 2017)：徹底講清 Q/K/V 檢索隱喻與為何非除以 √d_k 不可。",
@@ -508,8 +505,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-robotics-dynamics": {
     lessonId: "math-robotics-dynamics",
-    professorId: "hutter",
-    professorName: "Marco Hutter",
+    professorId: "gait",
+    professorName: "步態教授",
     professorTitle: "足式機器人與高爆發驅動教授",
     accentHex: "#FB923C",
     syllabusSummary: "剖析無刷馬達電磁力矩與 I²R 焦耳銅損懸崖，推導為何足式機器人普遍採用 6:1–10:1 準直驅（QDD）。",
@@ -562,8 +559,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-materials-beam": {
     lessonId: "math-materials-beam",
-    professorId: "hutter",
-    professorName: "Marco Hutter",
+    professorId: "gait",
+    professorName: "步態教授",
     professorTitle: "足式機器人與高爆發驅動教授",
     accentHex: "#FB923C",
     syllabusSummary: "透過歐拉-伯努利梁四次方定律，解開為何自然界鳥骨與機器人碳纖連桿全都採用空心薄壁管。",
@@ -603,8 +600,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-fluid-drag": {
     lessonId: "math-fluid-drag",
-    professorId: "tedrake",
-    professorName: "Russ Tedrake",
+    professorId: "orbit",
+    professorName: "軌跡教授",
     professorTitle: "控制理論與動力學教授",
     accentHex: "#F2BE78",
     syllabusSummary: "從壓差阻力推導三次方功率牆 P_d = ½ρv³C_d A，掌握高速移動載具與水下機器人的續航物理極限。",
@@ -643,8 +640,8 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 
   "math-robotics-fuzzy": {
     lessonId: "math-robotics-fuzzy",
-    professorId: "tedrake",
-    professorName: "Russ Tedrake",
+    professorId: "orbit",
+    professorName: "軌跡教授",
     professorTitle: "控制理論與動力學教授",
     accentHex: "#F2BE78",
     syllabusSummary: "從傳統 if/else 硬門檻跳變的機械頓挫出發，推導 Zadeh 模糊集合隸屬度與重心法平滑解模糊。",
@@ -691,198 +688,7 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
  * seamlessly augmented with ALL 24 live pack stages from GET /api/lecture/pack-lessons!).
  */
 export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
-  {
-    id: "doc-k8s-01-why-k8s-architecture",
-    packId: "k8s-campaign",
-    shortTitle: "K8s 01 · 控制平面原典",
-    title: "為什麼需要 Kubernetes 與控制平面架構",
-    chapterRef: "K8s 原典 · 第 1 課",
-    summary: "一行一行讀懂多機維運痛點、Cluster、Control Plane、Worker Node 與完整指令流五元件職責。",
-    professorId: "kelsey",
-    lecturer: "Kelsey Hightower",
-    lecturerTitle: "Kubernetes 控制平面架構大師",
-    accentHex: "#5DDEFA",
-    beats: [
-      {
-        id: "d1",
-        speakerName: "Kelsey Hightower",
-        nodeKind: "起源與痛點",
-        heading: "第 1 段 · 從 10 台伺服器半夜救火到自動調度系統",
-        causalBridge: "多台伺服器靠人工逐台排查無法擴展，需由自動調度系統統一監控與自癒。",
-        takeaway: "Kubernetes（K8s）負責 24 小時監控多台伺服器，異常中止時自動補救並依資源空位自動調度。",
-        professorVoice:
-          "先看最真實的維運痛點：當伺服器擴大到十幾台，半夜節點異常中止，靠人逐台 SSH 登入重啟根本來不及。Kubernetes 的使命就是把「持續監控、異常自動補救、依空位自動調度」全數交給系統自動執行。",
-        monitorTitle: "DEF · Kubernetes (K8s)",
-        monitorCode:
-          "# 單機手動：當掉 -> 人工登入 -> 重新啟動\n# 多機系統 (Kubernetes)：\n#   持續監控多台伺服器上的程式狀態\n#   異常中止時自動補救、依空位自動調度",
-        highlightLines: [2, 3, 4],
-        introduces: ["kubernetes"],
-      },
-      {
-        id: "d2",
-        speakerName: "Kelsey Hightower",
-        nodeKind: "核心定義",
-        heading: "第 2 段 · Cluster（叢集）：把多台機器抽象為統一算力池",
-        causalBridge: "工程師不再對單一實體機器下指令，而是對整個叢集宣告期望狀態。",
-        takeaway: "Cluster 將多台實體伺服器抽象為統一算力池，改由系統依資源空位決定程式落點。",
-        professorVoice:
-          "把伺服器 A、B、C 交給 Kubernetes 統一納管後，這整群機器就稱為一個「叢集（Cluster）」。從這一刻起，工程師不再指定單台 IP，而是對整個叢集宣告期望目標，讓系統自己挑機器。",
-        monitorTitle: "DEF · Cluster (叢集)",
-        monitorCode:
-          "[ Cluster 叢集 ]\n  ├── 伺服器 A\n  ├── 伺服器 B\n  └── 伺服器 C\n# 對外視為一個整體，統一交由 K8s 調度",
-        highlightLines: [1, 2, 3, 4, 5],
-        introduces: ["cluster"],
-      },
-      {
-        id: "d3",
-        speakerName: "Kelsey Hightower",
-        nodeKind: "架構分工",
-        heading: "第 3 段 · Control Plane（控制平面）vs Worker Node（工作節點）",
-        causalBridge: "控制平面專責決策排程、工作節點專責運行容器，避免業務塞爆拖垮大腦。",
-        takeaway: "Control Plane 是決策大腦（接單、驗證、排程），Worker Node 是執行手腳（提供算力跑業務容器）。",
-        professorVoice:
-          "叢集裡的機器嚴格拆成兩種角色。控制平面（Control Plane）是決策大腦，只管接單、驗證與排程，不跑業務網站；工作節點（Worker Node）則提供 CPU 與記憶體，專心執行你的應用程式。",
-        monitorTitle: "ROLE · Control Plane vs Worker Node",
-        monitorCode:
-          "[ Control Plane 控制平面 ]  --> 決策大腦（接收指令、記錄狀態、排程）\n[ Worker Node 1 工作節點 ]  --> 實際執行應用程式與容器\n[ Worker Node 2 工作節點 ]  --> 實際執行應用程式與容器\n# 職責分離：避免業務流量暴增拖垮叢集大腦",
-        highlightLines: [1, 2, 4],
-        introduces: ["control-plane", "worker-node"],
-      },
-      {
-        id: "d4",
-        speakerName: "Kelsey Hightower",
-        nodeKind: "總入口與真相庫",
-        heading: "第 4 段 · kubectl → kube-apiserver → etcd 三段核心鏈路",
-        causalBridge: "所有指令必須經唯一入口 kube-apiserver 驗證後，才能寫入 etcd。",
-        takeaway: "kube-apiserver 是控制平面唯一驗證授權總入口，也是唯一可直接讀寫狀態真相庫 etcd 的元件。",
-        professorVoice:
-          "逐行追蹤指令怎麼穿過控制平面：kubectl 送出的請求一律先進入唯一總入口 kube-apiserver 驗證權限與格式。通過後，只有 kube-apiserver 有權把期望狀態寫入叢集真相庫 etcd，絕不允許其他元件繞過偷改。",
-        monitorTitle: "FLOW 1 · 唯一入口與真相寫入",
-        monitorCode:
-          "kubectl          -> 簽署憑證並發送 HTTPS 宣告請求\nkube-apiserver   -> 唯一驗證入口（AuthN / AuthZ / Schema）\netcd             -> 持久化寫入 Desired State（叢集唯一真相）\n# 鐵律：所有讀寫狀態一律經由 kube-apiserver 統一協調",
-        highlightLines: [2, 3, 4],
-        introduces: ["kubectl", "kube-apiserver", "etcd"],
-      },
-      {
-        id: "d5",
-        speakerName: "Kelsey Hightower",
-        nodeKind: "排程與落地",
-        heading: "第 5 段 · kube-scheduler 排程指派與 kubelet 實機啟動",
-        causalBridge: "排程器挑出最適合的工作節點後，由該節點的 kubelet 落地啟動容器。",
-        takeaway: "kube-scheduler 監看未排程 Pod 並綁定最佳工作節點；節點上的 kubelet 負責啟動容器並回報心跳。",
-        professorVoice:
-          "期望狀態存進 etcd 後，kube-scheduler 立刻掃描工作節點剩餘資源，把新 Pod 指派給最適合的節點。接著駐守在該節點的 kubelet 領取指派清單、啟動容器並定時回報心跳，串起完整五元件協作鏈。",
-        monitorTitle: "FLOW 2 · 完整五元件宣告式協作鏈",
-        monitorCode:
-          "kubectl        -> 送出期望狀態 YAML\nkube-apiserver -> 驗證請求並協調全叢集\netcd           -> 寫入期望狀態真相\nkube-scheduler -> 掃描資源並綁定最佳工作節點\nkubelet        -> 在工作節點啟動容器並持續回報心跳",
-        highlightLines: [4, 5],
-        introduces: ["kube-scheduler", "kubelet"],
-      },
-    ],
-    quizzes: [
-      {
-        id: "quiz-doc-k8s-0",
-        minBeatIdx: 0,
-        question: "把多台伺服器整合成 Kubernetes Cluster（叢集）後，工程師部署服務的核心思維有什麼改變？",
-        options: [
-          "對整個叢集宣告期望目標，交由系統統一調度與故障補救",
-          "仍須手動記錄每台伺服器 IP，逐台 SSH 登入重啟程式",
-          "把所有程式全部集中塞進單一台效能最強的實體主機",
-        ],
-        answer: 0,
-        explanation: "Cluster 將多台機器抽象為統一算力池，讓工程師改用宣告式目標取代易出錯的手動單機維運。",
-      },
-      {
-        id: "quiz-doc-k8s-1",
-        minBeatIdx: 3,
-        question: "在控制平面架構中，哪一個元件是唯一驗證總入口，且唯一能直接讀寫 etcd？",
-        options: ["kube-scheduler", "kube-apiserver", "kubelet"],
-        answer: 1,
-        explanation: "kube-apiserver 負責所有請求的身分認證、授權與格式檢核，也是整個控制平面唯一直接對接 etcd 的總樞紐。",
-      },
-      {
-        id: "quiz-doc-k8s-2",
-        minBeatIdx: 4,
-        question: "當你透過 kubectl 送出新部署後，完整指令流的正確先後順序為何？",
-        options: [
-          "kubectl → kubelet → etcd → kube-scheduler → kube-apiserver",
-          "kubectl → kube-apiserver → etcd → kube-scheduler → kubelet",
-          "kubectl → kube-scheduler → kubelet → kube-apiserver → etcd",
-        ],
-        answer: 1,
-        explanation: "請求先經 kube-apiserver 驗證寫入 etcd，再由 kube-scheduler 綁定節點，最後由該節點的 kubelet 啟動容器。",
-      },
-    ],
-  },
-  {
-    id: "doc-kr-01-operator-pattern-crd",
-    packId: "kuberay-campaign",
-    shortTitle: "KubeRay 01 · Operator 原典",
-    title: "認識 Operator Pattern：CRD、控制迴圈與 KubeRay",
-    chapterRef: "KubeRay 原典 · 第 1 課",
-    summary: "一行一行讀懂為何原生 K8s 管不動分散式 AI 拓撲，以及 CRD + Custom Controller 如何組成 KubeRay Operator。",
-    professorId: "ion",
-    lecturer: "Ion Stoica",
-    lecturerTitle: "Ray 與分散式運算系統教授",
-    accentHex: "#A3E635",
-    beats: [
-      {
-        id: "kr-d1",
-        speakerName: "Ion Stoica",
-        nodeKind: "問題起源",
-        heading: "第 1 段 · 原生 K8s 物件為什麼管不動分散式 AI 叢集？",
-        causalBridge: "從原生 Pod 與 Deployment 的能力邊界出發，帶出領域專屬控制需求。",
-        professorVoice:
-          "先看左邊第 1 到第 4 行：原生 Kubernetes 已經內建了 Pod、Service 與 Deployment，它們管理無狀態網頁伺服器非常順手。但現在你要跑一個分散式 Ray AI 訓練叢集——它有 1 顆負責全局調度與 GCS 的 Head 節點、N 組不同 GPU 規格的 Worker 群組、還有嚴格的啟動順序與零停機升級規則。原生 Deployment 根本不懂「Head 先起來、Worker 再連 6379 埠註冊」這種領域知識！",
-        monitorTitle: "KUBERNETES · 通用內建資源的邊界",
-        monitorCode:
-          "原生 Kubernetes 內建物件：\n  - Pod          (最小部署單位)\n  - K8s Service  (穩定網路入口)\n  - Deployment   (只懂保持 N 顆同質副本)\n\n缺口：分散式 Ray 叢集需要 Head + 多組 GPU Worker 的專屬拓撲與生命週期",
-        highlightLines: [4, 6],
-        introduces: ["operator-gap"],
-      },
-      {
-        id: "kr-d2",
-        speakerName: "Ion Stoica",
-        nodeKind: "API 擴充",
-        heading: "第 2 段 · CRD（CustomResourceDefinition）：教 K8s 認識新名詞",
-        causalBridge: "要讓工程師用宣告式 YAML 描述 RayCluster，第一步得先擴充 API 字典。",
-        professorVoice:
-          "於是我們分成兩層擴充。第一層看高亮的第 2 到第 5 行：透過提交一份 `CRD`（自訂資源定義），向 `kube-apiserver` 註冊一個全新資源種類 `kind: RayCluster` 與它的合法欄位結構（headGroupSpec、workerGroupSpecs）。但注意一個關鍵陷阱：**只裝 CRD 就像只在字典裡印了新單字，提交 RayCluster YAML 後 etcd 會存起來，但不會有任何一顆 Pod 被啟動！**",
-        monitorTitle: "LAYER 1 · CRD 定義 RayCluster 欄位規格",
-        monitorCode:
-          "apiVersion: ray.io/v1\nkind: RayCluster\nspec:\n  headGroupSpec:   { serviceType: ClusterIP, ... }\n  workerGroupSpecs: [ { groupName: gpu-workers, replicas: 4 } ]\n# 注意：CRD 只負責讓 apiserver 驗證並存入 YAML，不會自己開 Pod！",
-        highlightLines: [2, 4, 5, 6],
-        introduces: ["crd"],
-      },
-      {
-        id: "kr-d3",
-        speakerName: "Ion Stoica",
-        nodeKind: "控制迴圈",
-        heading: "第 3 段 · Custom Controller 與 KubeRay Operator Reconcile 迴圈",
-        causalBridge: "光有 CRD 規格不會動，必須配上一支持續調和實際狀態的程式。",
-        professorVoice:
-          "這就是第二層主角——「Operator Pattern」！我們把資深分散式系統工程師的維運手冊寫成 Go 程式 `kuberay-operator`，讓它常駐在叢集裡跑無限 Reconcile 控制迴圈（看高亮第 2–4 行）：一旦監看到有新的 `RayCluster` 物件寫入，Operator 就自動先建立 Head Pod 與五埠 Head Service，再依 `workerGroupSpecs` 拉起所有 GPU Worker Pod 並把位址串接起來。平常用 `helm install kuberay-operator` 就是一次把 CRD 跟這支控制器打包裝好！",
-        monitorTitle: "LAYER 2 · kuberay-operator Reconcile 調和流程",
-        monitorCode:
-          "helm install kuberay-operator kuberay/kuberay-operator\n  ├── Watch RayCluster CRD 變更\n  ├── Diff 期望拓撲 vs 實際運行中的 Pod / Service\n  └── Reconcile：自動建立 Head Service + Head Pod + Worker Pods",
-        highlightLines: [2, 3, 4],
-        introduces: ["operator-pattern", "kuberay-operator", "helm"],
-      },
-    ],
-    quizzes: [
-      {
-        id: "quiz-doc-kr-1",
-        question: "如果只在 Kubernetes 叢集安裝了 RayCluster 的 CRD，卻沒有啟動 kuberay-operator 控制器，提交 RayCluster YAML 後會發生什麼事？",
-        options: [
-          "apiserver 會接受並存入該物件規格，但不會有任何 Ray Head 或 Worker Pod 被自動建立",
-          "kube-scheduler 會自動讀懂 headGroupSpec 並直接建立所有 GPU Worker",
-          "etcd 會立刻崩潰重啟",
-        ],
-        answer: 0,
-        explanation: "CRD 僅擴充 API Schema 與儲存能力；真正負責將 RayCluster 期望拓撲轉化為底層 Pod 與 Service 的是 kuberay-operator 的 Reconcile 迴圈。",
-      },
-    ],
-  },
+  ...campus.lessons,
   {
     id: "doc-paper-robotics-control-survey",
     packId: "review-paper",
@@ -890,14 +696,14 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
     title: "現代足式與人形機器人控制架構綜述",
     chapterRef: "論文精讀 · 控制綜述",
     summary: "從傳統 ZMP 靜態步行、剛體動力學模型預測控制（MPC）到 Sim-to-Real 強化學習（RL）的演進脈絡與痛點。",
-    professorId: "tedrake",
-    lecturer: "Russ Tedrake",
+    professorId: "orbit",
+    lecturer: "軌跡教授",
     lecturerTitle: "機器人控制與動力學教授",
     accentHex: "#F2BE78",
     beats: [
       {
         id: "rob-p1",
-        speakerName: "Russ Tedrake",
+        speakerName: "軌跡教授",
         nodeKind: "歷史演進",
         heading: "第 1 段 · 為什麼早期人形機器人走路總是彎膝像企鵝？",
         causalBridge: "先理解 2000 年代 ZMP 準靜態步行的根本限制，才能看懂現代動態控制。",
@@ -911,7 +717,7 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
       },
       {
         id: "rob-p2",
-        speakerName: "Russ Tedrake",
+        speakerName: "軌跡教授",
         nodeKind: "模型控制",
         heading: "第 2 段 · 模型預測控制（MPC）＋ 全身動力學控制（WBC）",
         causalBridge: "為了跑跳與抗踢，控制界把剛體動力學寫進即時最佳化問題。",
@@ -925,7 +731,7 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
       },
       {
         id: "rob-p3",
-        speakerName: "Russ Tedrake",
+        speakerName: "軌跡教授",
         nodeKind: "前沿融合",
         heading: "第 3 段 · 強化學習（RL）與 Sim-to-Real 如何跨越建模鴻溝？",
         causalBridge: "純數學模型在極端未知地形失效，開啟了 GPU 大規模並行模擬訓練。",
@@ -962,7 +768,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
 
   const speakerMap: Record<string, string> = {
     kai: "阿凱 · 系統維運工程師",
-    lin: "Kelsey Hightower",
+    lin: "塔台教授",
     yu: "小羽 · 叢集架構工程師",
   };
 
@@ -973,7 +779,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
     const rawDialogue = Array.isArray(obj.dialogue) ? obj.dialogue : [];
     if (rawDialogue.length === 0) continue;
 
-    const lecturer = String(obj.lecturer ?? "Kelsey Hightower");
+    const lecturer = String(obj.lecturer ?? "塔台教授");
     const packId = obj.packId === "kuberay-campaign" ? "kuberay-campaign" : "k8s-campaign";
     const orderNum = Number(obj.order ?? 1);
     const shortPrefix = packId === "kuberay-campaign" ? `KubeRay ${String(orderNum).padStart(2, "0")}` : `K8s ${String(orderNum).padStart(2, "0")}`;
@@ -1039,7 +845,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
       title: fullTitle,
       chapterRef: String(obj.chapterRef ?? shortPrefix),
       summary: String(obj.summary ?? ""),
-      professorId: String(obj.professorId ?? (packId === "kuberay-campaign" ? "ion" : "kelsey")),
+      professorId: String(obj.professorId ?? (packId === "kuberay-campaign" ? "flux" : "tower")),
       lecturer,
       lecturerTitle: String(obj.lecturerTitle ?? ""),
       accentHex: packId === "kuberay-campaign" ? "#A3E635" : "#5DDEFA",

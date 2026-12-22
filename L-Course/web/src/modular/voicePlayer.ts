@@ -13,10 +13,10 @@ export interface VoiceProfile {
 }
 
 const PROFESSOR_VOICES: Record<string, VoiceProfile> = {
-  kelsey: { rate: 1.05, pitch: 0.96 },
-  ion: { rate: 1.02, pitch: 0.98 },
-  tedrake: { rate: 1.0, pitch: 1.0 },
-  karpathy: { rate: 1.06, pitch: 1.02 },
+  tower: { rate: 1.05, pitch: 0.96 },
+  flux: { rate: 1.02, pitch: 0.98 },
+  orbit: { rate: 1.0, pitch: 1.0 },
+  gradient: { rate: 1.06, pitch: 1.02 },
   echo: { rate: 1.04, pitch: 1.08 },
 };
 
@@ -130,7 +130,7 @@ class LoreVoiceEngine {
     }
   }
 
-  public async speak(rawText: string, profileId = "kelsey", callbacks?: SpeakCallbacks): Promise<void> {
+  public async speak(rawText: string, profileId = "tower", callbacks?: SpeakCallbacks): Promise<void> {
     const clean = prepareSpeechText(rawText);
     if (!clean) return;
     const myGen = ++this.generation;

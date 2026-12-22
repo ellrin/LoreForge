@@ -23,7 +23,7 @@ export interface DataCenterBaySpec {
 
 export interface DataCenterNpcSpec {
   id: string;
-  name: string;        // e.g. "Kelsey Hightower" | "小安 · 菜鳥工程師"
+  name: string;        // e.g. "塔台教授" | "小安 · 菜鳥工程師"
   role: "junior" | "senior" | "master";
   homeGridX: number;
   homeGridZ: number;

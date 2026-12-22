@@ -169,7 +169,7 @@ declare global {
 const NO_PROGRESS: string[] = [];
 const CHRON_KEY = "lcourse.chron.v1";
 const LAB_DISTRICT: DistrictOption = {
-  id: LAB, title: "獨立研究室", shortTitle: "獨立研究室", topicSummary: "", domain: "custom",
+  id: LAB, title: "自選論文", shortTitle: "自選論文", topicSummary: "", domain: "custom",
   defaultLayout: "linear-avenue", accent: "#A78BFA", buildings: [],
 };
 const HOUSE_PROFESSOR = { id: "house", name: "駐館教授", title: "", accentHex: "#5DDEFA" };
@@ -765,14 +765,14 @@ export function ModularApp() {
     hall.setOverlayPaused(lectureFocused);
     if (lectureTopicId.includes("k8s")) {
       hall.setActiveLecturePreview({
-        professorId: "kelsey",
+        professorId: "tower",
         title: "為什麼需要 Kubernetes 與控制平面架構",
         subtitle: "Cluster · Control Plane · Worker Node",
         mode: "doc",
       });
     } else if (lectureTopicId.includes("kr") || lectureTopicId.includes("kuberay")) {
       hall.setActiveLecturePreview({
-        professorId: "ion",
+        professorId: "flux",
         title: "認識 Operator Pattern：CRD、控制迴圈與 KubeRay",
         subtitle: "CRD · Operator Reconcile Loop",
         mode: "doc",
@@ -1115,7 +1115,7 @@ export function ModularApp() {
       const missions = isRoboticsHall ? getRoboticsMissionsForBay(targetBayId) : getMissionsForBay(targetBayId);
       const firstHint = missions[0]?.masterSocraticHint;
       if (firstHint) {
-        const profId = npc.id.includes("ion") ? "ion" : npc.id.includes("tedrake") ? "tedrake" : "kelsey";
+        const profId = npc.id.includes("flux") ? "flux" : npc.id.includes("orbit") ? "orbit" : "tower";
         void loreVoice.speak(firstHint, profId);
       }
     } else {
@@ -1914,7 +1914,7 @@ export function ModularApp() {
                   stageCleared={completedDcStageIds.length > 0}
                   onWalkIntoBuilding={() => {
                     setOverlay("none");
-                    lectureSceneRef.current?.walkToPodium("kelsey");
+                    lectureSceneRef.current?.walkToPodium("tower");
                   }}
                   onOpenReview={() => setOverlay("review")}
                   onOpenDialogue={() => {

@@ -183,7 +183,7 @@ async fn a_topic_becomes_one_story_and_teaches_a_concept() {
     with_web(&mut st, MockHttp::new().on("api.openalex.org", Web::ok(works.to_string())), &[(llm::LESSON, &[reply.as_str()])]);
     let app = build_router(st);
     let (code, p) = call(&app, "POST", "/api/frontier/preview", json!({ "reference": "JEPA" })).await;
-    assert_eq!((code, p["kind"].as_str(), p["place"]["title"].as_str()), (200, Some("topic"), Some("獨立研究室")), "{p}");
+    assert_eq!((code, p["kind"].as_str(), p["place"]["title"].as_str()), (200, Some("topic"), Some("自選論文")), "{p}");
     let titles: Vec<&str> = p["papers"].as_array().unwrap().iter().map(|x| x["title"].as_str().unwrap()).collect();
     assert_eq!(titles[..2], ["I-JEPA: images", "V-JEPA for video"], "oldest first, without a model too");
 

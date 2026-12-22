@@ -6,6 +6,10 @@ LoreForge 第 10 位成員：專職知識學習系統、3D 數位學院、受限
 - **短代號 / 開發埠 / Scheme**：`crs` / `http://127.0.0.1:7910` / `lore-crs://`
 - **主視覺色**：電光萊姆綠 `#A3FF12`（1024×1024 透明圓角數位學院 HUD 圖示位於 `apps/desktop/icons/`）
 
+- **課程內容**：`packs/` 只放一門三關的範例（公開）；作者的完整課程在 `private/LoreCourse/packs/`，有就優先使用，絕不放進 repo。
+  介面用到的課程文字也在同一處的 `campus.json`，不寫死在程式裡。
+
+改畫面前先讀 [`docs/uiux-tuning.md`](docs/uiux-tuning.md)（細修實例與檢查清單）。
 先讀 [`docs/testing.md`](docs/testing.md)（測過什麼、怎麼跑、還沒測什麼）；測了新的就更新它，不要重測已經測過的。
 
 ## 協作分工與 UX 零容忍守則

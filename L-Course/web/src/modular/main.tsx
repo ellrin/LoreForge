@@ -1,10 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { loadCampus } from "./campus";
 import "./modular.css";
-import { ModularApp } from "./ModularApp";
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ModularApp />
-  </StrictMode>,
-);
+void loadCampus().then(() => import("./ModularApp")).then(({ ModularApp }) => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <ModularApp />
+    </StrictMode>,
+  );
+});

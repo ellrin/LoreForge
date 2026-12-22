@@ -136,7 +136,8 @@ pub async fn post_cmd(State(st): State<AppState>, Json(body): Json<Value>) -> Re
 }
 
 pub async fn get_world(State(st): State<AppState>) -> Json<Value> {
-    let world = st.store.load_world().unwrap_or_else(|_| default_world());
+    let mut world = st.store.load_world().unwrap_or_else(|_| default_world());
+    world.districts.retain(|d| crate::has_pack(&st, &d.id));
     review::sync(&st, false).await;
     let summary = write_summary(&st).await;
     let mut player = st.player.lock().unwrap().clone();

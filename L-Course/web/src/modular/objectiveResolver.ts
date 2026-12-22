@@ -138,9 +138,20 @@ function makeStations(district: DistrictOption, npcName: string, npcRole: string
 }
 
 /** Resolve any DistrictOption (built-in, cloned, or user-created) into a unified Campus CoursePlan. */
+/** Only what the packs on this computer really have. */
 export function resolveCoursePlan(district: DistrictOption | null, completedStageIds: string[] = []): CoursePlan {
+  const plan = planOf(district, completedStageIds);
+  const missing = (id: string) => /^(k8s|side-docker|ray)-/.test(id) && !DATACENTER_MISSIONS.some((m) => m.stageId === id);
+  return {
+    ...plan,
+    relevantDataCenterBayIds: plan.relevantDataCenterBayIds.filter((bay) => DATACENTER_MISSIONS.some((m) => m.bayId === bay)),
+    mainSteps: plan.mainSteps.filter((s) => !s.stageIds?.length || !s.stageIds.every(missing)),
+  };
+}
+
+function planOf(district: DistrictOption | null, completedStageIds: string[]): CoursePlan {
   if (!district) {
-    return resolveCoursePlan({
+    return planOf({
       id: "k8s-campaign",
       title: "Kubernetes 容器調度",
       shortTitle: "Kubernetes",
@@ -149,13 +160,13 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       defaultLayout: "linear-avenue",
       accent: "#38BDF8",
       buildings: [],
-    });
+    }, completedStageIds);
   }
 
   if (district.id === LAB) {
     return {
       courseInstanceId: LAB, templateKey: LAB, title: district.title, accentHex: district.accent,
-      primaryFacility: "datacenter", defaultLectureTopicId: "doc-k8s-01", defaultProfessorId: "karpathy", defaultProfessorName: "駐館教授",
+      primaryFacility: "datacenter", defaultLectureTopicId: "doc-k8s-01", defaultProfessorId: "gradient", defaultProfessorName: "駐館教授",
       relevantDataCenterBayIds: [], templateStations: [], mainSteps: [],
     };
   }
@@ -170,17 +181,17 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       accentHex: district.accent || "#38BDF8",
       primaryFacility: "datacenter",
       defaultLectureTopicId: "doc-k8s-01",
-      defaultProfessorId: "kelsey",
-      defaultProfessorName: "Kelsey Hightower",
+      defaultProfessorId: "tower",
+      defaultProfessorName: "塔台教授",
       relevantDataCenterBayIds: ["bay-a-control", "bay-b-pods", "bay-c-deploy", "bay-d-network"],
       templateStations: [],
       mainSteps: [
         {
           id: "k-lec",
-          label: "數位講堂 · 向 Kelsey Hightower 精讀控制平面架構",
+          label: "數位講堂 · 向塔台教授精讀控制平面架構",
           facility: "lecture",
           lectureTopicId: "doc-k8s-01",
-          professorId: "kelsey",
+          professorId: "tower",
           action: { kind: "lecture", targetId: "doc-k8s-01", ctaLabel: "前往數位講堂聽課" },
         },
         {
@@ -198,8 +209,8 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
           label: "B 區 · 診斷 Pod 隔離與 OOMKilled",
           facility: "datacenter",
           bayId: "bay-b-pods",
-          npcId: "master-brendan",
-          npcName: "Brendan Burns",
+          npcId: "master-capsule",
+          npcName: "艙位教授",
           stageIds: ["k8s-04-pod-anatomy", "k8s-05-pod-resources-oom"],
           action: { kind: "datacenter-bay", targetId: "bay-b-pods", ctaLabel: "前往 B 區機櫃" },
         },
@@ -208,8 +219,8 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
           label: "C 區 · 演練自癒擴縮與滾動升級",
           facility: "datacenter",
           bayId: "bay-c-deploy",
-          npcId: "master-brendan",
-          npcName: "Brendan Burns",
+          npcId: "master-capsule",
+          npcName: "艙位教授",
           stageIds: ["k8s-07-replicaset-healing-scale", "k8s-08-deployment-rolling-update"],
           action: { kind: "datacenter-bay", targetId: "bay-c-deploy", ctaLabel: "前往 C 區機櫃" },
         },
@@ -235,17 +246,17 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       accentHex: district.accent || "#A3FF12",
       primaryFacility: "datacenter",
       defaultLectureTopicId: "doc-kr-01",
-      defaultProfessorId: "ion",
-      defaultProfessorName: "Ion Stoica",
+      defaultProfessorId: "flux",
+      defaultProfessorName: "流光教授",
       relevantDataCenterBayIds: ["bay-e-kuberay"],
       templateStations: [],
       mainSteps: [
         {
           id: "kr-lec",
-          label: "數位講堂 · 向 Ion Stoica 精讀 CRD 與 Operator 控制迴圈",
+          label: "數位講堂 · 向流光教授精讀 CRD 與 Operator 控制迴圈",
           facility: "lecture",
           lectureTopicId: "doc-kr-01",
-          professorId: "ion",
+          professorId: "flux",
           action: { kind: "lecture", targetId: "doc-kr-01", ctaLabel: "前往數位講堂聽課" },
         },
         {
@@ -253,8 +264,8 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
           label: "E 區 · 排查 RayCluster 五大標準埠與 GPU 節點",
           facility: "datacenter",
           bayId: "bay-e-kuberay",
-          npcId: "master-ion",
-          npcName: "Ion Stoica",
+          npcId: "master-flux",
+          npcName: "流光教授",
           stageIds: ["ray-01-operator-cluster"],
           action: { kind: "datacenter-bay", targetId: "bay-e-kuberay", ctaLabel: "前往 E 區算力區" },
         },
@@ -270,17 +281,17 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       accentHex: district.accent || "#F59E0B",
       primaryFacility: "robotics",
       defaultLectureTopicId: "math-robotics-pid",
-      defaultProfessorId: "tedrake",
-      defaultProfessorName: "Russ Tedrake",
+      defaultProfessorId: "orbit",
+      defaultProfessorName: "軌跡教授",
       relevantDataCenterBayIds: ["bay-e-kuberay"],
       templateStations: [],
       mainSteps: [
         {
           id: "r-lec",
-          label: "數位講堂 · 向 Russ Tedrake 學習關節 PID 與微分阻尼",
+          label: "數位講堂 · 向軌跡教授學習關節 PID 與微分阻尼",
           facility: "lecture",
           lectureTopicId: "math-robotics-pid",
-          professorId: "tedrake",
+          professorId: "orbit",
           action: { kind: "lecture", targetId: "math-robotics-pid", ctaLabel: "前往數位講堂上課" },
         },
         {
@@ -298,8 +309,8 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
           label: "2 號工位 · 排查心臟馬達焦耳熱與能量預算",
           facility: "robotics",
           bayId: "bay-r2-heart",
-          npcId: "rob-master-tedrake",
-          npcName: "Russ Tedrake",
+          npcId: "rob-master-orbit",
+          npcName: "軌跡教授",
           stageIds: ["rob-03-heart-motor-energy"],
           action: { kind: "robotics-bay", targetId: "bay-r2-heart", ctaLabel: "前往 2 號工位" },
         },
@@ -318,8 +329,8 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
           label: "4 號工位 · 驗證材料抗彎與四足步態動力學",
           facility: "robotics",
           bayId: "bay-r4-locomotion",
-          npcId: "rob-master-hutter",
-          npcName: "Marco Hutter",
+          npcId: "rob-master-gait",
+          npcName: "步態教授",
           stageIds: ["rob-05-locomotion-materials-fluid"],
           action: { kind: "robotics-bay", targetId: "bay-r4-locomotion", ctaLabel: "前往 4 號工位" },
         },
@@ -335,17 +346,17 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       accentHex: district.accent || "#60A5FA",
       primaryFacility: "datacenter",
       defaultLectureTopicId: "math-transformer-attention",
-      defaultProfessorId: "karpathy",
-      defaultProfessorName: "Andrej Karpathy",
+      defaultProfessorId: "gradient",
+      defaultProfessorName: "梯度教授",
       relevantDataCenterBayIds: ["bay-e-kuberay"],
       templateStations: [],
       mainSteps: [
         {
           id: "llm-lec",
-          label: "數位講堂 · 向 Andrej Karpathy 推導 Attention 與縮放點積",
+          label: "數位講堂 · 向梯度教授推導 Attention 與縮放點積",
           facility: "lecture",
           lectureTopicId: "math-transformer-attention",
-          professorId: "karpathy",
+          professorId: "gradient",
           action: { kind: "lecture", targetId: "math-transformer-attention", ctaLabel: "前往數位講堂上課" },
         },
         {
@@ -353,8 +364,8 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
           label: "E 區 · 超級運算機房 GPU 訓練與分散推論實測",
           facility: "datacenter",
           bayId: "bay-e-kuberay",
-          npcId: "master-ion",
-          npcName: "Ion Stoica",
+          npcId: "master-flux",
+          npcName: "流光教授",
           stageIds: ["ray-01-operator-cluster"],
           action: { kind: "datacenter-bay", targetId: "bay-e-kuberay", ctaLabel: "前往 E 區算力區" },
         },
@@ -370,18 +381,18 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
     "child-development": {
       kind: "observation-lab",
       facilityTitle: "心智與發展觀察館",
-      npcName: "Jean Piaget",
+      npcName: "積木教授",
       npcRole: "兒童認知發展教授",
       lectureTopicId: "doc-paper-robotics-control",
-      profId: "karpathy",
+      profId: "gradient",
     },
     "psychology-core": {
       kind: "observation-lab",
       facilityTitle: "心智與發展觀察館",
-      npcName: "Daniel Kahneman",
+      npcName: "直覺教授",
       npcRole: "認知與決策心理學者",
       lectureTopicId: "math-focal-loss",
-      profId: "karpathy",
+      profId: "gradient",
     },
     "japanese-immersion": {
       kind: "immersion-street",
@@ -389,15 +400,15 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       npcName: "佐藤先生",
       npcRole: "日語語用指導教師",
       lectureTopicId: "math-transformer-attention",
-      profId: "karpathy",
+      profId: "gradient",
     },
     "posthuman-philosophy": {
       kind: "seminar-salon",
       facilityTitle: "後人類思辨沙龍",
-      npcName: "Donna Haraway",
+      npcName: "義體教授",
       npcRole: "後人類與賽博格理論學者",
       lectureTopicId: "math-transformer-attention",
-      profId: "karpathy",
+      profId: "gradient",
     },
     custom: {
       kind: "generic-seminar",
@@ -405,7 +416,7 @@ export function resolveCoursePlan(district: DistrictOption | null, completedStag
       npcName: "學院駐館導師",
       npcRole: `${district.shortTitle} 專題指導`,
       lectureTopicId: "math-transformer-attention",
-      profId: "karpathy",
+      profId: "gradient",
     },
   };
 

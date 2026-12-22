@@ -19,11 +19,11 @@ export interface LectureProfessorSpec {
 }
 
 export const LECTURE_PROFESSORS: LectureProfessorSpec[] = [
-  { id: "ion", name: "Ion Stoica", role: "Ray 分散式系統", defaultTopicId: "doc-kuberay-01", accentHex: "#A3E635" },
-  { id: "kelsey", name: "Kelsey Hightower", role: "K8s 控制平面原典", defaultTopicId: "doc-k8s-01", accentHex: "#5DDEFA" },
-  { id: "tedrake", name: "Russ Tedrake", role: "機器人控制與方程式", defaultTopicId: "math-robotics-pid", accentHex: "#F2BE78" },
-  { id: "karpathy", name: "Andrej Karpathy", role: "深度學習論文精讀", defaultTopicId: "math-focal-loss", accentHex: "#E9D5FF" },
-  { id: "hutter", name: "Marco Hutter", role: "足式機器人動力學", defaultTopicId: "math-robotics-dynamics", accentHex: "#FDBA74" },
+  { id: "flux", name: "流光教授", role: "Ray 分散式系統", defaultTopicId: "doc-kuberay-01", accentHex: "#A3E635" },
+  { id: "tower", name: "塔台教授", role: "K8s 控制平面原典", defaultTopicId: "doc-k8s-01", accentHex: "#5DDEFA" },
+  { id: "orbit", name: "軌跡教授", role: "機器人控制與方程式", defaultTopicId: "math-robotics-pid", accentHex: "#F2BE78" },
+  { id: "gradient", name: "梯度教授", role: "深度學習論文精讀", defaultTopicId: "math-focal-loss", accentHex: "#E9D5FF" },
+  { id: "gait", name: "步態教授", role: "足式機器人動力學", defaultTopicId: "math-robotics-dynamics", accentHex: "#FDBA74" },
 ];
 
 export interface LectureHallCallbacks {
@@ -169,7 +169,7 @@ function lessonFor(opts: Preview, prof: LectureProfessorSpec) {
   if (opts.mode === "flow") {
     if (/DNS|Service/i.test(title)) return "flow-k8s-service-dns";
     if (/OOM|cgroup/i.test(title)) return "flow-pod-oom-cgroup";
-    if (/機器人|閉迴路/.test(title) || prof.id === "tedrake") return "flow-robotics-control-loop";
+    if (/機器人|閉迴路/.test(title) || prof.id === "orbit") return "flow-robotics-control-loop";
     return "flow-k8s-control-plane";
   }
   return prof.defaultTopicId;
@@ -249,7 +249,7 @@ function drawNotes(map: THREE.CanvasTexture, opts: Preview, prof: LectureProfess
 }
 
 function drawDocSchematicBoard(map: THREE.CanvasTexture, prof: LectureProfessorSpec, doc?: DocSeminarLesson) {
-  const isKubeRay = doc?.packId === "kuberay-campaign" || prof.id === "ion";
+  const isKubeRay = doc?.packId === "kuberay-campaign" || prof.id === "flux";
   const heading = isKubeRay ? "KubeRay Operator 調和架構" : "Kubernetes 控制平面架構簡圖";
   const ctx = slate(map, "副黑板", heading, prof.accentHex);
   const nodes = isKubeRay
@@ -746,12 +746,12 @@ export class LectureHallScene {
   private readonly player = new Actor(point(0, 6.85), this.f.shadow);
   private readonly echo = new Actor(point(-1.07, 7.4), this.f.shadow);
   private readonly professors = LECTURE_PROFESSORS.map((p, i) =>
-    new Actor((p.id === "tedrake" ? point(0, -7.55) : flankSlots[i % flankSlots.length]).clone(), this.f.shadow, p),
+    new Actor((p.id === "orbit" ? point(0, -7.55) : flankSlots[i % flankSlots.length]).clone(), this.f.shadow, p),
   );
   private readonly actors = [this.player, this.echo, ...this.professors];
   private cast?: Cast;
   private outfitId = "academy-cadet";
-  private active = LECTURE_PROFESSORS.find((p) => p.id === "tedrake") ?? LECTURE_PROFESSORS[0];
+  private active = LECTURE_PROFESSORS.find((p) => p.id === "orbit") ?? LECTURE_PROFESSORS[0];
   private topic = this.active.defaultTopicId;
   private preview?: Preview;
   private documents = BUILTIN_DOC_SEMINARS;
@@ -895,7 +895,7 @@ export class LectureHallScene {
         .catch(() => { /* Retain the offline catalog and professor defaults. */ });
     }
     const lesson = LIVING_EQUATION_LESSONS.find(l => l.id === this.topic)
-      ?? LIVING_EQUATION_LESSONS.find(l => l.id === (prof.id === "tedrake" ? "math-robotics-pid" : "math-k8s-hpa"))!;
+      ?? LIVING_EQUATION_LESSONS.find(l => l.id === (prof.id === "orbit" ? "math-robotics-pid" : "math-k8s-hpa"))!;
     drawNotes(this.main, opts, prof, lesson, this.topic, doc);
     if (opts.mode === "math") {
       this.curve = drawPlots(this.aux, lesson, prof.accentHex);
@@ -1166,7 +1166,7 @@ export class LectureHallScene {
     if (this.disposed) return;
     const t = now / 1000;
     for (const a of this.professors) {
-      if (a.prof !== this.active || !a.handle || a.prof.id === "karpathy") continue;
+      if (a.prof !== this.active || !a.handle || a.prof.id === "gradient") continue;
       const gesture = .5 + .5 * Math.sin(t * 1.14);
       a.teach(-.38 * gesture + .06 * Math.sin(t * .8), .36 + .51 * gesture, .05 * Math.sin(t * 1.8));
     }

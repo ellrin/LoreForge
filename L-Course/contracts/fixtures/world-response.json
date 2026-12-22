@@ -4,32 +4,32 @@
     "hub": {
       "id": "central-academy",
       "title": "Lore 數位學院中樞廣場",
-      "buildings": ["council-tower", "brain-nebula", "paper-foundry", "chron-observatory", "echo-lounge", "shelf-port"]
+      "buildings": [
+        "council-tower",
+        "brain-nebula",
+        "paper-foundry",
+        "chron-observatory",
+        "echo-lounge",
+        "shelf-port"
+      ]
     },
     "districts": [
       {
         "id": "k8s-campaign",
         "title": "容器調度特區",
-        "archetypes": ["systems-engineering"],
+        "archetypes": [
+          "systems-engineering"
+        ],
         "status": "unlocked",
         "sectorAngleDeg": 0,
         "ringTier": 1,
         "brainDomain": "kubernetes",
         "packSource": "legacy-kuberay",
-        "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+        "unlockGate": {
+          "minDistrictIds": [],
+          "minMasteredTerms": 0
+        },
         "teaserZh": "從零建構宣告式叢集調度與自癒架構"
-      },
-      {
-        "id": "kuberay-campaign",
-        "title": "算力港灣特區",
-        "archetypes": ["systems-engineering"],
-        "status": "unlocked",
-        "sectorAngleDeg": 60,
-        "ringTier": 1,
-        "brainDomain": "kuberay",
-        "packSource": "legacy-kuberay",
-        "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
-        "teaserZh": "深入 RayCluster 五大標準埠與零停機切換實戰"
       }
     ]
   },
