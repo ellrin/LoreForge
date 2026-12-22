@@ -70,7 +70,6 @@ fn topics() -> Value {
 }
 
 #[tokio::test]
-#[ignore = "package L-Course"]
 async fn what_he_does_not_know_becomes_a_course_draft() {
     let t = setup(&plan(["evapotranspiration", "Albedo", "Shade"]), topics()).await;
     let (c, v) = call(&t.app, "POST", &format!("/api/research/{}/course", t.pid), json!({})).await;
@@ -86,7 +85,6 @@ async fn what_he_does_not_know_becomes_a_course_draft() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Course"]
 async fn an_approved_course_is_linked_and_a_finished_stage_moves_its_concept() {
     let t = setup(&plan(["Evapotranspiration", "Albedo", "Emissivity"]), topics()).await;
     let (_, v) = call(&t.app, "POST", &format!("/api/research/{}/course", t.pid), json!({})).await;
@@ -106,7 +104,6 @@ async fn an_approved_course_is_linked_and_a_finished_stage_moves_its_concept() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Course"]
 async fn nothing_to_learn_or_no_such_research_is_said_plainly() {
     let t = setup("{}", json!([{ "term": "Shade", "state": "known" }])).await;
     let (c, v) = call(&t.app, "POST", &format!("/api/research/{}/course", t.pid), json!({})).await;

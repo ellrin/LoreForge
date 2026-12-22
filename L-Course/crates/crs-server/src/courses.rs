@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::papers::{self, Fail, bad};
-use crate::{AppState, llm, lore, play};
+use crate::{AppState, llm, lore, play, research};
 
 type R = Result<Json<Value>, Fail>;
 
@@ -148,6 +148,10 @@ async fn course_get(State(st): State<AppState>, AxumPath(id): AxumPath<String>) 
     Ok(Json(json!({ "syllabus": s, "papers": papers, "written": written })))
 }
 
+pub(crate) fn syllabus_of(st: &AppState, id: &str) -> Option<CourseSyllabus> {
+    read(st, id, "syllabus.json")
+}
+
 fn lesson_id(course: &str, stage: &str) -> String {
     format!("lesson-{course}-{stage}")
 }
@@ -216,7 +220,7 @@ struct FieldBody {
 }
 
 /// English search words for a field (the paper indexes are English).
-async fn in_english(st: &AppState, field: &str) -> Result<String, Fail> {
+pub(crate) async fn in_english(st: &AppState, field: &str) -> Result<String, Fail> {
     if field.is_ascii() {
         return Ok(field.to_string());
     }
@@ -236,12 +240,18 @@ async fn find_reviews(State(st): State<AppState>, Json(b): Json<FieldBody>) -> R
         return Err(bad("輸入想學的領域"));
     }
     let q = in_english(&st, field).await?;
+    let found = reviews(&st, &q, field).await?;
+    Ok(Json(json!({ "query": q, "papers": found })))
+}
+
+/// The reviews of `q` (English words), recent ones first; `field` is what a "nothing found" names.
+pub(crate) async fn reviews(st: &AppState, q: &str, field: &str) -> Result<Vec<Paper>, Fail> {
     let recent = (papers::today() - chrono::Duration::days(3 * 365)).to_string();
     let mut found: Vec<Paper> = vec![];
     for (f, n) in [(Field { reviews: true, since: Some(&recent), cited: true }, 8), (Field { reviews: true, since: None, cited: true }, 6)] {
-        match st.research.field(&q, f, 25).await {
+        match st.research.field(q, f, 25).await {
             Ok(v) => {
-                let course = Course { words: q.split_whitespace().map(String::from).chain([q.clone()]).collect(), ..Default::default() };
+                let course = Course { words: q.split_whitespace().map(String::from).chain([q.to_string()]).collect(), ..Default::default() };
                 let mut v: Vec<Paper> = v.into_iter().map(papers::dated).filter(|p| p.abstract_text.is_some() && frontier::relevance(p, &course) >= 0.5 && !found.iter().any(|x| x.id == p.id)).collect();
                 // one that can be read whole comes first
                 v.sort_by_key(|p| !(p.is_oa && p.pdf_url.is_some() || p.arxiv.is_some()));
@@ -257,7 +267,7 @@ async fn find_reviews(State(st): State<AppState>, Json(b): Json<FieldBody>) -> R
     if found.is_empty() {
         return Err(Fail(StatusCode::NOT_FOUND, format!("找不到「{field}」的回顧論文。換一個常用的英文名稱試試")));
     }
-    Ok(Json(json!({ "query": q, "papers": found })))
+    Ok(found)
 }
 
 const SYLLABUS_SYSTEM: &str = r#"你是課程設計師，依回顧論文替一位研究者排一門課的大綱。課程的主線是這個領域怎麼演化：每一站都由前一站留下的問題長出來。繁體中文（台灣用語），專有名詞保留英文。
@@ -272,9 +282,7 @@ async fn draft(State(st): State<AppState>, Json(b): Json<FieldBody>) -> R {
     if b.papers.is_empty() || b.papers.len() > 5 {
         return Err(bad("勾選 1 到 3 篇論文"));
     }
-    if let Some(e) = st.models.blocked(llm::SYLLABUS).await {
-        return Err(Fail(StatusCode::SERVICE_UNAVAILABLE, e));
-    }
+    can_outline(&st).await?;
     let mut sources = vec![];
     for p in &b.papers {
         sources.extend(papers::text_of(&st, p).await.map(|(t, _)| t));
@@ -282,22 +290,37 @@ async fn draft(State(st): State<AppState>, Json(b): Json<FieldBody>) -> R {
     if sources.is_empty() {
         return Err(bad("這幾篇都拿不到內容，換一篇試試"));
     }
+    let (syllabus, words) = outline(&st, &b.field, "", &b.papers, &sources).await?;
+    Ok(Json(json!({ "syllabus": syllabus, "searchWords": words })))
+}
+
+/// Is there a model to write a syllabus with? Asked before anything is fetched.
+pub(crate) async fn can_outline(st: &AppState) -> Result<(), Fail> {
+    match st.models.blocked(llm::SYLLABUS).await {
+        Some(e) => Err(Fail(StatusCode::SERVICE_UNAVAILABLE, e)),
+        None => Ok(()),
+    }
+}
+
+/// The model's syllabus from what was read of `papers`, checked, and its search words. `about` is
+/// what else it is told, before the papers; empty or ending in a blank line.
+pub(crate) async fn outline(st: &AppState, field: &str, about: &str, papers: &[Paper], sources: &[SourceText]) -> Result<(CourseSyllabus, Vec<String>), Fail> {
     let s = json!({ "type": "string" });
     let list = json!({ "type": "array", "items": s });
     let schema = json!({ "type": "object", "required": ["title", "stages", "search_words"], "properties": {
         "title": s, "search_words": list,
         "stages": { "type": "array", "items": { "type": "object", "required": ["title", "act", "concepts", "pain", "check"], "properties": { "title": s, "act": { "type": "integer" }, "side": { "type": "boolean" }, "concepts": list, "pain": s, "check": s } } },
         "bridges": { "type": "array", "items": { "type": "object", "required": ["topic", "why", "essence"], "properties": { "topic": s, "why": s, "essence": list } } } } });
-    let user = format!("領域：{}\n\n{}", b.field, lesson::sources_for_prompt(&sources, 60_000));
+    let user = format!("領域：{field}\n\n{about}{}", lesson::sources_for_prompt(sources, 60_000));
     let v = st.models.json(llm::SYLLABUS, SYLLABUS_SYSTEM, &user, &schema).await.map_err(|e| Fail(StatusCode::BAD_GATEWAY, e))?;
-    let syllabus = build(&v, &b.field, &b.papers)?;
+    let syllabus = build(&v, field, papers)?;
     let report = validate_syllabus(&syllabus);
     if !report.passed {
         let why = report.gates.iter().find(|g| !g.passed).map(|g| g.detail.clone()).unwrap_or_default();
         return Err(Fail(StatusCode::BAD_GATEWAY, format!("這份大綱沒有通過檢查（{why}），請再產生一次")));
     }
     let words: Vec<String> = v["search_words"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).take(8).collect();
-    Ok(Json(json!({ "syllabus": syllabus, "searchWords": words })))
+    Ok((syllabus, words))
 }
 
 /// The model writes the content; order and prerequisites are set here, so they are always sound.
@@ -384,6 +407,9 @@ struct ApproveBody {
     /// Grown from a topic of the lab: its papers move in.
     #[serde(default)]
     topic: Option<String>,
+    /// Made for a piece of research (`research.rs`): the course is linked to it.
+    #[serde(default)]
+    research: Option<String>,
 }
 
 async fn approve(State(st): State<AppState>, Json(b): Json<ApproveBody>) -> R {
@@ -407,6 +433,9 @@ async fn approve(State(st): State<AppState>, Json(b): Json<ApproveBody>) -> R {
             }
         })
         .await?;
+    }
+    if let Some(pid) = b.research.filter(|p| !p.is_empty()) {
+        research::link_course(&st, pid, id.clone(), b.syllabus.title.clone()).await;
     }
     // the first lesson is ready by the time the learner walks in
     let (bg, s) = (st.clone(), b.syllabus.clone());

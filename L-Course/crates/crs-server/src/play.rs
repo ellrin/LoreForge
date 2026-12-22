@@ -9,7 +9,7 @@ use crs_core::learning::{self, CourseLearning};
 use crs_core::{AlertBuildingSummary, CommandResult, GameCommand, PlayerState, apply_command};
 use serde_json::{Value, json};
 
-use crate::{AppState, default_world, review};
+use crate::{AppState, default_world, research, review};
 
 /// Days shown in 每日學習量 (12 weeks).
 const HEAT_DAYS: i64 = 84;
@@ -56,6 +56,11 @@ pub async fn run(st: &AppState, cmd: GameCommand, minutes: Option<f64>) -> Resul
     for ev in &res.events {
         journal(st, &ev.kind, ev.payload.clone(), minutes);
         note_in_chron(st, &ev.kind, &ev.payload, minutes).await;
+        if ev.kind == "STAGE_COMPLETED"
+            && let (Some(district), Some(stage)) = (ev.payload["districtId"].as_str(), ev.payload["stageId"].as_str())
+        {
+            research::stage_done(st, district, stage).await;
+        }
     }
     if res.events.iter().any(|e| e.kind == "CONCEPTS_LEARNED") {
         review::sync(st, true).await;
