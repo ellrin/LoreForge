@@ -52,7 +52,7 @@ async fn due() -> i32 {
             return 1;
         }
     };
-    let rep = work::run_due(&store, &work::crawler(&cache), &Models::new(Some(home), &data), Local::now(), &Osascript).await;
+    let rep = work::run_due(&store, &work::crawler(&cache), &Models::new(Some(home), &data), Local::now(), &Osascript { state: cache.join("reminders.json") }).await;
     let new_items: usize = rep.sources.iter().map(|r| r.new_items).sum();
     println!("來源 {}（新動態 {}）・提醒 新增 {} 更新 {} 完成 {}・摘要 {}", rep.sources.len(), new_items, rep.reminders.created, rep.reminders.updated, rep.reminders.completed, rep.digests);
     for e in &rep.errors {

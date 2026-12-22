@@ -14,6 +14,10 @@
 //!   its time when yesterday's was completed or left open;
 //! - an item the author completed by hand is never reopened (except a rolling one on a new day).
 //!
+//! macOS opens Reminders, with its window, for any script that talks to it. So nothing is asked when
+//! the items are the ones of the last sync ([`Runner::last`]), and when something did change the app is
+//! started hidden and closed again if it was not open ([`Runner::open`], [`Runner::close`]).
+//!
 //! The scripts run through a [`Runner`]: [`Osascript`] on macOS, a fake in the tests. Elsewhere
 //! [`sync`] skips quietly.
 
@@ -41,10 +45,23 @@ pub trait Runner {
     fn available(&self) -> bool;
     /// The script's output, or the error text.
     fn run(&self, script: &str) -> Result<String, String>;
+    /// The items of the last finished sync, as [`Runner::keep`] got them.
+    fn last(&self) -> Option<String> {
+        None
+    }
+    fn keep(&self, _items: &str) {}
+    /// Called before the scripts of one sync; `true` = the app was closed and [`Runner::close`] closes it.
+    fn open(&self) -> bool {
+        false
+    }
+    fn close(&self) {}
 }
 
 /// `osascript` (macOS only).
-pub struct Osascript;
+pub struct Osascript {
+    /// Where the items of the last sync are kept (the cache folder).
+    pub state: std::path::PathBuf,
+}
 
 impl Runner for Osascript {
     fn available(&self) -> bool {
@@ -60,6 +77,23 @@ impl Runner for Osascript {
         } else {
             Err(format!("提醒事項寫不進去：{}", String::from_utf8_lossy(&out.stderr).trim()))
         }
+    }
+    fn last(&self) -> Option<String> {
+        std::fs::read_to_string(&self.state).ok()
+    }
+    fn keep(&self, items: &str) {
+        let _ = std::fs::write(&self.state, items); // lost: the next sync asks once more
+    }
+    fn open(&self) -> bool {
+        // asking whether it runs does not start it
+        if self.run("application \"Reminders\" is running").is_ok_and(|s| s.trim() == "true") {
+            return false;
+        }
+        // -g behind the window in front, -j hidden
+        std::process::Command::new("open").args(["-g", "-j", "-a", "Reminders"]).status().is_ok_and(|s| s.success())
+    }
+    fn close(&self) {
+        let _ = self.run("quit application \"Reminders\"");
     }
 }
 
@@ -357,13 +391,19 @@ pub fn sync(store: &Store, runner: &dyn Runner, now: NaiveDateTime) -> Result<Sy
         return Ok(SyncReport { skipped: true, ..Default::default() });
     }
     let items = plan(store, now);
-    let existing = parse_listing(&runner.run(&list_script())?);
-    let ops = diff(&items, &existing, now);
-    let mut rep = SyncReport::default();
-    if ops.is_empty() {
-        return Ok(rep);
+    let kept = serde_json::to_string(&items).unwrap_or_default();
+    let last = runner.last();
+    if last.as_ref() == Some(&kept) || (last.is_none() && items.is_empty()) {
+        return Ok(SyncReport::default()); // the app is not even opened
     }
-    runner.run(&apply_script(&ops))?;
+    let opened = runner.open();
+    let ops = list_and_apply(&items, runner, now);
+    if opened {
+        runner.close();
+    }
+    let ops = ops?;
+    runner.keep(&kept);
+    let mut rep = SyncReport::default();
     for op in &ops {
         match op {
             Op::Create { .. } => rep.created += 1,
@@ -372,6 +412,14 @@ pub fn sync(store: &Store, runner: &dyn Runner, now: NaiveDateTime) -> Result<Sy
         }
     }
     Ok(rep)
+}
+
+fn list_and_apply(items: &[Item], runner: &dyn Runner, now: NaiveDateTime) -> Result<Vec<Op>, String> {
+    let ops = diff(items, &parse_listing(&runner.run(&list_script())?), now);
+    if !ops.is_empty() {
+        runner.run(&apply_script(&ops))?;
+    }
+    Ok(ops)
 }
 
 #[cfg(test)]
@@ -392,10 +440,12 @@ mod tests {
         list: RefCell<Vec<Existing>>,
         runs: RefCell<Vec<String>>,
         macos: bool,
+        kept: RefCell<Option<String>>,
+        opened: RefCell<Vec<&'static str>>,
     }
     impl Fake {
         fn new() -> Fake {
-            Fake { list: RefCell::new(vec![]), runs: RefCell::new(vec![]), macos: true }
+            Fake { list: RefCell::new(vec![]), runs: RefCell::new(vec![]), macos: true, kept: RefCell::new(None), opened: RefCell::new(vec![]) }
         }
         /// The author ticks an item off in the Reminders app.
         fn tick(&self, marker: &str) {
@@ -408,6 +458,19 @@ mod tests {
     impl Runner for Fake {
         fn available(&self) -> bool {
             self.macos
+        }
+        fn last(&self) -> Option<String> {
+            self.kept.borrow().clone()
+        }
+        fn keep(&self, items: &str) {
+            *self.kept.borrow_mut() = Some(items.into());
+        }
+        fn open(&self) -> bool {
+            self.opened.borrow_mut().push("open");
+            true
+        }
+        fn close(&self) {
+            self.opened.borrow_mut().push("close");
         }
         fn run(&self, script: &str) -> Result<String, String> {
             self.runs.borrow_mut().push(script.to_string());
@@ -497,6 +560,30 @@ mod tests {
         assert_eq!(sync(&s2, &f2, now(2026, 12, 2, 8)).unwrap().created, 0);
     }
 
+    /// The schedule runs every 15 minutes: Reminders came to the front each time (2026-12-22).
+    #[test]
+    fn reminders_is_left_alone_when_nothing_changed() {
+        let (_t, s) = store_with(vec![], vec![ms("m_1", Some(Deadline::Date { date: d(2026, 12, 10) }))], vec![]);
+        let fake = Fake::new();
+        for h in 8..12 {
+            sync(&s, &fake, now(2026, 12, 2, h)).unwrap();
+        }
+        assert!(fake.runs.borrow().is_empty() && fake.opened.borrow().is_empty(), "no reminder is set: never opened");
+        s.put_reminders("p_a", &[rem("r_1", ReminderWhen::BeforeDeadline { milestone: "m_1".into(), days: 3 }, "")]).unwrap();
+        for h in 8..12 {
+            sync(&s, &fake, now(2026, 12, 2, h)).unwrap();
+        }
+        assert_eq!((fake.runs.borrow().len(), fake.opened.borrow().clone()), (2, vec!["open", "close"]), "once: list, then write");
+        // the next day nothing is different either
+        sync(&s, &fake, now(2026, 12, 3, 8)).unwrap();
+        assert_eq!(fake.runs.borrow().len(), 2);
+        // taken away: opened once more to tick it off
+        s.put_reminders("p_a", &[]).unwrap();
+        assert_eq!(sync(&s, &fake, now(2026, 12, 3, 9)).unwrap().completed, 1);
+        assert_eq!(sync(&s, &fake, now(2026, 12, 3, 10)).unwrap(), SyncReport::default());
+        assert_eq!(fake.opened.borrow().len(), 4);
+    }
+
     #[test]
     fn done_milestone_completes_its_reminder() {
         let (_t, s) = store_with(vec![], vec![ms("m_1", Some(Deadline::Date { date: d(2026, 12, 10) })), ms("m_2", Some(Deadline::Date { date: d(2026, 12, 10) }))], vec![rem("r_1", ReminderWhen::BeforeDeadline { milestone: "m_1".into(), days: 3 }, ""), rem("r_2", ReminderWhen::BeforeDeadline { milestone: "m_2".into(), days: 3 }, "")]);
@@ -559,7 +646,7 @@ mod tests {
         assert!(fake.runs.borrow().is_empty(), "no script is run");
         // the real runner is the same on this machine
         if !cfg!(target_os = "macos") {
-            assert!(sync(&s, &Osascript, now(2026, 12, 2, 8)).unwrap().skipped);
+            assert!(sync(&s, &Osascript { state: "/nonexistent".into() }, now(2026, 12, 2, 8)).unwrap().skipped);
         }
     }
 
