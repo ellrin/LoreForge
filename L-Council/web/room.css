@@ -803,3 +803,11 @@ html, body { height: 100%; overflow: hidden; }
   .playing .seat .nm {font-size:11px}
   .playing .seat .hl {max-width:115px}
 }
+
+/* 帶進研究 (app.js): what the meeting settled, ticked */
+.settled { display: grid; gap: 10px; }
+.settled label { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: start; font-size: 14px; line-height: 1.6; cursor: pointer; }
+.settled input { margin: 5px 0 0; accent-color: var(--accent); }
+.settled .tag { margin-top: 2px; }
+.sheet .tex { color: var(--paper-ink); font-size: 1.05em; }
+.tex .katex-display { margin: .4em 0; overflow-x: auto; overflow-y: hidden; }

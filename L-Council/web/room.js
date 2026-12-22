@@ -1119,6 +1119,38 @@
       return rows.length ? rows : null;
     }
 
+    // Formulas: `$…$`, `$$…$$`, `\\(…\\)`, `\\[…\\]` in a text, and a formula of the paper. KaTeX is read the
+    // first time one shows; what it cannot set (a macro of the paper) stays as its source.
+    const MATH = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^\s$](?:[^$\n]*[^\s$])?)\$(?!\d)/g;
+    let katexReady = null;
+    const loadMath = () => (katexReady ??= new Promise((ok) => {
+      const css = el("link"); css.rel = "stylesheet"; css.href = "vendor/katex/katex.min.css";
+      const s = el("script"); s.src = "vendor/katex/katex.min.js"; s.onload = () => ok(true); s.onerror = () => ok(false);
+      document.head.append(css, s);
+    }));
+    const formula = (src, display) => {
+      const n = el("span", "tex");
+      try { window.katex.render(src.replace(/\\label\{[^}]*\}/g, ""), n, { displayMode: display, throwOnError: true, strict: "ignore", output: "html" }); return n; } catch { return null; }
+    };
+    /** `text` in `node`, its formulas set (at once, or when KaTeX has arrived and the text is still the same). */
+    function putText(node, text, whole = false) {
+      node.textContent = text; node.dataset.src = text;
+      MATH.lastIndex = 0;
+      if (!whole && !MATH.test(text)) return;
+      const set = () => {
+        if (!window.katex || node.dataset.src !== text) return;
+        if (whole) { const f = formula(text, true); if (f) node.replaceChildren(f); return; }
+        const parts = []; let at = 0;
+        MATH.lastIndex = 0; // matchAll starts where the last test() ended
+        for (const m of text.matchAll(MATH)) {
+          const f = formula(m[1] ?? m[2] ?? m[3] ?? m[4], (m[1] ?? m[2]) != null);
+          parts.push(text.slice(at, m.index), f ?? m[0]); at = m.index + m[0].length;
+        }
+        node.replaceChildren(...parts, text.slice(at));
+      };
+      if (window.katex) set(); else loadMath().then(set);
+    }
+
     function blockNode(b, file, i) {
       let n;
       if (b.kind === "figure") {
@@ -1136,7 +1168,10 @@
         const t = el("table");
         rowsOf(b.text).forEach((r, k) => { const tr = el("tr"); for (const c of r) tr.append(el(k ? "td" : "th", "", c.replace(/\\([%&_#$])/g, "$1"))); t.append(tr); });
         const wrap = el("div", "wide"); wrap.append(t); n.append(wrap);
-      } else n = el(b.kind === "text" ? "p" : "pre", "blk" + (b.kind === "text" ? "" : " src"), b.text);
+      } else {
+        n = el(b.kind === "text" ? "p" : "pre", "blk" + (b.kind === "text" ? "" : " src"));
+        putText(n, b.text, b.kind === "equation");
+      }
       n.dataset.file = file; n.dataset.i = i;
       n.onclick = () => { if (String(getSelection?.() || "")) return; cur = { file, index: i }; pinned = true; mark(); tell(); };
       return n;
@@ -1287,7 +1322,7 @@
       $(".nametag").textContent = s.notice ? "" : s.name || "";
       line.classList.toggle("notice", !!s.notice);
       const text = s.notice || s.text || "";
-      if (line.textContent !== text) { line.textContent = text; if (stuck) line.scrollTop = line.scrollHeight; }
+      if (line.dataset.src !== text) { putText(line, text); if (stuck) line.scrollTop = line.scrollHeight; }
       fade();
     }
 

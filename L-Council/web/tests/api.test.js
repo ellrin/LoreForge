@@ -55,6 +55,9 @@ test("every route of the plan has its call", async () => {
   const lib = fs.readFileSync(path.join(__dirname, "..", "..", "crates", "server", "src", "lib.rs"), "utf8");
   const routes = [...lib.matchAll(/reg!\(r, l, (\w+), "([^"]+)"/g)].map((m) => ({ method: m[1].toUpperCase(), path: m[2] }));
   assert.ok(routes.length >= 20, "the route table was found");
+  // the routes about a piece of research are mounted beside the table (its own, and lore-chron's list)
+  const own = fs.readFileSync(path.join(__dirname, "..", "..", "crates", "server", "src", "routes", "research.rs"), "utf8");
+  routes.push(...[...own.matchAll(/\.route\("([^"]+)", (get|post)\(/g)].map((m) => ({ method: m[2].toUpperCase(), path: m[1] })), { method: "GET", path: "/api/research" });
   const matcher = (r) => new RegExp("^" + r.path.replace(/\{[^}]+\}/g, "[^/]+").replace(/\./g, "\\.") + "$");
 
   const fetchFn = fakeFetch();
@@ -69,6 +72,7 @@ test("every route of the plan has its call", async () => {
     setSeatPicture: [x.id, x.seat, "data:image/png;base64,iVBORw0KGgo="],
     share: [x.id, { title: "Echo 整理", text: "重點", confirm: true }],
     references: [x.id],
+    decisions: [x.id], research: [], toResearch: [x.id, "p_1", ["i1"]],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job], echoChat: [{ messages: [{ role: "user", text: "hi" }] }],
   };
   assert.deepEqual(Object.keys(a).sort(), Object.keys(given).sort(), "one method per route, no others");

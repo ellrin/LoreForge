@@ -345,7 +345,7 @@
         const m = el("select", "pick"), e = el("select", "pick");
         m.setAttribute("aria-label", `${name}的雲端模型`); m.title = "雲端模型";
         e.setAttribute("aria-label", `${name}的思考程度`); e.title = "思考程度";
-        const all = models.some((x) => x.id === c.model) ? models : [{ id: c.model, label: c.model }, ...models];
+        const all = models.some((x) => x.id === c.model) ? models : [{ id: c.model, label: away(c.model) }, ...models];
         for (const x of all) { const o = el("option", "", x.label || x.id); o.value = x.id; o.selected = x.id === c.model; m.append(o); }
         for (const [v, label] of EFFORT) { const o = el("option", "", label); o.value = v; o.selected = v === c.effort; e.append(o); }
         m.onchange = () => { c.model = m.value; };
@@ -436,8 +436,7 @@
       }).catch(() => {});
       Promise.resolve(window.LoreShell?.engines?.get()).then((d) => {
         const claudeModels = (d?.claude?.models || []).map((x) => ({ id: x.id, label: x.label || x.id }));
-        const agyModels = (d?.google?.models || []).map((x) => ({ id: `agy:${x.id}`, label: `AGY · ${x.label || x.id}` }));
-        models = [...claudeModels, ...agyModels];
+        models = [...claudeModels, ...others(d)];
         redraw?.();
       }).catch(() => {});
     }
@@ -445,5 +444,14 @@
     return { show };
   }
 
-  window.Home = { mount };
+  /** The models beside Claude's that are connected (設定 → 模型): Antigravity, Codex, the own key. */
+  function others(d) {
+    const of = (list, ref, name) => (list || []).map((x) => ({ id: `${ref}:${x.id}`, label: `${name} · ${x.label || x.id}` }));
+    const key = d?.key?.ready ? (d.key.models || []).filter((x) => x.id === d.key.model) : [];
+    return [...of(d?.google?.models, "agy", "AGY"), ...of(d?.codex?.ready ? d.codex.models : [], "codex", "Codex"), ...of(d?.key?.ready && !key.length ? [{ id: d.key.model }] : key, "key", "自備金鑰")];
+  }
+  /** A seat's model this machine does not have: the default means the meeting's own order. */
+  const away = (id) => (id === DEFAULT.model ? "自動" : id);
+
+  window.Home = { mount, others, away };
 })();

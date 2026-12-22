@@ -280,11 +280,35 @@
     if (engineModels) return Promise.resolve(engineModels);
     return Promise.resolve(window.LoreShell?.engines?.get()).then((d) => {
       const claude = (d?.claude?.models || []).map((x) => ({ id: x.id, label: x.label || x.id }));
-      const agy = (d?.google?.models || []).map((x) => ({ id: `agy:${x.id}`, label: `AGY · ${x.label || x.id}` }));
-      engineModels = { claude, all: [...claude, ...agy] };
+      engineModels = { claude, all: [...claude, ...Home.others(d)] };
       if (open === "models") fillDrawer();
       return engineModels;
     }).catch(() => ({ claude: [], all: [] }));
+  }
+
+  // 帶進研究: the settled items he leaves ticked become entries of the research (L-Chron)
+  const KIND = { conclusion: "結論", decision: "決定", todo: "待辦", question: "未解" };
+  async function intoResearch() {
+    const id = S.meeting.id, [{ items, research }, { research: all }] = await Promise.all([api.decisions(id), api.research()]);
+    if (!items.length) return LoreShell.toast("還沒有結論，先按「整理」");
+    if (!all.length) return LoreShell.toast("還沒有研究", { action: { label: "到 L-Chron 建立", run: () => LoreLinks.open("ch") } });
+    const boxes = items.map((it) => { const b = el("input"); b.type = "checkbox"; b.checked = true; b.value = it.id; return b; });
+    const pick = el("select", "set-input");
+    for (const r of all) { const o = el("option", "", r.name); o.value = r.id; o.selected = r.id === research[0]?.id; pick.append(o); }
+    pick.setAttribute("aria-label", "研究");
+    const done = await LoreShell.form({
+      title: "帶進研究",
+      build: (b) => {
+        if (all.length > 1) b.append(pick);
+        const list = el("div", "settled");
+        items.forEach((it, i) => { const l = el("label"); l.append(boxes[i], el("span", "tag", KIND[it.kind] || ""), el("span", "", it.text)); list.append(l); });
+        b.append(list);
+      },
+      actions: [{ label: "取消" }, { id: "go", label: "帶進去", primary: true, run: async () => {
+        try { await api.toResearch(id, pick.value, boxes.filter((b) => b.checked).map((b) => b.value)); } catch (e) { fail(e); return false; }
+      } }],
+    });
+    if (done === "go") LoreShell.toast(`已記到「${pick.selectedOptions[0].textContent}」`, { action: { label: "打開研究", run: () => LoreLinks.open("ch", { research: pick.value }) } });
   }
 
   const MODEL_EFFORT = [["low", "簡短"], ["medium", "中等"], ["high", "深思"]];
@@ -305,7 +329,10 @@
         LoreShell.toast("已請書記整理結論與待辦…");
         run(api.say(S.meeting.id, "先到這裡，把結論和待辦整理出來。")).finally(() => { tidy.disabled = false; });
       };
-      head.append(tidy);
+      const into = el("button", "btn", "帶進研究");
+      into.type = "button";
+      into.onclick = () => intoResearch().catch(fail);
+      head.append(tidy, into);
       const a = el("a", "ico small"); a.href = minutesUrl(S.meeting.id); a.download = ""; a.dataset.icon = "download"; a.title = "下載"; a.setAttribute("aria-label", "下載");
       head.append(a);
       for (const it of S.minutes.items) { const row = el("div", "item"); row.append(el("time", "", hhmm(it.at)), el("span", "grow", it.text)); list.append(row); }
@@ -356,7 +383,7 @@
       for (const s of cloudSeats) {
         const cur = s.role.cloud || { model: "agy:gemini-4-hydrogen-medium", effort: "medium" };
         const pool = pools.all;
-        const opts = pool.some((x) => x.id === cur.model) ? pool : [{ id: cur.model, label: cur.model }, ...pool];
+        const opts = pool.some((x) => x.id === cur.model) ? pool : [{ id: cur.model, label: Home.away(cur.model) }, ...pool];
         const row = el("div", "model-row");
         const top = el("div", "model-head");
         const roleTag = s.role.kind === "expert" ? "背後靈" : s.role.kind === "user" ? "背後靈" : s.role.kind === "search" ? "搜尋" : "書記";

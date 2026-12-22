@@ -110,6 +110,10 @@
       setSeatPicture: (id, seat, data_url) => post(`${meeting(id)}/seats/${e(seat)}/picture`, { data_url }),
       share: (id, body) => post(`${meeting(id)}/share`, body),
       references: (id) => get(`${meeting(id)}/references`),
+      // what the meeting settled, and writing it into a piece of research
+      decisions: (id) => get(`${meeting(id)}/decisions`),
+      research: () => get("/api/research"),
+      toResearch: (id, pid, items) => post(`${meeting(id)}/research`, { pid, items }),
       // the 「出聲」 switch
       aloud: () => get("/api/aloud"),
       setAloud: (on) => call("PUT", "/api/aloud", { on: !!on }),
