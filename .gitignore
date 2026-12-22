@@ -15,3 +15,11 @@ target/
 /L-Paper/target-wt/
 # Shared target folder of L-Council's agent worktrees
 /L-Council/target-wt/
+
+# Structured experiment records are working data, even beside the public source.
+*.lore.json
+**/prompts/local/
+
+# Personal local planning, testing and tuning logs (independent of private/ repos).
+/docs/local/
+

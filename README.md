@@ -354,11 +354,11 @@ Local models run on one llama-server shared by the whole machine: whichever app 
 sh scripts/install-hooks.sh
 ```
 
-This points the repo at `scripts/hooks/`. Before every commit:
+This points the repo at `scripts/hooks/`. The index check uses Python 3, Git and grep. Run `python3 scripts/test-index.py` to test it in a temporary repository. Before each commit, the hook checks the following.
 
-1. Any file under `private/` is blocked.
-2. Added lines containing a word from `private/shared/deny-words.txt` are blocked (whole word, case-insensitive). The list itself is private.
-3. Files over 5 MB are blocked.
+1. It rejects private directories, links, nested repositories and runtime data such as local prompt overrides, venue corpora, record files, databases and model weights. See `scripts/hooks/check-index.py` for the exact patterns.
+2. Staged paths and added lines containing a word from `private/shared/deny-words.txt` are blocked (whole word, case-insensitive). The list itself is private. The hook does not echo matched words or lines.
+3. Staged blobs over 5 MiB are blocked.
 4. With [gitleaks](https://github.com/gitleaks/gitleaks) installed (`brew install gitleaks`), secrets are scanned.
 
 A global `core.hooksPath` with a `commit-msg` hook still runs.
@@ -366,6 +366,8 @@ A global `core.hooksPath` with a `commit-msg` hook still runs.
 <p align="center"><a href="#top" title="Back to top"><img src="docs/assets/readme/divider.svg" alt="Back to top" width="100%"></a></p>
 
 ## `08` Going deeper
+
+- [Paper workflow, privacy boundaries and evaluation plan (繁體中文)](docs/paper-lab/README.md) · [Offline discussion prototype](docs/paper-lab/index.html)
 
 | | |
 |---|---|
