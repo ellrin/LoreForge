@@ -37,6 +37,8 @@ pub struct Src {
     pub material: Option<usize>,
     /// `paper`: its licence lets its figures be reproduced.
     pub reuse: bool,
+    /// `lr`: one of the papers the author picked for this book (`Setup::library`).
+    pub picked: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -136,6 +138,8 @@ pub struct Env<'a> {
     pub pdf_dir: PathBuf,
     /// Web search on (off in an offline run).
     pub web: bool,
+    /// The papers the author picked: offered by each chapter's terms, noted when left out.
+    pub library: Vec<super::setup::Start>,
 }
 
 fn record_of(m: &Material) -> Record {
@@ -274,26 +278,40 @@ pub async fn research(src: &Sources, plan: &Plan, env: Env<'_>, progress: &(dyn 
     }
     progress(serde_json::json!({ "cards": out.cards.len() }));
 
-    // papers the author has read in L-Reader
+    // papers the author has read in L-Reader, and the ones he picked for this book
+    let mut listed = std::collections::HashSet::new();
     if let Some(r) = env.reader {
         let ws = r.papers.parent().unwrap_or(Path::new("")).to_path_buf();
         for p in r.list() {
             let sha = p["sha256"].as_str().unwrap_or("").to_string();
+            listed.insert(sha.clone());
             if src.materials.iter().any(|m| m.sha == sha) {
                 continue;
             }
-            let rec = lr_record(&p);
+            let picked = env.library.iter().find(|l| l.sha == sha);
+            let mut rec = lr_record(&p);
+            if let Some(l) = picked.filter(|_| rec.title.is_empty()) {
+                rec.title = l.title.clone();
+            }
             if rec.title.is_empty() || starts.iter().any(|s| same(&rec, s)) {
                 continue;
             }
-            let lt = rec.title.to_lowercase();
-            let chapters: Vec<String> = plan.chapters.iter().filter(|c| c.terms.iter().any(|t| t.chars().count() > 2 && lt.contains(&t.to_lowercase()))).map(|c| c.id.clone()).collect();
-            if chapters.is_empty() {
+            let quotes = || crate::reader::material(&ws, &sha).into_iter().map(|q| q.text).filter(|t| !t.is_empty()).take(8).collect::<Vec<_>>();
+            // a picked paper is matched on more than its title: its abstract and his quotes too
+            let text = match picked {
+                Some(_) => format!("{} {} {}", rec.title, p["abstract"].as_str().unwrap_or(""), quotes().join(" ")),
+                None => rec.title.clone(),
+            }
+            .to_lowercase();
+            let chapters: Vec<String> = plan.chapters.iter().filter(|c| c.terms.iter().any(|t| t.chars().count() > 2 && text.contains(&t.to_lowercase()))).map(|c| c.id.clone()).collect();
+            if chapters.is_empty() && picked.is_none() {
                 continue;
             }
-            let quotes = crate::reader::material(&ws, &sha).into_iter().map(|q| q.text).filter(|t| !t.is_empty()).take(8).collect();
-            records.push((Src { kind: "lr".into(), chapters, quotes, ..Default::default() }, rec));
+            records.push((Src { kind: "lr".into(), chapters, quotes: quotes(), picked: picked.is_some(), ..Default::default() }, rec));
         }
+    }
+    for l in env.library.iter().filter(|l| !listed.contains(&l.sha) && !src.materials.iter().any(|m| m.sha == l.sha)) {
+        out.notes.push(format!("L-Reader 找不到《{}》，沒有列入", l.label()));
     }
     progress(serde_json::json!({ "read": records.iter().filter(|(s, _)| s.kind == "lr").count() }));
 
@@ -336,7 +354,8 @@ pub async fn research(src: &Sources, plan: &Plan, env: Env<'_>, progress: &(dyn 
                 match records.iter_mut().find(|(_, x)| same(x, &r)) {
                     Some((s, _)) if s.kind == "paper" => {}
                     Some((s, _)) => {
-                        if !s.chapters.is_empty() && !s.chapters.contains(&c.id) {
+                        // empty here: a picked paper only this search matched to a chapter
+                        if !s.chapters.contains(&c.id) {
                             s.chapters.push(c.id.clone());
                         }
                     }
@@ -349,6 +368,14 @@ pub async fn research(src: &Sources, plan: &Plan, env: Env<'_>, progress: &(dyn 
             progress(serde_json::json!({ "found": records.iter().filter(|(s, _)| s.kind == "web").count() }));
         }
     }
+    // empty chapters would mean every chapter: a picked paper no chapter took is no source
+    records.retain(|(s, r)| {
+        let taken = !s.picked || !s.chapters.is_empty();
+        if !taken {
+            out.notes.push(format!("沒有章節用到：《{}》", r.title));
+        }
+        taken
+    });
     if out.offline {
         out.notes.push("沒有網路：只用了知識卡與 L-Reader 的論文".into());
     }

@@ -34,7 +34,6 @@ Nothing yet.
 ";
 
 #[tokio::test]
-#[ignore = "package L-Paper"]
 async fn a_review_from_his_picks_and_the_progress_of_a_document() {
     let root = std::env::temp_dir().join(format!("pc-research-api-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

@@ -9,7 +9,7 @@
 //! | Method | Path | |
 //! |---|---|---|
 //! | GET | /api/info | `{app: "pc", books}` |
-//! | POST | /api/book | a `Setup` (`setup.rs`; the older `{source: {kind: "lr", sha}, …}` too) → `{job, …job object}`; no starting point → 400 |
+//! | POST | /api/book | a `Setup` (`setup.rs`; the older `{source: {kind: "lr", sha}, …}` too; its `research` and `library` stay with the job) → `{job, …job object}`; no starting point → 400 |
 //! | POST | /api/book/setup | a `Setup`, or nothing (the defaults) → `{setup: id}`, kept in memory for an hour |
 //! | GET · PUT | /api/book/setup/{id} | the setup (`new` = the defaults), each source with its `label` · save the panel's changes |
 //! | GET | /api/book/options | `{books: [{id, title}], folder, formats: [{id, label, pages}], papers: [{sha, title, year}]}` |
@@ -211,7 +211,7 @@ fn view_with_id(js: &Jobs, job: &Job) -> Value {
     v
 }
 
-async fn create(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+async fn create(State(s): State<Shared>, at: Option<axum::Extension<lore_chron::research_http::At>>, body: axum::body::Bytes) -> Response {
     let v: Value = if body.iter().all(u8::is_ascii_whitespace) { json!({}) } else {
         match serde_json::from_slice(&body) {
             Ok(v) => v,
@@ -244,7 +244,10 @@ async fn create(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
             _ => return err(StatusCode::NOT_FOUND, "找不到這本書"),
         }
     };
-    let params = pipeline::Params::from_setup(&b, book_path, folder);
+    let mut params = pipeline::Params::from_setup(&b, book_path, folder);
+    if let (Some(_), Some(axum::Extension(at))) = (&params.research, at) {
+        params.research_data = tokio::task::spawn_blocking(move || at.open().ok().map(|r| r.store().root().to_path_buf())).await.ok().flatten();
+    }
     let title = params.starts().first().map(|x| x.label()).filter(|t| !t.is_empty()).unwrap_or_else(|| b.keywords.join(", "));
     let js = jobs(&s).await;
     let direct = b.mode == "direct";

@@ -74,6 +74,11 @@ pub struct Setup {
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// The piece of research the book is for (`research.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub research: Option<String>,
+    /// L-Reader papers the book may cite: offered to every chapter by its terms, not read in full.
+    pub library: Vec<Start>,
 }
 
 impl Default for Setup {
@@ -93,6 +98,8 @@ impl Default for Setup {
             make_cards: true,
             mode: "review".into(),
             engine: None,
+            research: None,
+            library: vec![],
         }
     }
 }
@@ -128,6 +135,9 @@ impl Setup {
             }
         }
         self.sources = seen;
+        let mut had: std::collections::HashSet<String> = self.sources.iter().map(|s| s.sha.clone()).collect();
+        self.library.retain(|s| had.insert(s.sha.clone()));
+        self.research = self.research.take().map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
         if self.book.trim().is_empty() {
             self.book = "new".into();
         }
@@ -141,6 +151,9 @@ impl Setup {
     /// Every starting point is one the job can read: a known kind, a valid sha, an absolute path
     /// to a PDF / a folder that is there.
     pub fn check_sources(&self) -> Result<(), String> {
+        if self.library.iter().any(|s| s.kind != "lr" || !lore_learn::reader::valid_sha(&s.sha)) {
+            return Err("不認得的論文".into());
+        }
         for s in &self.sources {
             match s.kind.as_str() {
                 "lr" if lore_learn::reader::valid_sha(&s.sha) => {}
@@ -267,6 +280,22 @@ mod tests {
         assert_eq!(s.cards, ["k1"]);
         assert!(s.has_start() && !Setup::default().has_start());
         assert!(Setup::from_body(json!([1])).is_err());
+    }
+
+    #[test]
+    fn a_research_and_its_library_stay_with_the_setup() {
+        let (a, b) = ("ab".repeat(32), "cd".repeat(32));
+        let lr = |sha: &str| Start { kind: "lr".into(), sha: sha.into(), ..Default::default() };
+        let old = Setup::from_body(json!({ "keywords": ["shade"] })).unwrap();
+        assert!(old.research.is_none() && old.library.is_empty());
+        let mut s = Setup { sources: vec![lr(&a)], library: vec![lr(&a), lr(&b), lr(&b)], research: Some("  ".into()), ..Default::default() };
+        s.tidy();
+        assert_eq!((&s.library, &s.research), (&vec![lr(&b)], &None), "a source is not offered twice");
+        assert!(s.check_sources().is_ok());
+        s.research = Some("p_1".into());
+        assert_eq!(Setup::from_body(s.view()).unwrap(), s, "what the panel saves back");
+        s.library = vec![Start { kind: "file".into(), ..Default::default() }];
+        assert!(s.check_sources().is_err());
     }
 
     #[test]

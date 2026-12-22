@@ -58,6 +58,12 @@ pub struct Params {
     pub page: String,
     pub engine: Option<String>,
     pub extras: Extras,
+    /// The piece of research the book is for.
+    pub research: Option<String>,
+    /// That research's files (L-Chron's data folder), resolved when the job was made.
+    pub research_data: Option<PathBuf>,
+    /// L-Reader papers the chapters may cite (`Setup::library`).
+    pub library: Vec<super::setup::Start>,
 }
 
 impl Params {
@@ -92,6 +98,9 @@ impl Params {
             page: if notes { s.page.clone() } else { String::new() },
             engine: s.engine.clone().filter(|e| matches!(e.as_str(), "local" | "subscription" | "api" | "claude")),
             extras: s.extras.clone(),
+            research: s.research.clone(),
+            research_data: None,
+            library: s.library.clone(),
         }
     }
 }
@@ -194,7 +203,7 @@ impl Pipeline for BookJob {
         let sources: Vec<Value> = p.starts().iter().map(|s| json!({ "kind": s.kind, "label": s.label() })).collect();
         snap.insert(
             "options".into(),
-            json!({ "length": p.length, "lang": p.lang, "page": p.page, "book": p.book, "folder": p.folder, "format": p.format(), "make_cards": p.make_cards, "sources": sources, "keywords": p.keywords }),
+            json!({ "length": p.length, "lang": p.lang, "page": p.page, "book": p.book, "folder": p.folder, "format": p.format(), "make_cards": p.make_cards, "sources": sources, "keywords": p.keywords, "research": p.research }),
         );
         let research: Option<Research> = job.output("research").and_then(|v| serde_json::from_value(v).ok());
         if let Some(r) = &research {
@@ -438,6 +447,7 @@ impl BookJob {
             reader_url: &d.reader_url,
             pdf_dir: cx.dir().join("pdf"),
             web: d.web,
+            library: params(cx)?.library,
         };
         let counter = cx.counter();
         let mut r = research::research(&m, &po.plan, env, &counter).await;
@@ -515,7 +525,12 @@ impl BookJob {
             books_file: &d.books_file,
             title: &p.title,
         };
-        let out = write::write(&ctx, target, &m, &pl, &r, &tr.teach).await?;
+        let mut out = write::write(&ctx, target, &m, &pl, &r, &tr.teach).await?;
+        out.notes.extend(uncited(d.workspace.as_deref(), &r, std::path::Path::new(&out.book)).await);
+        if let Some(pid) = p.research.clone() {
+            let (data, book, title) = (p.research_data.clone(), PathBuf::from(&out.book), out.title.clone());
+            out.notes.extend(tokio::task::spawn_blocking(move || crate::research::link_book(data.as_deref(), &pid, &book, &title)).await.map_err(join_err)?);
+        }
         cx.title(&out.title);
         to_value(&out)
     }
@@ -542,6 +557,22 @@ impl BookJob {
         cx.counts(json!({ "problems": problems.len(), "pages": compiled.pages }));
         to_value(&CheckOut { problems, compiled })
     }
+}
+
+/// The picked papers a chapter was offered that the written book cites nowhere.
+async fn uncited(ws: Option<&std::path::Path>, r: &Research, book: &std::path::Path) -> Vec<String> {
+    let picked = Research { sources: r.sources.iter().filter(|s| s.picked).cloned().collect(), ..Default::default() };
+    if picked.sources.is_empty() {
+        return vec![];
+    }
+    // the library may know a paper under another key than research did
+    let keys = match write::file_sources(ws, &picked).await {
+        Ok(k) => k,
+        Err(e) => return vec![format!("挑的論文有沒有引用到，沒有檢查：{e}")],
+    };
+    let all: String = pc_core::open::source_files(book).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n");
+    let cited = pc_core::bib::cited_keys(&all);
+    picked.sources.iter().filter(|s| !cited.contains(keys.get(&s.key).unwrap_or(&s.key))).map(|s| format!("沒有章節引用：《{}》", s.record.title)).collect()
 }
 
 /// The terms stage (blocking: reads the L-Brain): every material's terms, the card's red terms,

@@ -769,3 +769,52 @@ fn many_starting_papers_are_shared_out_not_piled_up() {
     let one = source::Sources { materials: vec![m(0, "x")], ..Default::default() };
     assert_eq!(research::assign(&one, &pl, 6), vec![Vec::<String>::new()]);
 }
+
+/// The papers picked for a research (`Setup::library`): offered by each chapter's terms, the
+/// ones left out or not cited said; the written book is linked to the research with its chapters.
+#[tokio::test]
+async fn picked_papers_are_offered_and_the_book_joins_its_research() {
+    use lore_chron::research::{New, Research, Stage};
+    let s = setup("library", false);
+    let papers = s.deps.reader.as_ref().unwrap().papers.clone();
+    let shas = ["7c", "8d", "9e"].map(|x| x.repeat(32));
+    for (sha, title) in shas.iter().zip(["Temperature Scaling in Practice", "Street Trees and Shade"]) {
+        put(&papers.join(sha), "paper.json", json!({ "schema": "lorereader.paper/1", "sha256": sha, "title": title, "authors": "Daidai Example", "year": 2021 }));
+    }
+    let data = s.root.join("chron");
+    let res = Research::at(&data).unwrap();
+    let pid = res.create(&New { name: "synthetic".into(), ..Default::default() }, "2026-12-01".parse().unwrap()).unwrap().id;
+    let start = |sha: &str, title: &str| super::setup::Start { kind: "lr".into(), sha: sha.into(), title: title.into(), ..Default::default() };
+    let library = vec![start(&shas[0], "a"), start(&shas[1], "b"), start(&shas[2], "Gone Paper")];
+    let js = lore_jobs::Jobs::open(s.deps.cache.join("jobs"), Arc::new(pipeline::BookJob { deps: s.deps.clone() }));
+    let mut p = params(&s.root);
+    p["library"] = serde_json::to_value(&library).unwrap();
+    p["research"] = pid.clone().into();
+    p["research_data"] = data.to_string_lossy().to_string().into();
+    let job = js.create(p.clone(), true, "").unwrap();
+    until(&job, "done").await;
+
+    let r: research::Research = serde_json::from_value(job.output("research").unwrap()).unwrap();
+    let picked: Vec<&research::Src> = r.sources.iter().filter(|x| x.picked).collect();
+    assert_eq!(picked.iter().map(|x| x.record.title.as_str()).collect::<Vec<_>>(), ["Temperature Scaling in Practice"]);
+    assert_eq!(picked[0].chapters, ["c1"]);
+    let notes = js.view(&job)["result"]["notes"].to_string();
+    for want in ["沒有章節用到：《Street Trees and Shade》", "L-Reader 找不到《Gone Paper》", "沒有章節引用：《Temperature Scaling in Practice》"] {
+        assert!(notes.contains(want), "{want}: {notes}");
+    }
+    assert_eq!(js.view(&job)["options"]["research"], json!(pid));
+
+    let w: write::WriteOut = serde_json::from_value(job.output("write").unwrap()).unwrap();
+    let main = pc_core::open::main_file(Path::new(&w.book)).to_string_lossy().to_string();
+    assert_eq!(res.of("pc", &main).unwrap(), std::slice::from_ref(&pid));
+    let stage = res.view(&pid).unwrap().stages.into_iter().find(|x| x.stage == Stage::Literature).unwrap();
+    assert!(stage.links[0].url.starts_with("lore-pc://open?path=%2F"), "{}", stage.links[0].url);
+    assert_eq!(stage.pct, 100.0);
+
+    // a research that is gone: the book is written all the same, and it is said
+    p["research"] = "p_nowhere1".into();
+    let gone = js.create(p, true, "").unwrap();
+    until(&gone, "done").await;
+    assert!(js.view(&gone)["result"]["notes"].to_string().contains("沒有連到研究"));
+    std::fs::remove_dir_all(&s.root).unwrap();
+}
