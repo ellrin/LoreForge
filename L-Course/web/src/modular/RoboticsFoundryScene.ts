@@ -1293,7 +1293,7 @@ export class RoboticsFoundryScene {
     this.bays.forEach(bay => bay.machine.animate(now / 1000));
     this.updateCamera(dt);
     this.updateNearbyTarget(now);
-    this.stage.render();
+    this.stage.render(this.paused);
   };
 
   public dispose(): void {

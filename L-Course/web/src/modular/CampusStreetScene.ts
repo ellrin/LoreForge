@@ -726,21 +726,9 @@ export class CampusStreetScene {
       this.scene.add(site.root);
     }
     this.applyTheme(true);
-    const fit = () => {
-      const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
-      const aspect = w / h;
-      // Extend only the plain apron on ultrawide displays. The tiled promenade
-      // and its doorway guides must stay fixed in world space.
-      this.plaza.apron.scale.setScalar(Math.max(1, aspect / 2));
-      this.camera.fov = radToDeg(2 * Math.atan(Math.tan(degToRad(57.5 / 2)) * Math.max(1, 1.6 / aspect)));
-      // Shift the principal point to balance the western terrace against the east wing.
-      this.camera.setViewOffset(w, h, -Math.min(w / 1.6, h) * .14, 0, w, h);
-      this.stage.setSize(w, h);
-      this.updateCamera();
-    };
-    this.resize = new ResizeObserver(fit);
+    this.resize = new ResizeObserver(() => this.fit());
     this.resize.observe(host);
-    fit();
+    this.fit();
     this.spawnOutside();
     this.bindEvents();
     this.raf = requestAnimationFrame(this.frame);
@@ -750,6 +738,21 @@ export class CampusStreetScene {
       this.applyOutfitAccent(this.outfitId);
       this.echo.dress(cast);
     }).catch(error => console.warn("Campus character load failed", error));
+  }
+
+  private fit() {
+    const host = this.renderer.domElement.parentElement;
+    if (!host) return;
+    const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
+    const aspect = w / h;
+    // Extend only the plain apron on ultrawide displays. The tiled promenade
+    // and its doorway guides must stay fixed in world space.
+    this.plaza.apron.scale.setScalar(Math.max(1, aspect / 2));
+    this.camera.fov = radToDeg(2 * Math.atan(Math.tan(degToRad(57.5 / 2)) * Math.max(1, 1.6 / aspect)));
+    // Shift the principal point to balance the western terrace against the east wing; a fifth hall does that itself.
+    this.camera.setViewOffset(w, h, this.custom ? 0 : -Math.min(w / 1.6, h) * .14, 0, w, h);
+    this.stage.setSize(w, h);
+    this.updateCamera();
   }
 
   public applyTheme(dark: boolean): void {
@@ -874,6 +877,7 @@ export class CampusStreetScene {
       this.scene.add(site.root);
     }
     this.path = [];
+    this.fit();
     this.player.pos.copy(this.safePoint(this.player.pos));
     this.applyTheme(this.dark);
     this.setActiveObjective(this.objective);
@@ -945,7 +949,7 @@ export class CampusStreetScene {
   public spawnOutside(facilityId?: CampusFacilityId | "template"): void {
     const site = this.sites.find(s => s.id === facilityId);
     const pos = site ? site.world(0, site.front + 2.85) : point(0, 8.8);
-    this.teleportForTest(pos.x, pos.y, site?.yaw);
+    this.teleportForTest(pos.x, pos.y, site?.yaw, this.custom ? 13.4 : 11.6);
     if (site) this.exitGraceUntil = performance.now() + 650;
   }
 

@@ -2008,7 +2008,7 @@ export function ModularApp() {
           onOpenReview={() => setOverlay("review")}
           onOpenInventory={() => setOverlay("inventory")}
           onGoStreet={() => exitToStreetFrom("homebase")}
-          onGoMap={() => setView("map")}
+          onGoMap={() => { setTelling(null); setView("map"); }}
           onToggleTheme={() => setDarkMode((v) => !v)}
         />
       );

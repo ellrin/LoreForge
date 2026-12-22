@@ -1265,7 +1265,7 @@ export class DataCenterScene {
     }
     this.updateCamera();
     this.updateNearbyTarget(now);
-    this.stage.render();
+    this.stage.render(this.paused);
   };
 
   public dispose(): void {

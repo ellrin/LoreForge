@@ -379,9 +379,10 @@ export class TemplateFacilityScene {
     this.guidance.applyTheme(dark);
     this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xdce8f4);
     this.floor.color.setHex(dark ? 0x314050 : this.kind === "generic-seminar" ? 0xbac8d2 : 0xd5cab6);
-    this.key.intensity = dark ? 1.3 : 1.7;
-    this.sky.intensity = dark ? 1.48 : 2.18;
-    this.scene.environmentIntensity = dark ? .47 : .68;
+    // by day the floor must stay under the glow threshold, or it veils the whole room
+    this.key.intensity = dark ? 1.3 : 1.15;
+    this.sky.intensity = dark ? 1.48 : 1.5;
+    this.scene.environmentIntensity = dark ? .47 : .5;
   }
 
   applyOutfitAccent(outfitId: string) {

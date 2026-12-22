@@ -235,7 +235,8 @@ export class Stage {
     this.composer?.setSize(w, h);
   }
 
-  render() {
+  /** `resting`: the scene draws slowly on purpose (a panel is open), so its pace says nothing. */
+  render(resting = false) {
     const now = performance.now();
     if (this.tier > 0 && this.drawn++ % 24 === 0) this.shadows();
     if (this.ringAt >= 0) {
@@ -253,15 +254,17 @@ export class Stage {
     }
     if (this.mirror) (this.mirror.material as THREE.ShaderMaterial).uniforms.eye.value.copy(this.camera.position);
     if (this.composer) this.composer.render(); else this.renderer.render(this.scene, this.camera);
-    this.watch(now);
+    if (resting) this.last = now; else this.watch(now);
   }
 
   /** Two seconds of slow frames in a row: drop one level and remember it for a week. */
   private watch(now: number) {
-    const took = now - this.last;
+    // one long gap is a tab that was away; a computer that slow has many in a row
+    const took = Math.min(now - this.last, 500);
     this.last = now;
-    if (this.fixed || this.tier === 0 || took > 500) return;
-    if (++this.frames < 45) return; // shaders and pictures are still arriving
+    if (this.fixed || this.tier === 0) return;
+    this.frames += Math.max(1, took / 100);
+    if (this.frames < 45) return; // shaders and pictures are still arriving
     this.slow = took > SLOW_MS ? this.slow + took : Math.max(0, this.slow - took * 2);
     if (this.slow < 2000) return;
     this.tier = (this.tier - 1) as Tier;
