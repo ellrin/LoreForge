@@ -1765,6 +1765,39 @@
     return newest(notImg.length ? notImg : S.list).id;
   }
 
+  // ── first start: nothing in the catalog yet ──
+  async function firstScan() {
+    const box = document.createElement("section");
+    box.className = "firstscan";
+    box.innerHTML = `<h1>選要整理的資料夾</h1>
+      ${[["downloads", "下載項目"], ["desktop", "桌面"], ["documents", "文件"]].map(([id, name]) => `<label><input type="checkbox" value="${id}" checked>${name}</label>`).join("")}
+      <button type="button">開始掃描</button><p class="busy" role="status" hidden></p><p class="bad" role="alert" hidden></p>`;
+    document.body.append(box);
+    const [go, busy, bad] = ["button", ".busy", ".bad"].map((s) => box.querySelector(s));
+    const boxes = [...box.querySelectorAll("input")];
+    for (const b of boxes) b.onchange = () => (go.disabled = !boxes.some((x) => x.checked));
+    const running = (on) => { go.hidden = on; busy.hidden = !on; for (const b of boxes) b.disabled = on; };
+    const fail = (msg) => { running(false); bad.textContent = msg; bad.hidden = false; };
+    const watch = async () => {
+      let st;
+      try { st = await api("GET", "/api/scan"); } catch { return fail("連不到 L-Shelf，重新開啟後再試"); }
+      if (st.running) { busy.textContent = st.files ? `掃描中… ${st.files} 個檔案` : "掃描中…"; setTimeout(watch, 1000); }
+      else if (st.error) fail(st.error);
+      else if (st.files) location.reload();
+      else fail("裡面沒有檔案，換一個資料夾再掃描");
+    };
+    go.onclick = async () => {
+      bad.hidden = true;
+      busy.textContent = "掃描中…";
+      running(true);
+      try { await api("POST", "/api/scan", { folders: boxes.filter((b) => b.checked).map((b) => b.value) }); }
+      catch (e) { return fail(e.message); }
+      watch();
+    };
+    // a reload in the middle of a scan goes on watching it
+    try { if ((await api("GET", "/api/scan")).running) { running(true); watch(); } } catch {}
+  }
+
   // ── boot ──
   (async () => {
     let raw;
@@ -1774,7 +1807,7 @@
     S.list = raw.map(normalize);
     S.catApi = true;   // until /api/categories says otherwise
     for (const it of S.list) { S.items.set(it.id, it); it.gkey = groupKey(it); let g = S.groups.get(it.gkey); if (!g) S.groups.set(it.gkey, (g = [])); g.push(it.id); }
-    if (!S.list.length) { LoreShell.toast("目錄是空的：先用 loreshelf scan 掃描資料夾"); return; }
+    if (!S.list.length) { firstScan(); return; }
     const start = q.get("focus") && S.items.has(q.get("focus")) ? q.get("focus") : await defaultFocus();
     S.focus = start;
     build([], { fresh: true });

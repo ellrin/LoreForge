@@ -5,6 +5,7 @@
 //! `/shell.js`), and a read-only JSON API over the local catalog:
 //!
 //! - `GET /api/health`
+//! - `POST /api/scan {folders}` + `GET /api/scan` — the first scan of 下載項目 / 桌面 / 文件 (`scan`)
 //! - `GET /api/files?limit=` — items without paths (files, projects, packages, datasets)
 //! - `GET /api/files/{id}` — the item, its paths (local display) and a short description
 //! - `GET /api/neighbors/{id}?k=12&layers=2` — similar items with each factor's share
@@ -25,7 +26,7 @@
 //! `cat=a,b` (OR within a group, AND across groups) filters files, neighbours,
 //! nearest and the timeline. Items in 證件 carry `sensitive: true`.
 //!
-//! Nothing leaves the machine; nothing in the catalog or the scanned folders
+//! Nothing leaves the machine; only a scan writes the catalog, nothing in the scanned folders
 //! is written (the theme choice goes to `private/shared/ui.toml` like every app).
 //! The index is rebuilt when the catalog's latest report changes.
 
@@ -41,6 +42,7 @@ pub mod index;
 pub mod kbtags;
 pub mod llm;
 pub mod openwith;
+pub mod scan;
 pub mod search;
 pub mod thumbs;
 pub mod timeline;
@@ -137,6 +139,10 @@ pub struct AppState {
     acts: tokio::sync::watch::Sender<(u64, Value)>,
     /// Event-driven background watcher & on-demand Granite local workers (Issue #4).
     pub watcher: Arc<watcher::WatcherController>,
+    /// Where 下載項目 / 桌面 / 文件 are (`$HOME`; tests use a temp folder).
+    pub user_dir: PathBuf,
+    /// The page's scan, one at a time.
+    scan: Mutex<scan::Status>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -158,6 +164,8 @@ impl AppState {
             ft: Mutex::new(None),
             acts: tokio::sync::watch::channel((0, Value::Null)).0,
             watcher,
+            user_dir: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
+            scan: Mutex::new(Default::default()),
         })
     }
 
@@ -259,6 +267,7 @@ pub fn router(shared: Shared) -> Router {
     // L-Echo follows the app in front (lore_shell::focus)
     api.merge(filing_api::router(shared.clone()))
         .merge(watcher::router(shared.clone()))
+        .merge(scan::router(shared.clone()))
         .merge(kit)
         .merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf")))
         .fallback_service(web)

@@ -448,3 +448,16 @@ body { background: var(--bg); }
 .folder-trail strong { color: var(--ink); }
 .folder-child .fname { flex: 1; }
 .file-locations button:hover, .folder-scope button:hover { text-decoration: underline; }
+
+/* first start: pick the folders to scan */
+.firstscan { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 20; display: flex; flex-direction: column; align-items: stretch; gap: 14px; width: min(320px, 90vw); color: var(--text); font-family: var(--sans); }
+body:has(.firstscan) :is(.filters, .card) { display: none; }
+.firstscan h1 { margin: 0 0 6px; font-size: 20px; text-align: center; }
+.firstscan label { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; }
+.firstscan input { accent-color: var(--accent); }
+.firstscan button { margin-top: 6px; padding: 10px; border: 1px solid var(--accent-text); border-radius: 8px; background: var(--accent-soft); color: var(--accent-text); font: 600 14px var(--sans); cursor: pointer; }
+.firstscan button:disabled { opacity: .45; cursor: default; }
+.firstscan p { margin: 0; text-align: center; font-size: 13px; line-height: 1.6; }
+.firstscan .busy { padding: 10px; color: var(--muted); }
+.firstscan .bad { color: var(--err); }
+.firstscan [hidden] { display: none; }
