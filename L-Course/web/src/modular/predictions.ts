@@ -20,7 +20,7 @@ const choice = (id: string, question: string, options: string[], answer: number,
 export const PREDICTIONS: Record<string, Record<number, Predict>> = {
   "math-robotics-pid": {
     1: {
-      kind: "sketch", id: "pid-kp", question: "只用比例增益 K_p 推，關節角度會怎麼變化？畫畫看。",
+      kind: "sketch", id: "pid-kp", question: "只用比例增益 Kp 推，關節角度會怎麼變化？畫畫看。",
       xLabel: "時間", yLabel: "關節角度", guide: { y: 0.55, label: "目標" },
       truth: (x) => 0.55 * (1 - Math.exp(-2.4 * x) * Math.cos(20 * x)),
       explanation: "它會衝過頭再被拉回來。比例項像彈簧，到達目標時還帶著速度，沒有東西把動能吃掉。",
@@ -72,6 +72,14 @@ export const PREDICTIONS: Record<string, Record<number, Predict>> = {
       "摩擦假設。模型不知道地面變滑，算出來的接觸力在真實世界做不到；RL 靠見過大量地形來補這個洞。"),
   },
 };
+
+/** 課程包的課：第一課在講到答案的那一段前問；其餘從自己的測驗拿最後一題，開頭先猜。 */
+export function guessesOf(id: string, quizzes: Array<Omit<PredictChoice, "kind">>): Record<number, Predict> {
+  if (/^doc-k8s-01/.test(id)) return { 5: PREDICTIONS["doc-k8s-01"][3], 8: PREDICTIONS["doc-k8s-01"][4] };
+  if (/^doc-kr-01/.test(id)) return PREDICTIONS["doc-kr-01"];
+  const last = quizzes[quizzes.length - 1];
+  return last ? { 1: { kind: "choice", ...last } } : {};
+}
 
 /** 畫的線和真正的曲線有多接近：0..1。 */
 export function sketchCloseness(points: Array<{ x: number; y: number }>, truth: (x: number) => number): number {

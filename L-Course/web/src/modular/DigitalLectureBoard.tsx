@@ -47,7 +47,8 @@ type BoardLineKind = "subhead" | "tree" | "code" | "note";
 
 function parseBoardLine(raw: string): { kind: BoardLineKind; text: string } | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  // a line that only draws (an arrow, a rule) says nothing
+  if (!/[\p{L}\p{N}]/u.test(trimmed)) return null;
   if (/^\[.+\]$/.test(trimmed)) {
     return { kind: "subhead", text: trimmed.slice(1, -1).trim() };
   }
@@ -795,7 +796,9 @@ export function DigitalLectureBoard({
   const courseNotes = autoNotesByCourse[activeCourseId] ?? { keyPoints: [], qaHistory: [] };
   const maxVisitedBeatIdx = activeCue?.beatIdx ?? 0;
   const afterClassQuizzes: Array<SeminarQuizItem & { fromUserQa?: boolean }> = useMemo(() => {
-    const allBase = courseKind === "doc" ? docLesson.quizzes : mathSeminar.quizzes;
+    // what was already guessed in class is not asked a second time
+    const guessedIds = new Set(Object.values(docLesson.predictions ?? {}).map((p) => p.id));
+    const allBase = courseKind === "doc" ? docLesson.quizzes.filter((q) => !guessedIds.has(q.id)) : mathSeminar.quizzes;
     const progressEligible = allBase.filter(
       (q) => q.minBeatIdx === undefined || q.minBeatIdx <= maxVisitedBeatIdx,
     );
@@ -805,7 +808,7 @@ export function DigitalLectureBoard({
       .reverse()
       .flatMap((qa, i) => buildAdaptiveQaQuiz(qa, activeCourseId, i) ?? []);
     return [...qaGenerated, ...chosenBase];
-  }, [courseKind, docLesson.quizzes, mathSeminar.quizzes, courseNotes.qaHistory, activeCourseId, maxVisitedBeatIdx]);
+  }, [courseKind, docLesson, mathSeminar.quizzes, courseNotes.qaHistory, activeCourseId, maxVisitedBeatIdx]);
 
   // Progressive blackboard visibility for math steps (0 during conceptual pre-formula intro!)
   const revealedMathSteps = useMemo(() => {

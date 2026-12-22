@@ -1,6 +1,6 @@
 import type { SourceRef } from "./lessonAdapter";
 import type { LivingEquationLesson } from "./livingEquationEngine";
-import type { Predict } from "./predictions";
+import { guessesOf, type Predict } from "./predictions";
 
 export interface SeminarQuizItem {
   id: string;
@@ -978,7 +978,6 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
     const orderNum = Number(obj.order ?? 1);
     const shortPrefix = packId === "kuberay-campaign" ? `KubeRay ${String(orderNum).padStart(2, "0")}` : `K8s ${String(orderNum).padStart(2, "0")}`;
     const fullTitle = String(obj.title ?? "原典精讀");
-    const shortTail = fullTitle.length > 10 ? fullTitle.slice(0, 10) : fullTitle;
 
     const beats: DocSeminarBeat[] = rawDialogue.map((d, idx) => {
       const turn = d as Record<string, unknown>;
@@ -1034,7 +1033,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
     out.push({
       id: String(obj.id ?? `doc-${out.length}`),
       packId,
-      shortTitle: `${shortPrefix} · ${shortTail}`,
+      shortTitle: `${shortPrefix} · ${fullTitle.replace(/^第 \d+ 關：/, "")}`,
       title: fullTitle,
       chapterRef: String(obj.chapterRef ?? shortPrefix),
       summary: String(obj.summary ?? ""),
@@ -1044,6 +1043,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
       accentHex: packId === "kuberay-campaign" ? "#A3E635" : "#5DDEFA",
       beats,
       quizzes,
+      predictions: guessesOf(String(obj.id ?? ""), quizzes),
     });
   }
   return out;

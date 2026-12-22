@@ -131,7 +131,7 @@ function Round({ districtId, buildingIds, everywhere, onReviewed, onClose }: Pro
         </div>
       )}
       {feedback && <div className="review-feedback" role="status">{feedback}</div>}
-      {review.problem && <p className="panel-problem">{review.problem}</p>}
+      {review.problem && <p className="panel-problem">{review.problem}。打開 L-Brain 再試一次</p>}
     </div>
   );
 }
