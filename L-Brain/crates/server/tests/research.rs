@@ -77,7 +77,6 @@ const REPLY: &str = r#"{"topics":[
  {"term":"albedo","zh":"","why":"重複的"}]}"#;
 
 #[tokio::test]
-#[ignore = "package L-Brain"]
 async fn known_comes_from_his_cards_never_from_the_model() {
     let t = T::new(&[REPLY]).await;
     let albedo = t.card("Surface albedo", &["albedo"], "known").await;
@@ -96,7 +95,6 @@ async fn known_comes_from_his_cards_never_from_the_model() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Brain"]
 async fn what_he_said_stays_and_asking_again_adds_only_new_ones() {
     let more = r#"{"topics":[{"term":"Evapotranspiration","zh":"蒸發散","why":"x"},{"term":"Emissivity","zh":"發射率","why":"量溫度要修正"}]}"#;
     let t = T::new(&[REPLY, more]).await;
@@ -111,7 +109,6 @@ async fn what_he_said_stays_and_asking_again_adds_only_new_ones() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Brain"]
 async fn sync_follows_the_cards_without_a_model() {
     let t = T::new(&[REPLY]).await;
     t.post("/topics/suggest", json!({})).await;
@@ -125,7 +122,6 @@ async fn sync_follows_the_cards_without_a_model() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Brain"]
 async fn no_model_or_a_broken_reply_changes_nothing() {
     let t = T::new(&[]).await;
     let (st, v) = t.post("/topics/suggest", json!({})).await;

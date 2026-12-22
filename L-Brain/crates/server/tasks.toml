@@ -29,3 +29,14 @@ needs = { json = true }
 default = "tier:fast"
 fallback = "local:current"
 offline = true
+
+# 懂與不懂 (src/research.rs): the model only names the concepts a piece of research needs.
+# Known or not comes from the cards.
+[task.kb-research-topics]
+label = "研究需要的概念"
+class = "create"
+agy = true
+needs = { json = true }
+default = "claude:selected"
+fallback = "local:current"
+offline = true
