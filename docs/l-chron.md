@@ -379,7 +379,7 @@ answers = [ … ]
 | | 雙向連結 | 紀錄引用卡片 `lore-kb://node/<id>`。 |
 | **L-Reader** | Chron 讀 | `reader`、`folder` 進度：`lore_learn::reader` 讀每篇的已懂段落。 |
 | **L-Shelf** | Chron 讀 | `reader`（資料夾）與 `folder` 進度的檔案清單：`lore-catalog` 唯讀。 |
-| **L-Deck** | Deck 讀 | widget `chron.js`：`fetch` Chron 的 `/api/today`。 |
+| **L-Deck** | Deck 讀 | Chron 提供 `/api/today`；L-Deck 的 widget（`chron.js`）尚未做（研究面板 RES 只看研究）。 |
 | **提醒事項** | Chron 寫 | §4.7。 |
 
 L-Chron 不輸出到 L-Slide、L-Paper。

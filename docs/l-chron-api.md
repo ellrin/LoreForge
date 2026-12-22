@@ -105,7 +105,7 @@
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/today` | — | `{date, entries: n, due: [ProgressRow], behind: [ProgressRow]}`（L-Deck widget、L-Echo）。到期與落後由共用的 `lore_chron::today::summary` 算，L-Echo 的鈴鐺數字用同一個函式（`Today::bell()`，到期∪落後、每個里程碑只算一次）；沒有「待確認」數 |
+| GET | `/api/today` | — | `{date, entries: n, due: [ProgressRow], behind: [ProgressRow]}`（L-Deck widget 尚未做）。到期與落後由共用的 `lore_chron::today::summary` 算，L-Echo 的鈴鐺數字用同一個函式（`Today::bell()`，到期∪落後、每個里程碑只算一次）；沒有「待確認」數 |
 | GET | `/api/jobs/{id}` | `?wait=秒&after=seq` | `{state: running/done/failed, message, seq, result?}` |
 | GET | `/api/settings` | — | `Settings` 加 `schedule: "installed" / "missing"`（背景排程 `~/Library/LaunchAgents/com.loreforge.lorechron.due.plist` 是否安裝；非 macOS 一律 `missing`） |
 | PUT | `/api/settings` | `Settings`（每日回顧時間等） | 同 GET |

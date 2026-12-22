@@ -1,6 +1,6 @@
 # L-Brain 知識中樞：設計書（第二版）
 
-2026-11-24，未動工。作者的要求、討論的結論、分工。私人資料的實際數量在 `private/shared/docs/brain-hub-inventory.md`。
+2026-11-24 設計；之後已動工（L-Brain 的 `/api/hub/*`、`commons/crates/lore-know`）。作者的要求、討論的結論、分工。私人資料的實際數量在 `private/shared/docs/brain-hub-inventory.md`。
 
 ## 1. 目的
 

@@ -1,51 +1,63 @@
-<p align="center">
-  <img src="apps/desktop/icons/logo.svg" alt="L-Reader" width="120">
-</p>
+<p align="center"><img src="apps/desktop/icons/logo.svg" width="104"></p>
 
-<h1 align="center">L-Reader</h1>
+# L-Reader
 
-<p align="center">
-  <b>A PDF reader for papers that shows you what you do not know yet.</b><br>
-  <sub>Part of <a href="../README.md">LoreForge</a> · local-first · interface in Traditional Chinese</sub>
-</p>
+**Read a paper and see which of its terms you do not know yet.**
 
-<p align="center"><img src="../docs/assets/readme/divider.svg" alt="" width="100%"></p>
+[LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-## Features
+![Papers found for a research](../docs/assets/readme/l-reader.png)
 
-- **Knowledge marks**: red = a term with no card, amber = learning, green underline = remembered (from L-Brain).
-- **Terms, symbols and equations**: one model call sorts a paper's terms; the symbol and equation table is built without a model.
-- **Read with a pen**: highlights, notes, free text boxes, and quotes you can cite later in L-Paper.
-- **Ask in place**: translate a selection, or ask Claude with the paragraph as context.
-- **Pages without touching the original**: delete, duplicate, reorder, insert, merge; each result is a new PDF.
-- **Hand-offs**: send the paper to L-Slide as a deck, to L-Paper to write a review, or to L-Course to learn it as a lesson.
+## What you do with it
 
-## Run
+- Open a PDF (button, drag in, path, or Finder). See terms with no card in red and terms you are learning or remember marked differently.
+- Press a button to sort the unknown terms (method, metric, dataset, basic science and so on) and to build reading aids for each paragraph.
+- Get a table of the paper's symbols and equations without a model, and see an equation move under sliders.
+- Highlight, add notes and text boxes, and save sentences as quotes to cite later.
+- Translate a selection, or hand it to L-Echo to ask about it.
+- Delete, duplicate, reorder, insert or merge pages. Each result is a new PDF; the original is never changed.
+- Export reading notes to L-Brain, or save a copy of the PDF with your annotations.
+
+## With the other apps
+
+- L-Brain supplies your familiarity marks and receives new cards and reading notes.
+- L-Paper cites your saved quotes and can write a review from the paper.
+- L-Slide makes a paper-report deck from it. L-Course can put it in a course as a lesson.
+- L-Echo takes your questions about the selection or the page; the answers are kept with the paper.
+- In a piece of research ([how it works](../docs/research-flow.md)) L-Reader searches for papers and fetches the ones you pick.
+
+## Make it yours
+
+Notes live in `private/LoreReader/`, seeded from [`private-example/LoreReader/`](../private-example/LoreReader/) (an empty paper folder and an ignore list).
+
+| Change | File |
+|---|---|
+| Your field and level, which decide what counts as basic | `field` in `private/shared/profile.toml` |
+| Words never to mark | `private/LoreReader/ignore-words.txt` |
+| Your own vocabulary, counted as known | `private/shared/my-vocab.json` |
+| Odd font glyphs to LaTeX | `private/shared/glyphs.toml`, `private/LoreReader/glyphs.toml` |
+| Model for each task | the engine tag beside each feature (`private/shared/engine.toml`) |
+
+PDFs are copied to `~/Documents/LoreReader/library`, named by their sha256, and never inside a git repo. Library and export folders can be changed in `~/Library/Application Support/LoreReader/config.toml`.
+
+## Run it
 
 ```sh
 cargo run -p lr-server                     # http://127.0.0.1:7890
 ../scripts/install-apps.sh L-Reader        # the Mac app (also a PDF viewer for Finder)
 ```
 
-## How to use
-
-- **Open a PDF**: button, drag in, paste a path, or open it from Finder. It is copied into the library; the original is untouched.
-- **Select text, right-click**: copy, highlight (1–4), note, translate, ask Claude, save as quote, add to knowledge base.
-- **Right panel**: terms (名詞), notes, symbols, paragraphs, quotes, chat.
-- **Save with notes** (另存新檔): writes a new PDF with your annotations; on quit it asks once per paper.
-- **Views**: scroll or two-page spread (←/→, space).
-
-## Your data
-
-- PDFs: `~/Documents/LoreReader/library` (named by sha256, never inside a git repo).
-- Notes, quotes and chats: `private/LoreReader/papers/<sha256>/`.
+Without a model you can still read, annotate, edit pages and build the symbol table. Term sorting, paragraph analysis and translation need a model (local, Claude, or another engine from 設定 → 模型; Codex and own keys are tested with fakes only); card drafts need Claude with web search. Knowledge marks and adding cards need L-Brain running; without it the reader says so and still marks likely terms red.
 
 ## Limits
 
-- Prototype; it does not edit PDF content.
-- Knowledge marks and adding cards need L-Brain running.
+- Prototype. It does not edit PDF content.
+- The Mac app, printing, real models and papers, page turning in the app window and trackpad swipes are not verified on real hardware.
+- The interface is in Traditional Chinese.
 
-Detailed guide, data formats and API (繁體中文): [`docs/guide.zh-TW.md`](docs/guide.zh-TW.md)
+## For developers
+
+`crates/core` (library, PDF work), `crates/server` (API, model tasks), `apps/desktop`, `web/` over pdf.js. Test: `cargo test -p lr-server <filter>` or `-p lr-core`; offline with synthetic PDFs. Docs: [notes](CLAUDE.md), [reading notes](../docs/reading-notes.md).
 
 ## Development notes
 

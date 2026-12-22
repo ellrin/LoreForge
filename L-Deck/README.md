@@ -1,46 +1,66 @@
-<p align="center">
-  <img src="Resources/logo.svg" alt="L-Deck" width="120">
-</p>
+<p align="center"><img src="Resources/logo.svg" width="104"></p>
 
-<h1 align="center">L-Deck</h1>
+# L-Deck
 
-<p align="center">
-  <b>Your macOS desktop as a canvas of widgets you write yourself.</b><br>
-  <sub>Part of <a href="../README.md">LoreForge</a> · local-first · interface in Traditional Chinese</sub>
-</p>
+**Turn your macOS desktop into a board of widgets you write yourself.**
 
-<p align="center"><img src="../docs/assets/readme/divider.svg" alt="" width="100%"></p>
+[LoreForge](../README.md)
 
-## Features
+![The research panel on the desktop](../docs/assets/readme/l-deck.png)
 
-- **Widgets are JS, themes are CSS**: save a file and the desktop updates.
-- **Monolith Zen theme (`v4-monolith-zen`)**: minimal ring clock centerpiece + left vertical neon rail; hover any module to slide out a single focused panel.
-- **Built-in widgets**: Git commits & LoreForge changes AI summary (daily auto-refresh + manual refresh), system monitor, clock, alarm, calendar with reminders, news, launcher, and L-Brain's card carousel with due-card notifications.
-- **Multi-monitor mirror sync**: automatically mirrors across all connected displays and syncs expanded panel state.
-- **Light on resources**: system numbers come from syscalls; sampling pauses when the desktop is covered.
+## What you do with it
 
-## Install
+- See a clock, system load, network, processes, calendar with reminders, news and a launcher on the desktop.
+- Set alarms, and tick off reminders.
+- Review L-Brain cards in a rotating panel and get the due-card notification.
+- Read a daily summary of recent commits in your git projects.
+- Edit the layout: drag, resize, add or remove widgets; switch between three themes.
+- Write a widget (a JS file) or a theme (a CSS file); save it and the desktop updates without a rebuild.
+
+## With the other apps
+
+- Card widgets read `private/KnowledgeBase/` directly; the knowledge widget talks to L-Brain at port 7700.
+- Small widgets show L-Course's next step (port 7910) and L-Lab's running jobs (port 7920).
+- The research panel (RES) shows where your research stands.
+
+## Make it yours
+
+L-Deck keeps its settings beside its code, not under `private/`.
+
+| Change | File |
+|---|---|
+| Layout and per-widget options | `desktop/layout.json` (personal, not in git) |
+| New widget | copy [`desktop/widgets/_template.js`](desktop/widgets/_template.js), without the leading `_` |
+| New theme | copy a CSS file and its `.layout.json` in `desktop/themes/` |
+
+The commit summary scans git repos in the folder that holds LoreForge, unless `scanRoots` is set on the `gitlog` widget. It sends branch names and commit subjects to a model: the running local model, else the `claude` command, else `agy`. Set `aiProvider` to `local` or `off` in the widget options to keep them on your Mac.
+
+The launcher's default entries and the news keywords are generic; change them in the app.
+
+## Run it
 
 ```sh
-./build.sh install       # builds and installs ~/Applications/L-Deck.app, then starts it
+./build.sh install       # builds ~/Applications/L-Deck.app and starts it
 ```
 
-## How to use
+Needs macOS 14 or later on Apple Silicon and the Swift compiler. The installed app reads widgets from this folder. The menu-bar icon edits the layout (`⌘E`), adds widgets, switches theme, reloads and quits. To design in a browser with fake data:
 
-- Menu-bar icon ▦: edit layout (⌘E), add widget, switch theme, reload, start at login, quit.
-- Edit mode: drag to move, resize from the corner, ✕ to remove, Esc to finish.
-- New widget: copy `desktop/widgets/_template.js` (no leading `_`). New theme: copy a CSS file in `desktop/themes/`.
-- Design in a browser: `cd desktop && python3 -m http.server 8765`, then open http://localhost:8765 (fake data).
-- Log: `~/Library/Logs/NeonDeck.log`.
+```sh
+cd desktop && python3 -m http.server 18765
+```
 
-## Your data
-
-- `desktop/layout.json` (your layout and widget settings) is personal and not in git.
+Everything except the commit summary works without a model. The log is `~/Library/Logs/NeonDeck.log`.
 
 ## Limits
 
 - Alarms need L-Deck running and the Mac awake.
 - With ad-hoc signing, macOS may ask again for calendar and reminder access after a rebuild.
+- L-Chron's other projects have no widget yet.
+- The interface mixes English headings and Traditional Chinese.
+
+## For developers
+
+`Sources/` (Swift host), `desktop/core`, `desktop/widgets`, `desktop/themes`. There is no test suite: check a change in the browser preview or with `./build.sh`. Repo rules: [`CLAUDE.md`](../CLAUDE.md).
 
 ## Development notes
 

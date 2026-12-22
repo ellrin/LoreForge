@@ -1,51 +1,64 @@
-<p align="center">
-  <img src="apps/desktop/icons/logo.svg" alt="L-Course" width="120">
-</p>
+<p align="center"><img src="apps/desktop/icons/logo.svg" width="104"></p>
 
-<h1 align="center">L-Course</h1>
+# L-Course
 
-<p align="center">
-  <b>A small 3D academy that teaches a field from its reviews and newest papers.</b><br>
-  <sub>Part of <a href="../README.md">LoreForge</a> · local-first · interface in Traditional Chinese</sub>
-</p>
+**Learn a field as a small 3D academy built from its reviews and newest papers.**
 
-<p align="center"><img src="../docs/assets/readme/divider.svg" alt="" width="100%"></p>
+[LoreForge](../README.md)
 
-## Features
+![What a course for a research would teach](../docs/assets/readme/l-course.png)
 
-- **A field becomes a course**: pick one to three review papers, get a five-act syllabus, approve it; it is a street on the map.
-- **Lessons with sources**: how the idea came about, what it changed, what is still open. A claim links to its page in L-Reader; without a source it is marked as the teacher's addition.
-- **Guess, then hear the answer**; find the cause of a fault yourself; tell Echo what you learned in your own words.
-- **Review by walking**: a hall goes dark when something learned there is due, and lights up when you still know it.
-- **New papers find their street**: at most three are lit; the rest wait in the archive. Paste a link, drop a PDF, or name a topic.
-- **Your study**: notes of every lesson on the shelf, what is due on the wall, Echo to listen.
+## What you do with it
 
-## Run
+- Name a field or pick review papers, approve the syllabus it drafts, and get a street of lessons on a map.
+- Take lessons that show how an idea came about, what it changed and what is open. Claims link to a page of the source; anything without one is marked as the teacher's addition.
+- Guess before the answer is told, find the cause of a fault yourself, and explain back what you learned.
+- Review what is due: a hall goes dark and lights up again when you still know it.
+- Add a paper by link, PDF or topic, or let a course look for new ones.
+- Keep a study room with the notes of every lesson.
+
+## With the other apps
+
+- Concepts become L-Brain cards, and L-Brain alone decides when they are reviewed.
+- L-Reader sends a paper here (「送到 L-Course」), and sources open there at the page.
+- L-Chron gets a study plan. L-Deck shows today's step. L-Paper can turn a course into a book outline. L-Council can look at a syllabus before you approve it.
+- In a piece of research ([how it works](../docs/research-flow.md)) it drafts a course for the concepts you do not know.
+
+## Make it yours
+
+Your data is `private/LoreCourse/`, seeded from [`private-example/LoreCourse/`](../private-example/LoreCourse/) (a sample world, one demo mentor, a sample player).
+
+| Change | Where |
+|---|---|
+| Your own courses | `private/LoreCourse/packs/` with an `index.json`; used instead of the bundled packs |
+| A new course by hand | copy [`packs/_template`](packs/_template) there |
+| Characters who teach | `private/LoreCourse/characters/<id>/` |
+| Progress and margin notes | `private/LoreCourse/players/<id>/` |
+| Your member id | `private/shared/profile.toml` |
+
+The repo ships one short example course and the template in [`packs/`](packs/).
+
+## Run it
 
 ```sh
 cd web && npm install && npm run build && cd ..
 cargo run -p crs-server                    # http://127.0.0.1:7910
+cargo run -p crs-server -- --mock          # try it without touching your data or the other apps
 ../scripts/install-apps.sh L-Course        # the Mac app
 ```
 
-## With the other apps
+Needs Node for the web build. Finding papers and writing lessons need the network and a model; lessons already on a street work without them.
 
-| App | What passes between them |
-| --- | --- |
-| L-Brain | every concept becomes a card; L-Brain alone decides when it is reviewed |
-| L-Reader | 「送到 L-Course」 puts a paper on its street; sources open at the page |
-| L-Chron | study plan, and the time a lesson really took |
-| L-Deck | today's step, how many concepts to review, at most one new paper |
-| L-Council | reviews a syllabus before you approve it |
-| L-Paper | turns a course into a book outline |
+## Limits
 
-## Your data
+- Search for reviews can rank loosely related papers high, and a topic line can come out short.
+- When full text cannot be fetched, a lesson says it read only the abstract.
+- The Mac app, spoken lectures and dictation, a real L-Chron, and smoothness on a machine with a GPU are not verified on real hardware.
+- The interface is in Traditional Chinese.
 
-- Progress, courses, papers and notes: `private/LoreCourse/`. Review dates live in L-Brain.
-- `packs/` holds one short example course. Your own courses go in `private/LoreCourse/packs/` (same layout); when that folder has an `index.json`, it is used instead.
-- Looking for papers and writing lessons need the network and a model; everything already on a street works without them.
+## For developers
 
-What was tested, and how: [`docs/testing.md`](docs/testing.md) (繁體中文)
+`crates/crs-core`, `crates/crs-server`, `crates/crs-cli`, `web/` (Vite, TypeScript), `contracts/`, `packs/`. Test: `cargo test -p crs-core <filter>`, `-p crs-server <filter>`; `cd web && npm run build && npm test`. Docs: [what was tested](docs/testing.md), [UI tuning](docs/uiux-tuning.md), [notes](CLAUDE.md).
 
 ## Development notes
 

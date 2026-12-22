@@ -1,43 +1,62 @@
-<p align="center">
-  <img src="apps/desktop/icons/logo.svg" alt="L-Shelf" width="120">
-</p>
+<p align="center"><img src="apps/desktop/icons/logo.svg" width="104"></p>
 
-<h1 align="center">L-Shelf</h1>
+# L-Shelf
 
-<p align="center">
-  <b>A catalog of the files on your Mac. It reads; it moves only what you confirm.</b><br>
-  <sub>Part of <a href="../README.md">LoreForge</a> · local-first · interface in Traditional Chinese</sub>
-</p>
+**Find any file on your Mac by what you remember about it.**
 
-<p align="center"><img src="../docs/assets/readme/divider.svg" alt="" width="100%"></p>
+[LoreForge](../README.md)
 
-## Features
+<!-- screenshot: the 3D view in demo mode (`/?demo`) with one file selected and its neighbours -->
 
-- **Files by content**: sha256 identifies a file, so duplicates and single copies are found wherever they are.
-- **Every date it can find**: created, modified, downloaded, last opened, dates inside the document, the download URL.
-- **Projects as one unit**: a folder with `.git`, `main.tex`, `Cargo.toml`, `package.json` and similar is one entry.
-- **Opens in the right app**: PDF → L-Reader, `.pptx` → L-Slide, `.docx` and `.tex` → L-Paper.
-- **Filing on your say**: it plans where files belong; a move happens only in a batch you confirm, with undo.
+## What you do with it
 
-## Run
+- On first start, pick the folders and scan them.
+- Scan folders into a local catalog. A file is identified by its content (sha256), so duplicates and single copies show up.
+- Search by name, first pages of text, category, download site, folder or date, and browse the 3D view and timeline.
+- See every date it can find: created, modified, downloaded, last opened, dates inside the document, and the download URL.
+- See a project folder (`.git`, `main.tex`, `Cargo.toml`, `package.json` and similar) or a dataset as one entry.
+- Open a file in the right app: PDF in L-Reader, `.pptx` in L-Slide, `.docx` and `.tex` in L-Paper.
+- Review a filing plan and move files in batches you confirm, with undo.
+
+## With the other apps
+
+- L-Echo asks it which file you mean.
+- It opens files in L-Reader, L-Slide and L-Paper. L-Echo can hand a file it found to one of them.
+- It can write card domains and tags into L-Brain, and terms from your folders as cards, from the command line.
+- It has no stage of its own in a piece of research.
+
+## Make it yours
+
+- The catalog is in `~/Library/Application Support/LoreForge/LoreShelf`, or `LORESHELF_HOME`. It holds names and paths, so it refuses iCloud Drive, this repo, or any git repo with a remote.
+- You choose the folders on first start, or with `scan <dir>`.
+- Your category choices and edits are versioned apart from scan output. Filing rules (including folders to keep in place) are set in the app's filing panel.
+- The interface theme is `private/shared/ui.toml`. There is no `private/LoreShelf/` folder and no example data.
+
+Two settings change files on disk, so check them:
+
+- Finder tag sync is on by default: the off-hours `auto` job writes up to five labels as Finder tags (not inside projects, datasets or kept folders).
+- Automatic filing is off by default. When on, `auto` moves the rows the rules are sure of without a batch confirmation.
+
+## Run it
 
 ```sh
 cargo run --release -p loreshelf-cli -- scan ~/Downloads   # read-only scan and report
 cargo run -p shelf-server                                  # http://127.0.0.1:7900
 ../scripts/install-apps.sh L-Shelf                         # the Mac app
+../scripts/install-shelf-schedule.sh                       # optional weekly off-hours job
 ```
 
-## Your data
-
-- Catalog: `~/Library/Application Support/LoreForge/LoreShelf` (or `LORESHELF_HOME`), local only: it refuses iCloud Drive, this repo, or any git repo with a remote.
-- Hash cache: `~/Library/Caches/LoreForge/shelf/`, safe to delete.
+Scanning, search and rule-based filing need no model. Labels, guessing where unclear files belong and visual search use local models; a cloud model only ever gets the text of papers and slide decks, never names or paths.
 
 ## Limits
 
-- Scans never write, rename or delete, do not follow symlinks and do not download iCloud placeholders.
-- macOS may need a privacy permission for folders such as Downloads.
+- A scan never writes, renames or deletes; it does not follow symlinks or download iCloud placeholders.
+- macOS may ask for permission for folders such as Downloads.
+- The interface is in Traditional Chinese.
 
-Command reference: [`CLAUDE.md`](CLAUDE.md) · design: [`../docs/loreshelf.md`](../docs/loreshelf.md)
+## For developers
+
+`crates/cli`, `crates/server`, `apps/desktop`, `web/`; scanning is `commons/crates/lore-catalog`. Test: `cargo test -p shelf-server <filter>` or `-p loreshelf-cli`. Docs: [notes and command list](CLAUDE.md), [design](../docs/loreshelf.md).
 
 ## Development notes
 

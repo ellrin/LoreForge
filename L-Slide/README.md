@@ -1,57 +1,67 @@
-<p align="center">
-  <img src="apps/desktop/icons/logo.svg" alt="L-Slide" width="120">
-</p>
+<p align="center"><img src="apps/desktop/icons/logo.svg" width="104"></p>
 
-<h1 align="center">L-Slide</h1>
+# L-Slide
 
-<p align="center">
-  <b>A slide editor that keeps your PowerPoint files intact and your decks consistent.</b><br>
-  <sub>Part of <a href="../README.md">LoreForge</a> · local-first · interface in Traditional Chinese</sub>
-</p>
+**Edit PowerPoint files without damaging them, and turn a paper into a deck.**
 
-<p align="center"><img src="../docs/assets/readme/divider.svg" alt="" width="100%"></p>
+[LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-## Features
+<!-- screenshot: the editor on a synthetic paper-report deck, a content page with a figure, an equation and the slide list -->
 
-- **Lossless PPTX**: open a `.pptx` where it lives and edits are written back; untouched slides stay byte-identical.
-- **Styles as rules**: text takes a style tag and colours come from the palette, so a deck cannot drift.
-- **Paper → deck**: from an L-Paper or L-Reader paper, an outline first, then figures, native tables and equations, and references.
-- **Shared notation**: symbols and equations come from the same registry as L-Paper.
-- **Progressive reveal**: pick steps on one slide and get the build-up pages.
-- **Presenting**: presenter view, slide picker, laser, and live equation figures.
+## What you do with it
 
-## Run
+- Open a `.pptx` where it lives; edits are written back to it. Untouched slides stay byte-identical.
+- Format text with style tags and palette colours from a style pack, so a deck stays consistent.
+- Turn a paper into a report deck: approve the outline, then get figures, native tables and equations, and references.
+- Change one page by telling L-Echo what to change, and polish selected text with a visible diff.
+- Draw shapes, connectors, flow figures, charts and moving equations.
+- Build step-by-step reveal pages from one slide.
+- Present with a presenter view, slide picker and laser; export PPTX or PDF.
+
+## With the other apps
+
+- Papers come from L-Reader and L-Paper (read only). The symbol registry is shared with them.
+- L-Echo changes the current page and polishes text, applied only when you agree.
+- L-Brain's figure library can open a module here.
+- In a piece of research ([how it works](../docs/research-flow.md)) L-Slide makes the deck from the paper or from L-Lab's record, in its own dialog. Numbers from a record are checked at the outline step.
+
+## Make it yours
+
+Tool data lives in `private/SlideComposer/`, seeded from [`private-example/SlideComposer/`](../private-example/SlideComposer/): one blank style, three layouts and a few flow-figure modules and themes.
+
+| Change | Where in `private/SlideComposer/` |
+|---|---|
+| Style pack: colours, text tags, components | `styles/<id>/style.toml`, `base.json` or `template.pptx` |
+| Your own slide layouts | `arrangements/` |
+| Lines from your past decks, so generated text sounds like you | `voice/` |
+| Flow-figure modules, templates, themes | `flow/` |
+
+Fonts you do not have: substitutes in `private/shared/fonts.toml`, or font files in `private/shared/fonts/`. The bound `.pptx` stays where you keep it; `decks/` is a cache.
+
+## Run it
 
 ```sh
 cargo run -p sc-server                     # http://127.0.0.1:7880
 ../scripts/install-apps.sh L-Slide         # the Mac app
 ```
 
-## How to use
+Editing, presenting and export need no model. Paper-to-deck and page changes need Claude by default. PDF export needs Chrome; equations need pandoc.
 
-- **⌘O** open a `.pptx`; it saves itself about a second after each edit. **⇧⌘S** save as.
-- The original is backed up once as `.<name>.original.pptx` before the first overwrite.
-- **Double-click** text to edit; choose a tag instead of a font and size.
-- **⌘Enter** show from this slide, **⇧⌘Enter** from the start; **G** picks a slide, **L** laser, **B** black screen.
-- **Export**: PPTX or PDF.
-
-## Your data
-
-- Style packs, layouts and deck caches: `private/SlideComposer/` (`styles/`, `arrangements/`, `decks/`).
+Keys: `⌘O` open, `⇧⌘S` save as, `⌘Enter` show from this slide, `⇧⌘Enter` from the start, `G` pick a slide, `L` laser, `B` black screen. Before the first overwrite, the original is copied to `.<name>.original.pptx` beside it.
 
 ## Limits
 
-- Fonts you do not have are substituted, so some lines wrap differently than in PowerPoint.
-- Picture effects, shadows and pattern fills are not drawn; charts and SmartArt are kept but cannot be moved.
-- PDF export needs Chrome; equations need pandoc.
+- Missing fonts are substituted, so some lines wrap differently than in PowerPoint.
+- Picture effects, shadows and pattern fills are not drawn. Charts, SmartArt and OLE objects from a file are kept but may not be movable.
+- The interface is in Traditional Chinese.
 
-Detailed guide (繁體中文): [`docs/guide.zh-TW.md`](docs/guide.zh-TW.md) · known gaps: [`CLAUDE.md`](CLAUDE.md)
+## For developers
+
+`crates/core`, `crates/server`, `apps/desktop`, `web/` (no build step); the canvas is `commons/crates/lore-canvas`. Test: `cargo test -p sc-server <filter>` or `-p sc-core`. Docs: [notes](CLAUDE.md), [paper to deck](../docs/paper-deck.md), [plots](../docs/plot.md), [flow figures](../docs/flow-figures.md).
 
 ## Acknowledgments
 
-Selected interactive slide, connector, and diagram editing UX patterns in L-Slide are inspired by and adapted from:
-
-- **[DeckCraft](https://github.com/storytold/deckcraft)** — Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors (`MIT OR Apache-2.0`, used under the MIT License): canvas drag ergonomics, thin-connector hit-testing, context-preserving right-click menus, smart step-and-repeat `⌘D` / `Alt+Drag` duplication, `Tab` object cycling, smart alignment snap guides, and inline flow/chart editing flows.
+Canvas, connector and diagram editing patterns are inspired by and adapted from [DeckCraft](https://github.com/storytold/deckcraft), Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors, `MIT OR Apache-2.0`, used under the MIT License: drag handling, connector hit-testing, right-click menus, step-and-repeat duplication, object cycling, snap guides, inline flow and chart editing.
 
 ## Development notes
 

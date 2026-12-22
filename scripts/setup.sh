@@ -407,6 +407,6 @@ fi
 if [ $check = 0 ]; then
   head_ "Next"
   echo "  cd L-Brain && cargo run -p kb-server    # http://127.0.0.1:7700"
-  echo "  scripts/install-apps.sh                 # Mac apps (README §04)"
+  echo "  scripts/install-apps.sh                 # Mac apps (README, Quick start)"
   echo "  scripts/sync.sh                         # back up private/"
 fi

@@ -125,7 +125,7 @@ model = "qwen3.5-9b-q8"                      # LOREREADER_LLM_MODEL
 3. **詞形還原**：大小寫、複數（含 `matrices`、`analyses` 這類不規則的）、連字號與空格、英式／美式拼法（`normalisation`、`colour`、`tumour`、`centre`、`labelled`、`haem-`、`oedema`…）、連字（ﬁ）、彎引號、**行尾斷字**（`segmen-` 換行 `tation`：全文別處出現過 `segmentation`，或下一段是小寫而且全文沒有 `segmen-tation` 這種寫法，就接回去）。
 4. **扣掉**：功能詞（`function_words.txt`）、學術通用詞（`academic_words.txt`：method、propose、significant…）、日常英文（`common_words.txt`，約 2,600 字；但 `TERMLIKE` 裡在論文中是術語的字不扣，例如 regression、variance、attention、loss、boundary）、最常見的英文字（`english_common.txt`，SCOWL 20 級以內，約 11,000 個字形：hip、biology、institute…）、以及**忽略清單**。縮寫（兩個以上大寫字母）不扣；全大寫的一般字（`TAIWAN`、`LAKE`）不算縮寫。次常見的字（`english_familiar.txt`，SCOWL 35 級：fracture、pelvic、auxiliary…）照樣送去分類，但**分類之前不列出**。也不列：人名、單位與標題頁的字（大寫開頭、全文沒有小寫寫法、多半出現在每個字都大寫的行或 `et al.` 前面：作者、`I-Fang`、`Liao2`、學校與期刊名）、編號（`ABCD-D-24-01234R4`）、網址／e-mail／檔名裡的字、序數與容量（`43rd`、`24GB`）、黏著數字的一般字。字表來自 SCOWL（http://wordlist.aspell.net/ ，授權在 `english_words.LICENSE`，可自由使用與散布，須保留版權聲明）。
 5. **對知識庫**：記得、學習中／久未複習、沒有卡片。
-6. **沒有卡片的詞整批交給模型分類，一篇只呼叫一次**（任務 `lr-classify-terms`：先地端模型、沒有時用 Haiku；JSON schema）：方法、指標、資料集、統計、臨床／解剖、其他術語、**基礎科學詞**（這個領域的專家早就會的科學、數學、工程詞，例如 pixel、vector、variance）、一般學術詞、人名。提示裡附上**讀者的領域與程度**（齒輪 → 一般的「你的領域」，存在共用的 `private/shared/profile.toml` 的 `field`，其他 App 也看得到；不寫就用預設 "researcher in medical image analysis and deep learning"；舊的 `private/LoreReader/reading.toml` 會自動搬過去），以及讀者已經記得的術語（知識庫「記得」的卡片標題、「我的論文」裡的術語）當程度參考。結果存在 `papers/<sha256>/nouns.json`；分類或提示的版本、或領域改了，快取就作廢重來。**還沒分類的詞不標色**，清單上顯示「未分類」。
+6. **沒有卡片的詞整批交給模型分類，一篇只呼叫一次**（任務 `lr-classify-terms`：先用 Haiku、Claude 不能用時用地端模型；JSON schema）：方法、指標、資料集、統計、臨床／解剖、其他術語、**基礎科學詞**（這個領域的專家早就會的科學、數學、工程詞，例如 pixel、vector、variance）、一般學術詞、人名。提示裡附上**讀者的領域與程度**（齒輪 → 一般的「你的領域」，存在共用的 `private/shared/profile.toml` 的 `field`，其他 App 也看得到；不寫就用預設 "researcher in medical image analysis and deep learning"；舊的 `private/LoreReader/reading.toml` 會自動搬過去），以及讀者已經記得的術語（知識庫「記得」的卡片標題、「我的論文」裡的術語）當程度參考。結果存在 `papers/<sha256>/nouns.json`；分類或提示的版本、或領域改了，快取就作廢重來。**還沒分類的詞不標色**，清單上顯示「未分類」。
 7. 右鍵（或清單裡的眼睛按鈕）「**忽略**」寫進 `private/LoreReader/ignore-words.txt`，清單與內文立刻重畫。舊的 `known-words.txt` 第一次啟動時會自動搬進 `ignore-words.txt`（兩個都有時接在後面），之後只讀新檔名。懂的專有名詞不要放忽略清單：加入知識庫並選「記得」。
 
 一篇約 8,000 字的合成論文會整理成約 270 個詞（測試 `long_paper_reduces_to_a_few_hundred_units`）。
@@ -168,7 +168,7 @@ model = "qwen3.5-9b-q8"                      # LOREREADER_LLM_MODEL
 
 ## 讀懂段落（B 線）與「問 Claude」的分工
 
-開檔後把全文切成**段落**（分析用 `lr-paragraph`：先地端模型，沒有時用 Haiku）（pdf.js 的行：粗體或較大、較短、常有編號的行是章節標題；行距變大、首行縮排、句子結束的短行開始新段；獨立方程式留在所屬的段落裡、讀成［式 (n)］，方程式後面的「where …」接在同一段；沒結束的段落接到下一頁），然後在背景依序跑 `lr-paragraph`：**方法段與結果段先跑**，跑完一段就顯示一段，結果存在 `papers/<sha256>/paragraphs.json`，下次開檔不再跑。**不提供整段的中文摘要或翻譯**，只標出卡住的地方。
+開檔後把全文切成**段落**（分析用 `lr-paragraph`：先用 Haiku，Claude 不能用時用地端模型）（pdf.js 的行：粗體或較大、較短、常有編號的行是章節標題；行距變大、首行縮排、句子結束的短行開始新段；獨立方程式留在所屬的段落裡、讀成［式 (n)］，方程式後面的「where …」接在同一段；沒結束的段落接到下一頁），然後在背景依序跑 `lr-paragraph`：**方法段與結果段先跑**，跑完一段就顯示一段，結果存在 `papers/<sha256>/paragraphs.json`，下次開檔不再跑。**不提供整段的中文摘要或翻譯**，只標出卡住的地方。
 
 「段落」分頁，每一段：
 
@@ -190,7 +190,7 @@ model = "qwen3.5-9b-q8"                      # LOREREADER_LLM_MODEL
 
 ### 引擎標籤
 
-名詞分類（01 名詞）、段落分析（04 段落）、問這篇（送出旁）、翻譯（譯文下方）各有共用外殼的引擎標籤：「自動」（跟齒輪 → 模型的類別走向）、雲、地；存成共用 `private/shared/engine.toml` 的 `[overrides]`（`PUT /api/engines`，lore-engines）。舊的 `private/LoreReader/models.json`（以前的模型選單：地端、Haiku、Sonnet、Opus，嚴格、不換）照讀，標籤顯示「雲 · 名稱」或「地」，改一次標籤就清掉。用不了時錯誤附上 lore-llm 的「改用本機／改用 Claude」，問這篇的錯誤框有這顆按鈕。選了某一個就只用那一個，用不了會直接說原因，不會偷偷改用別的。選擇存在 `private/LoreReader/models.json`。
+名詞分類（01 名詞）、段落分析（04 段落）、問這篇（送出旁）、翻譯（譯文下方）各有共用外殼的引擎標籤：「自動」（跟齒輪 → 模型的類別走向）、Claude、Google、本機；存成共用 `private/shared/engine.toml` 的 `[overrides]`（`PUT /api/engines`，lore-engines）。舊的 `private/LoreReader/models.json`（以前的模型選單：地端、Haiku、Sonnet、Opus，嚴格、不換）照讀，標籤顯示「雲 · 名稱」或「地」，改一次標籤就清掉。用不了時錯誤附上 lore-llm 的「改用本機／改用 Claude」，問這篇的錯誤框有這顆按鈕。選了某一個就只用那一個，用不了會直接說原因，不會偷偷改用別的。
 
 ## 從知識庫開啟 PDF
 

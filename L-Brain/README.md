@@ -1,26 +1,46 @@
-<p align="center">
-  <img src="apps/desktop/icons/logo.svg" alt="L-Brain" width="120">
-</p>
+<p align="center"><img src="apps/desktop/icons/logo.svg" width="104"></p>
 
-<h1 align="center">L-Brain</h1>
+# L-Brain
 
-<p align="center">
-  <b>Your own knowledge base: one card per idea, and whether you still remember it.</b><br>
-  <sub>Part of <a href="../README.md">LoreForge</a> · local-first · interface in Traditional Chinese</sub>
-</p>
+**Keep what you know as one card per idea, and be asked again before you forget it.**
 
-<p align="center"><img src="../docs/assets/readme/divider.svg" alt="" width="100%"></p>
+[LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-## Features
+![The concepts a research needs, sorted by what your cards say you know](../docs/assets/readme/l-brain.png)
 
-- **Cards as files**: one JSON file per card; your learning state is kept separately per person.
-- **Remembering, not just storing**: a card is asked again after 1 and 3 days, then 30 and 90; forget it and it starts over.
-- **Graph**: the whole base or one card's neighbourhood, coloured by domain, with playback of how it grew.
-- **Shared with the other apps**: L-Reader marks what you know, L-Paper skips terms you remember, L-Echo quizzes you, L-Deck shows due cards.
-- **Pending inbox**: cards drafted by another app wait here until you confirm, edit, merge or discard them.
-- **Reminders**: due-card notifications and an optional daily e-mail.
+## What you do with it
 
-## Run
+- Write cards: title, aliases, domain, summary, and a body in Markdown and LaTeX. `[[Title]]` links to another card.
+- Draft a card with a model that searches the web first. The draft is saved only if you save it.
+- Review due cards (remembered / forgot / unfamiliar). A new card is asked after 1 day, then 3 days, then 30 and 90.
+- Explore the graph: the whole base or one card's neighbourhood, filtered by tag or domain, with playback of how it grew.
+- Check the pending list: cards sent by another app wait until you confirm, edit, merge or discard them.
+- Open the overview (總覽) to browse other private know-how, such as sentence patterns and figure modules, and to hand in sentences for it to turn into patterns.
+- Get due-card notifications and an optional daily e-mail.
+
+## With the other apps
+
+- L-Reader marks the terms of a paper against your cards, and adds cards when you ask.
+- L-Paper and L-Slide skip or explain terms by what you know, and share the symbol registry.
+- L-Echo answers and quizzes from your cards, and sends drafted cards to the pending list.
+- L-Deck shows cards on the desktop. L-Course turns lesson concepts into cards and reviews.
+- In a piece of research ([how it works](../docs/research-flow.md)) L-Brain names the concepts it needs and says which you know.
+
+## Make it yours
+
+Your space is `private/KnowledgeBase/`, seeded from [`private-example/KnowledgeBase/`](../private-example/KnowledgeBase/). The example has no cards, only the layout.
+
+| Change | File |
+|---|---|
+| Card kinds and their extra fields | `private/KnowledgeBase/kinds.toml` |
+| Domains and tag tree | `private/KnowledgeBase/tags.json` |
+| Link types declared by apps | `private/KnowledgeBase/apps.toml` |
+| Your member id | `private/KnowledgeBase/space.toml`, `private/shared/profile.toml` |
+| Colour theme (all apps) | `private/shared/ui.toml` |
+
+Review intervals and extra spaces go in `~/Library/Application Support/KnowledgeBase/config.toml`. Notification times and e-mail are set in the app. The SMTP password goes to the keychain (or, if that fails, a file only you can read).
+
+## Run it
 
 ```sh
 cargo run -p kb-server                     # http://127.0.0.1:7700
@@ -28,25 +48,19 @@ cargo run -p kb-server                     # http://127.0.0.1:7700
 scripts/install-launchd.sh                 # optional: start the server at login
 ```
 
-## How to use
-
-- **New card** (新增知識卡): title, aliases, domain, summary, and a body in Markdown + LaTeX. `[[Title]]` links to another card.
-- **Review** (複習): answer remembered / forgot / unfamiliar for each due card.
-- **Graph** (圖譜): hover for a summary, click for details, ⌘-click to open; the tag bar lights up one topic.
-- **Settings** (gear): theme, models, shortcuts, notification times, e-mail.
-
-## Your data
-
-- Cards: `private/KnowledgeBase/` (`nodes/`, `progress/<you>/`, `tags.json`, `kinds.toml`).
-- Settings and the SMTP password: `~/Library/Application Support/KnowledgeBase/` and the keychain, never in a repo.
+Cards, review, graph and search need no model. Card drafts need Claude (subscription or API key) with web search. Other model tasks can use a local model.
 
 ## Limits
 
 - Household (shared) spaces are not finished.
+- Candidate-term suggestions in the text scan are still a stand-in.
 - At most twelve domain colours.
-- iCloud image storage, Gmail delivery and start-at-login are untested on real hardware.
+- iCloud image storage, Gmail delivery, notifications and start at login are not verified on real hardware.
+- The interface is in Traditional Chinese.
 
-Detailed guide, data formats and API (繁體中文): [`docs/guide.zh-TW.md`](docs/guide.zh-TW.md)
+## For developers
+
+`crates/server` (API), `apps/desktop` (Tauri), `web/` (no build step); the card core is [`commons/crates/kb-core`](../commons/crates/kb-core/README.md). Test: `cargo test -p kb-server <filter>`. Docs: [notes](CLAUDE.md), [knowledge hub design](../docs/brain-hub.md), [reading notes](../docs/reading-notes.md).
 
 ## Development notes
 

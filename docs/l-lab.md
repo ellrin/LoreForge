@@ -1,6 +1,6 @@
 # L-Lab：個人化遠端實驗 IDE 與學術實驗控管平台
 
-> 狀態：**v2 架構規劃（草案，待作者確認後凍結 Wave 0 契約）**  
+> 狀態：**v2 架構規劃；已有第一版程式（`L-Lab/`），本文有些設計尚未做**  
 > 適用範圍：LoreForge 第 11 位成員（`L-Lab`）與 Lore v2 學術研究閉環之實驗核心
 
 ---
@@ -17,7 +17,7 @@
 | 資料識別碼 | `LoreLab`（`private/LoreLab/`、`~/Library/Application Support/LoreLab/`、環境變數前綴 `LORELAB_`） |
 | 短代號 / 開發埠 / Scheme | `lb` / `http://127.0.0.1:7920`（桌面版綁空閒埠並登記 `ports.json`） / `lore-lb://` |
 | 主視覺識別色與圖示 | 雷射紅 `#FF3358`（1024×1024 透明圓角 HUD 方塊；與既有的青、洋紅、翠綠、橘、紫羅蘭、電紫、鈷藍、冰白、萊姆綠、電黃完全區隔；圖騰為實驗燒瓶／波形探針幾何線條） |
-| 技術架構 | Rust（`lb-core` / `lb-ssh` / `lb-agent` / `lb-server` Axum + WS/SSE）＋ Tauri 2 桌面殼層 ＋ 靜態 Web UI（掛載 `commons/ui/theme.css`、`base.css`、`shell.js`） |
+| 技術架構 | Rust（`lb-core` / `lb-ssh` / `lb-agent` / `lb-server` Axum HTTP）＋ Tauri 2 桌面殼層 ＋ 靜態 Web UI（掛載 `commons/ui/theme.css`、`base.css`、`shell.js`） |
 
 ### 0.2 不可妥協的設計原則
 
@@ -174,8 +174,8 @@ flowchart TB
 - **工作台三欄布局（`shell.resize` 記憶寬度）**：
   1. **左側欄（可切換）**：檔案總管（本機／遠端樹狀目錄＋檔名與 `rg` 全文搜尋）、Git 變更與分支、以及本專案綁定的資料集路徑捷徑。
   2. **中央主區**：
-     - 上半：分頁編輯器（CodeMirror 6：程式碼語法高亮、多遊標、Git inline diff、Markdown + KaTeX 即時預覽、HTML 計畫書預覽、CSV/JSON 表格檢視、實驗結果圖並排檢視）。
-     - 下半（可收合）：**多頁籤整合終端機**（`xterm.js` + WebSocket PTY），本機走 `portable-pty`，遠端走 SSH 並預設附掛 `tmux` 會話（支援「重連現有 tmux」、「開新頁籤」、「分割視窗」）。
+     - 上半：分頁編輯器（CodeMirror 6：程式碼語法高亮、多遊標、Git inline diff、Markdown + KaTeX 即時預覽、HTML 計畫書預覽、CSV/JSON 表格檢視、實驗結果圖並排檢視）。尚未做：目前是純文字框。
+     - 下半（可收合）：**多頁籤整合終端機**（`xterm.js` + WebSocket PTY），本機走 `portable-pty`，遠端走 SSH 並預設附掛 `tmux` 會話（支援「重連現有 tmux」、「開新頁籤」、「分割視窗」）。尚未用 `xterm.js`／PTY：目前一次送一個指令、顯示輸出。
   3. **右側欄（可收合）**：**AI Agent 協作面板**——選擇主機、Agent（`agy` / `codex` / `claude`）、模型與權限；頂部可一鍵勾選要注入的情境卡片（`本輪計畫書`、`資料集路徑表`、`上輪指標與錯誤日誌`）；Agent 完成修改後自動呈現 **Diff 審查區**（逐檔預覽、接受、還原、一鍵建立實驗前 Commit）。
 
 ---
@@ -322,9 +322,9 @@ L-Lab/
     lb-core/       # 純領域模型：Study/Plan/Dataset/Experiment/Run/Eval、譜系 DAG、統計引擎、.lore.json 驗證與匯出、Host/Agent traits + Fakes
     lb-ssh/        # SSH 連線管理、SFTP、PTY+tmux、硬體探針、rsync --dry-run/sync、SSH Key/Config 精靈
     lb-agent/      # agy / codex / claude 本機與遠端偵測、圖形化認證引導、上下文注入與會話管理
-    lb-server/     # Axum HTTP + WS/SSE 伺服器（127.0.0.1:7920，桌面隨機埠登記 ports.json）
+    lb-server/     # Axum HTTP 伺服器（127.0.0.1:7920，桌面隨機埠登記 ports.json）
   apps/desktop/    # Tauri 2 原生 macOS App（多視窗支援、1024×1024 雷射紅 HUD 圖示）
-  web/             # 共用外殼 + 總覽/工作台/實驗室/資料集四視圖 + CodeMirror 6 + xterm.js
+  web/             # 共用外殼 + 總覽/工作台/實驗室/資料集四視圖（CodeMirror 6、xterm.js 尚未加入）
 ```
 
 **新 App 系統登記清單（實作 Wave 0 時同步更新）**：
