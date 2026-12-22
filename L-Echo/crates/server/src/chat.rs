@@ -90,6 +90,9 @@ pub struct ChatBody {
     /// The offer to open an app that the page still shows ([`crate::open`]): 「好」 opens it.
     #[serde(default)]
     pub open: Option<crate::open::Pending>,
+    /// `"<app>:<doing>"` of the offers he let pass: not made again.
+    #[serde(default)]
+    pub asked: Vec<String>,
 }
 
 /// A turn for the app in front (`lore_shell::focus`).

@@ -299,7 +299,8 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     // function of the app in front only when it names the app; such a turn is not handed to that app;
     // the same for a turn about selected text and for the answer to a quiz)
     let about_else = b.app.is_some() || b.selection.as_ref().is_some_and(|x| !x.text.trim().is_empty()) || b.kb.as_ref().is_some_and(|k| k.quiz.is_some());
-    let offer = crate::open::plan(&s, &last, about_else).await;
+    let said: Vec<String> = b.messages.iter().filter(|t| t.role == "user").map(|t| t.text.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    let offer = crate::open::plan(&s, &said, &b.asked, about_else).await;
     if let (None, Some(app)) = (&offer, &b.app) {
         return app_chat(&s, &b, &app.function).await;
     }
@@ -360,6 +361,16 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     if !today.is_empty() {
         req.system.push_str("\n\n");
         req.system.push_str(&today);
+    }
+    // where the research stands, when the turn is about one
+    let (st, meant, sentences) = (s.clone(), offer.as_ref().and_then(|o| o.research.clone()), said);
+    let line = tokio::task::spawn_blocking(move || match meant {
+        Some(pid) => crate::research::line_of(&st, &pid),
+        None => crate::research::line(&st, &sentences),
+    });
+    if let Ok(Some(line)) = line.await {
+        req.system.push_str("\n\n");
+        req.system.push_str(&line);
     }
     if let Some(o) = &offer {
         req.system.push_str("\n\n");

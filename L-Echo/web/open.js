@@ -1,9 +1,10 @@
 // Opening another Lore app (server: open.rs). SSE `open` (L-Echo's reply asks whether to open it)
-// → under the line one 「開啟」 button, or one button per document when several fit. 「好」 as his
-// next message opens it too: the offer goes back with that message (`open` of the chat body).
-// Any new message, 新對話 or the opening itself takes the row away.
+// → under the line one button that says the app and what for (「開 L-Reader 找文獻」), or one per
+// document when several fit. 「好」 as his next message opens it too: the offer goes back with that
+// message (`open` of the chat body). Any new message, 新對話 or the opening itself takes the row
+// away. An offer he let pass goes along with the later messages (`asked`): it is not made again.
 (() => {
-  const O = { offer: null, row: null };
+  const O = { offer: null, row: null, passed: [] };
 
   function el(tag, attrs = {}, ...kids) {
     const e = document.createElement(tag);
@@ -28,6 +29,10 @@
     O.offer = null;
     if (O.row?.isConnected) { O.row.replaceChildren(); O.row.hidden = true; }
   }
+
+  /** 「開 L-Reader 找文獻」; without a purpose 「開 L-Reader」. A document's own title stays in the tooltip. */
+  const what = (d) => ["開", d.name || d.app, d.doing].filter(Boolean).join(" ");
+  const pass = (d) => { const k = d && !d.choices?.length && `${d.app}:${d.doing || ""}`; if (k && !O.passed.includes(k)) O.passed.push(k); };
 
   async function go(app, url, file, btn) {
     btn.disabled = true;
@@ -56,7 +61,8 @@
       if (!r || !d?.app) return;
       O.offer = d;
       const many = d.choices?.length;
-      r.replaceChildren(...(many ? d.choices.map((c) => button(c.app || d.app, c, c.title, c.title, c.place)) : [button(d.app, d, "開啟", d.title ? `${d.name}：${d.title}` : d.name)]));
+      r.replaceChildren(...(many ? d.choices.map((c) => button(c.app || d.app, c, c.title, c.title, c.place)) : [button(d.app, d, what(d), d.title ? `${d.name}：${d.title}` : d.name)]));
+      if (!many) r.firstElementChild.classList.add("primary");   // the one thing to press
       if (d.more) r.append(el("span", { class: "note" }, `還有 ${d.more} 個`));   // not listed: he says it more exactly
       r.hidden = false;
       if (typeof paintIcons === "function") paintIcons(r);
@@ -66,9 +72,16 @@
     /** The `open` part of the next chat body (「好」 opens it; with several to choose from he presses one); clears the row. */
     pending() {
       const o = O.offer;
+      pass(o);
       clear();
       return o && !o.choices?.length ? { app: o.app, url: o.url, file: o.file } : undefined;
     },
+    /** His 「好」 opened it: that offer was not let pass. */
+    opened(d) { O.passed = O.passed.filter((k) => !k.startsWith(`${d.app}:`)); },
+    /** The offers he let pass in this conversation (`"<app>:<doing>"`), for the chat body. */
+    asked: () => O.passed.slice(-20),
+    /** 新對話: they may be made again. */
+    fresh() { O.passed = []; clear(); },
     clear,
   };
 })();

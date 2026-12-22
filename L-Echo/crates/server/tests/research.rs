@@ -124,7 +124,6 @@ fn about(url: &str) -> String {
 }
 
 #[tokio::test]
-#[ignore = "package L-Echo"]
 async fn talking_about_an_idea_offers_nothing() {
     let t = T::plain();
     t.research("街樹降溫");
@@ -137,7 +136,6 @@ async fn talking_about_an_idea_offers_nothing() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Echo"]
 async fn asking_for_a_schedule_carries_the_idea_and_opens_only_on_yes() {
     let t = T::plain();
     let o = t.offer(&[IDEA, "先在一條街試", "幫我排個時程"], json!({})).await.expect("an offer");
@@ -164,7 +162,6 @@ async fn asking_for_a_schedule_carries_the_idea_and_opens_only_on_yes() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Echo"]
 async fn each_step_of_a_research_is_offered_where_it_is_done() {
     let t = T::plain();
     let id = t.research("街樹降溫");
@@ -185,7 +182,6 @@ async fn each_step_of_a_research_is_offered_where_it_is_done() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Echo"]
 async fn with_several_the_named_one_is_meant_else_he_is_asked_which() {
     let t = T::plain();
     let (a, b) = (t.research("街樹降溫"), t.research("屋頂農園"));
@@ -201,7 +197,6 @@ async fn with_several_the_named_one_is_meant_else_he_is_asked_which() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Echo"]
 async fn an_offer_he_let_pass_is_not_made_again() {
     let t = T::plain();
     t.research("街樹降溫");
@@ -213,7 +208,6 @@ async fn an_offer_he_let_pass_is_not_made_again() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Echo"]
 async fn the_model_knows_where_the_research_stands_only_when_it_is_meant() {
     let (t, mock) = T::mock(&["還在第二步喔。", "天氣很好呀。"]);
     t.research("街樹降溫");

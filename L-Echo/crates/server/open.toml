@@ -7,6 +7,9 @@
 # `private/LoreEcho/open.toml` (same format, optional) adds the author's own words; it cannot
 # add an app or remove a word from here. Lowercase for Latin words.
 
+# 「下一步」: the research's next step.
+next = ["下一步", "繼續研究", "next step"]
+
 # 「幫我打開 xxx 檔案」: no app is said. With one of `open` in the sentence, the name is looked up in
 # the papers of L-Paper, the decks of L-Slide and the papers of L-Reader, and the app that has it is
 # offered (its whole name or title, or two words of the title: one common word is not enough). A closed app is started (behind the other windows) for this only when the sentence also
@@ -63,3 +66,38 @@ things = ["圓桌", "會議室"]
 names = ["l-lab", "llab"]
 verbs = ["打開", "開啟", "開", "open"]
 things = ["實驗平台", "遠端伺服器", "實驗紀錄"]
+
+[app.crs]
+names = ["l-course", "lcourse"]
+verbs = ["打開", "開啟", "開", "open"]
+things = ["課程", "course"]
+
+# The steps of a research (crates/server/src/research.rs): a `verbs` word before one of the `things`,
+# in the same clause, asks for that step. A report, a worry, a question or a 「不要」 asks for nothing.
+[stage.plan]
+verbs = ["排", "規劃", "安排", "plan"]
+things = ["時程", "進度表", "schedule", "timeline"]
+
+[stage.know]
+verbs = ["分一下", "分一分", "分出", "分清", "盤點", "整理", "列出", "列一下"]
+things = ["懂", "概念"]
+
+[stage.literature]
+verbs = ["找", "搜", "查", "蒐集", "收集", "find", "search"]
+things = ["文獻", "論文", "相關研究", "literature", "references", "papers"]
+
+[stage.teach]
+verbs = ["做", "開", "準備", "整理", "make", "build"]
+things = ["教材", "課程", "一門課", "course"]
+
+[stage.experiment]
+verbs = ["設計", "規劃", "做", "跑", "design", "run"]
+things = ["實驗", "experiment"]
+
+[stage.paper]
+verbs = ["寫", "起草", "write", "draft"]
+things = ["論文", "paper", "manuscript"]
+
+[stage.deck]
+verbs = ["做", "製作", "準備", "make"]
+things = ["簡報", "投影片", "slides", "deck"]

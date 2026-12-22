@@ -457,7 +457,7 @@ function newChat() {
   S.curMsgEl = null;
   S.lastTurnCtx = null;
   window.LoreEchoKb?.clear();
-  window.LoreEchoOpen?.clear();
+  window.LoreEchoOpen?.fresh();
   window.LoreEchoActions?.close();
   window.LoreEchoSel?.end();
   window.LoreEchoPage?.end();
@@ -523,6 +523,7 @@ async function send(engine) {
         engine: engine ?? (S.models.chat || undefined),
         kb: window.LoreEchoKb?.ask(),
         open: window.LoreEchoOpen?.pending(),
+        asked: window.LoreEchoOpen?.asked(),
         speak,
         selection: S.turnSel ?? undefined,
         app: S.turnApp ? { function: S.turnApp.function } : undefined,
@@ -538,6 +539,7 @@ async function send(engine) {
       if (ev === "search" || ev === "cards") window.LoreEchoKb?.event(ev, data);
       else if (ev === "files") window.LoreEchoKb?.files(data);
       else if (ev === "open") { asked = true; window.LoreEchoOpen?.event(data); }
+      else if (ev === "opened") window.LoreEchoOpen?.opened(data);
       else if (ev === "start") { S.chip.actual(data.label); }
       else if (ev === "delta") { if (!reply) { clearTimeout(S.timers.wait); setState("speaking"); } reply += data.text; streamed += data.text; if (follow) follow.text(streamed); else paintReply(reply, "pending"); }
       else if (ev === "say") follow?.say(data);

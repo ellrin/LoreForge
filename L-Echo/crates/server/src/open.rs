@@ -9,7 +9,7 @@
 //!
 //! | where | what |
 //! |---|---|
-//! | `POST /api/chat` SSE `open` | an [`Offer`]: `{ app, name, url?, title?, choices: [{ title, url }], more?, ask }` for the page's button(s) |
+//! | `POST /api/chat` SSE `open` | an [`Offer`]: `{ app, name, url?, title?, choices: [{ title, url }], more?, ask, doing?, research? }` for the page's button(s) |
 //! | `POST /api/chat { open: { app, url? } }` | the offer still on the page; with 「好」 as the new message the app is opened: SSE `opened { app, name }`, `done` |
 //! | `POST /api/open { app, url? \| file? }` | the button (`file` = a file of L-Shelf's catalog: the app its kind belongs to takes it in, then opens it) → `{ ok, name }`; 400 an app or link that is not offered here; 500 `{ error }` it did not open |
 //!
@@ -25,6 +25,8 @@
 //! function of the app in front, offers only when it names the app. A file none of the three has is
 //! looked up in L-Shelf's catalog ([`shelved`]; its name goes to no model) and taken in by its app on
 //! yes: L-Paper opens the path, L-Reader and L-Slide import it ([`Import`]).
+//!
+//! What he asks to be done for a piece of research (找文獻, 下一步) is [`crate::research`]'s.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -41,10 +43,11 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::Shared;
+use crate::{Shared, research};
+use lore_chron::research::Stage;
 
 /// The apps L-Echo opens (short names of ports.json). L-Echo itself and L-Deck are not among them.
-pub const APPS: [&str; 8] = ["pc", "sc", "lr", "kb", "ls", "ch", "lc", "lb"];
+pub const APPS: [&str; 9] = ["pc", "sc", "lr", "kb", "ls", "ch", "lc", "lb", "crs"];
 /// The author's own words, in `private/LoreEcho/`.
 pub const FILE: &str = "open.toml";
 /// Most documents offered to choose from.
@@ -86,6 +89,12 @@ pub struct Table {
     pub check: Vec<String>,
     #[serde(default)]
     pub app: BTreeMap<String, Words>,
+    /// The words of a research's steps, by [`Stage`] id (`names` unused).
+    #[serde(default)]
+    pub stage: BTreeMap<String, Words>,
+    /// 「下一步」: the research's next step.
+    #[serde(default)]
+    pub next: Vec<String>,
 }
 
 fn tidy(list: &mut Vec<String>) {
@@ -109,7 +118,9 @@ impl Table {
         tidy(&mut t.open);
         tidy(&mut t.files);
         tidy(&mut t.check);
-        for w in t.app.values_mut() {
+        tidy(&mut t.next);
+        t.stage.retain(|id, _| Stage::parse(id).is_some());
+        for w in t.app.values_mut().chain(t.stage.values_mut()) {
             tidy(&mut w.names);
             tidy(&mut w.verbs);
             tidy(&mut w.things);
@@ -138,9 +149,16 @@ impl Table {
             mine.verbs.extend(w.verbs);
             mine.things.extend(w.things);
         }
+        for (id, w) in more.stage {
+            let mine = self.stage.entry(id).or_default();
+            mine.verbs.extend(w.verbs);
+            mine.things.extend(w.things);
+        }
+        self.next.extend(more.next);
+        tidy(&mut self.next);
         tidy(&mut self.skip);
         tidy(&mut self.ignore);
-        for w in self.app.values_mut() {
+        for w in self.app.values_mut().chain(self.stage.values_mut()) {
             tidy(&mut w.names);
             tidy(&mut w.verbs);
             tidy(&mut w.things);
@@ -174,7 +192,7 @@ fn word_char(c: char) -> bool {
 
 /// Where `needle` is in `hay` (byte offsets). A Latin word counts only as a whole word
 /// (「paper」 is not in 「newspaper」).
-fn places(hay: &str, needle: &str) -> Vec<usize> {
+pub(crate) fn places(hay: &str, needle: &str) -> Vec<usize> {
     if needle.is_empty() {
         return vec![];
     }
@@ -192,12 +210,12 @@ fn places(hay: &str, needle: &str) -> Vec<usize> {
         .collect()
 }
 
-fn has(hay: &str, needle: &str) -> bool {
+pub(crate) fn has(hay: &str, needle: &str) -> bool {
     !places(hay, needle).is_empty()
 }
 
 /// The sentence as it is read: lowercase, the look-alike words taken out.
-fn clean(t: &Table, text: &str) -> String {
+pub(crate) fn clean(t: &Table, text: &str) -> String {
     let mut s = text.to_lowercase();
     for w in &t.skip {
         s = s.replace(w.as_str(), " ");
@@ -420,6 +438,15 @@ pub struct Offer {
     pub more: usize,
     /// The question in fixed words (no model, or a reply that lost the name).
     pub ask: String,
+    /// What would be done there (`Stage::doing`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
+    /// The id of the research it is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub research: Option<String>,
+    /// That research's name: the reply says it too, the model is told what is asked for.
+    #[serde(skip)]
+    pub topic: Option<(String, String)>,
     /// A title here may not go to a cloud model (a Word or text file): the fixed question, no model.
     #[serde(skip)]
     pub private: bool,
@@ -436,7 +463,7 @@ fn is_zero(n: &usize) -> bool {
 pub fn offer(app: &str, found: Found) -> Offer {
     let name = lore_home::ports::app_name(app).to_string();
     let private = found.docs.iter().any(|d| !d.cloud_ok);
-    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, file: None, choices: vec![], more: found.more, private, progress: false };
+    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, file: None, choices: vec![], more: found.more, private, progress: false, doing: None, research: None, topic: None };
     let found = found.docs;
     let link = |d: &Doc| (!d.url.is_empty()).then(|| d.url.clone());
     match found.len() {
@@ -460,7 +487,7 @@ pub fn offer(app: &str, found: Found) -> Offer {
 impl Offer {
     /// Does a reply say the app's name, and the one document's title, exactly?
     pub fn said_in(&self, reply: &str) -> bool {
-        reply.contains(&self.name) && self.title.as_ref().is_none_or(|t| reply.contains(t.as_str()))
+        reply.contains(&self.name) && self.title.as_ref().is_none_or(|t| reply.contains(t.as_str())) && self.topic.as_ref().is_none_or(|(n, _)| reply.contains(n.as_str()))
     }
 
     /// What the model is told (it phrases the question; the names stay as they are).
@@ -469,6 +496,10 @@ impl Offer {
         let name = &self.name;
         let first = if progress { "先照上面的狀況回答他，再" } else { "" };
         let what = match (&self.title, self.choices.is_empty()) {
+            _ if self.topic.is_some() => {
+                let (topic, what) = self.topic.as_ref().expect("checked");
+                format!("使用者想用「{name}」{what}。用你自己的口氣，一句話問他要不要現在打開。研究的名稱原樣寫成《{topic}》。")
+            }
             (Some(t), _) => format!("使用者這句話是想用「{name}」這個 App 處理《{t}》。{first}用你自己的口氣，一句話問他要不要現在打開《{t}》。標題原樣寫成《{t}》。"),
             (None, false) => format!(
                 "使用者這句話是想用「{name}」這個 App，可能是這幾個之一：{}。{first}用你自己的口氣，一句話問他要開哪一個（畫面上會列出來讓他選，你不用列）。",
@@ -686,21 +717,41 @@ pub fn papers_from(root: Option<&str>, cards: &Value) -> Vec<Doc> {
 
 // ── a turn ─────────────────────────────────────────────────────────────────
 
-/// The offer for the author's new message, if it means an app. `named_only`: the message belongs
-/// to a function of the app in front, so only the app's name counts. The app already in front is
-/// offered only for a document the sentence names.
-pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
+/// The offer for the author's new message (the last of `said`, his sentences of this conversation),
+/// if it asks for something an app does. `asked`: the offers he let pass. `named_only`: the message
+/// belongs to a function of the app in front, so only the app's name counts. The app already in
+/// front is offered only for a document the sentence names, or for a research.
+pub async fn plan(s: &Shared, said: &[String], asked: &[String], named_only: bool) -> Option<Offer> {
+    let text = said.last().map(String::as_str)?;
     if text.trim().is_empty() {
         return None;
     }
     let table = Table::load(s.dir.as_deref());
-    let hit = detect(&table, text, named_only);
+    if research::refused(&table, text) {
+        return None;
+    }
+    let meant = detect(&table, text, named_only);
+    let named = meant.as_ref().is_some_and(|h| h.named);
+    let step = if named_only && !named { None } else { research::step(&table, text, meant.as_ref()) };
+    let o = build(s, &table, said, named_only, meant, step).await?;
+    // one he let pass is not asked again, unless he names the app or says 開
+    let passed = o.doing.as_ref().is_some_and(|d| asked.contains(&format!("{}:{d}", o.app)));
+    let insists = named || ["開", "open"].iter().any(|w| has(&clean(&table, text), w));
+    (!passed || insists).then_some(o)
+}
+
+async fn build(s: &Shared, table: &Table, said: &[String], named_only: bool, meant: Option<Hit>, step: Option<research::Step>) -> Option<Offer> {
+    let text = said.last().map(String::as_str)?;
+    let stage = match step {
+        Some(research::Step::Stage(x)) => Some(x),
+        _ => None,
+    };
     // 「幫我打開 xxx 檔案」: no app said (or only 檔案, L-Shelf's word): the app that has a document of that name
-    if !named_only && hit.as_ref().is_none_or(|h| !h.named && h.app == "ls") && let Some(start) = file_ask(&table, text) {
+    if !named_only && stage.is_none() && meant.as_ref().is_none_or(|h| !h.named && h.app == "ls") && let Some(start) = file_ask(table, text) {
         let lists = futures_util::future::join_all(FILE_APPS.iter().map(|app| s.opening.docs(app, start))).await;
         let mut best: Option<(&str, Found)> = None;
         for (app, docs) in FILE_APPS.iter().zip(&lists) {
-            let found = rank(&table, text, docs);
+            let found = rank(table, text, docs);
             if found.score >= FILE_FIT && found.score > best.as_ref().map_or(0, |b| b.1.score) {
                 best = Some((app, found));
             }
@@ -709,27 +760,49 @@ pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
             return Some(offer(app, found));
         }
         // none of the three has it: his files (L-Shelf's catalog), when he says it is a file
-        if start && let Some(o) = shelved(s, &table, text, None).await {
+        if start && let Some(o) = shelved(s, table, text, None).await {
             return Some(o);
         }
     }
-    let hit = hit?;
-    let docs = match hit.app.as_str() {
-        "pc" | "sc" | "lr" => s.opening.docs(&hit.app, true).await,
+    let app = match stage {
+        Some(x) => x.app().to_string(),
+        None => meant.as_ref().map(|h| h.app.clone()).unwrap_or_default(),
+    };
+    // documents are listed only for a sentence that means the app by its own words (a closed app is started for it)
+    let docs = match app.as_str() {
+        _ if meant.as_ref().is_none_or(|h| h.app != app) => vec![],
+        "pc" | "sc" | "lr" => s.opening.docs(&app, true).await,
         "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc::linked(name.clone(), name, format!("lore-ch://project/{id}"), true)).collect(),
         _ => vec![],
     };
-    let found = rank(&table, text, &docs);
-    // 「幫我打開 xxx.pptx」: L-Slide has no such deck yet, his files may
-    if found.docs.is_empty() && !named_only && FILE_APPS.contains(&hit.app.as_str()) && file_ask(&table, text).is_some() && let Some(o) = shelved(s, &table, text, Some(&hit.app)).await {
-        return Some(o);
+    let found = rank(table, text, &docs);
+    if let Some(step) = step {
+        match research::about(s, table, said, step, !found.docs.is_empty()).await {
+            research::About::Offer(o) => return Some(*o),
+            research::About::Nothing => return None,
+            research::About::Plain => {}
+        }
     }
-    if found.docs.is_empty() && s.focus.current().is_some_and(|r| r.app == hit.app) {
+    if app.is_empty() {
         return None;
     }
-    let mut o = offer(&hit.app, found);
+    // 「幫我打開 xxx.pptx」: L-Slide has no such deck yet, his files may
+    if found.docs.is_empty() && !named_only && FILE_APPS.contains(&app.as_str()) && file_ask(table, text).is_some() && let Some(o) = shelved(s, table, text, Some(&app)).await {
+        return Some(o);
+    }
+    if found.docs.is_empty() && s.focus.current().is_some_and(|r| r.app == app) {
+        return None;
+    }
+    let mut o = offer(&app, found);
+    if let Some(x) = stage.filter(|_| o.title.is_none() && o.choices.is_empty()) {
+        o.doing = Some(x.doing().to_string());
+        o.ask = format!("要開 {} {}嗎？", o.name, x.doing());
+        if x == Stage::Plan {
+            o.url = research::new_link(said);
+        }
+    }
     // 「確認 xx 時程」 answers today's progress first; 「新增 xx 時程」 only asks
-    o.progress = hit.app == "ch" && (checks(&table, text) || crate::chronctx::wants_today(text));
+    o.progress = app == "ch" && (checks(table, text) || crate::chronctx::wants_today(text));
     Some(o)
 }
 
@@ -803,9 +876,9 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_table_has_the_seven_apps() {
+    fn the_builtin_table_has_every_app() {
         let t = Table::builtin();
-        assert_eq!(t.app.keys().map(String::as_str).collect::<Vec<_>>(), ["ch", "kb", "lb", "lc", "lr", "ls", "pc", "sc"]);
+        assert_eq!(t.app.keys().map(String::as_str).collect::<Vec<_>>(), ["ch", "crs", "kb", "lb", "lc", "lr", "ls", "pc", "sc"]);
         assert!(t.app.values().all(|w| !w.names.is_empty() && !w.verbs.is_empty() && !w.things.is_empty()));
     }
 
