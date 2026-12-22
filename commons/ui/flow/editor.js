@@ -569,8 +569,9 @@
   }
   function dslSetNodeParam(dsl, nodeId, key, value) {
     const re = nodeLineRe(nodeId);
-    const remove = value === null || value === undefined || value === "";
-    const formatted = remove ? "" : `${key}=${formatDslParamValue(value)}`;
+    const literal = /^part\.[0-9a-f]+\.[0-9a-f]*\.t\d+$/.test(key);
+    const remove = value == null || (!literal && value === "");
+    const formatted = remove ? "" : key + "=" + (literal ? '"' + escQ(value) + '"' : formatDslParamValue(value));
     return String(dsl ?? "").split("\n").map((line) => {
       const m = re.exec(line);
       if (!m) return line;
@@ -608,7 +609,7 @@
     }).join("\n");
   }
   function dslClearNodeStyle(dsl, nodeId) {
-    const keys = ["fill", "line", "text", "dash", "line_w", "radius", "shape", "alpha", "bold", "small"];
+    const keys = ["fill", "line", "text", "dash", "line_w", "radius", "shape", "alpha", "bold", "small", "text_pt"];
     let d = String(dsl ?? "");
     for (const k of keys) d = dslSetNodeParam(d, nodeId, k, null);
     return d;
@@ -868,7 +869,109 @@
     return { dsl: nextDsl, id };
   }
 
+  // Inserting a transform is one undoable graph edit. Reuse an existing
+  // segment if possible, otherwise supply editable endpoints in the same scope.
+  function dslInsertFunction(dsl, kind, label, { selected, edge, extra = "", replace = false } = {}) {
+    let text = String(dsl || "");
+    const counts = new Map(), links = [];
+    for (const line of text.split("\n")) {
+      const p = parseEdgeLine(line);
+      if (!p) continue;
+      const type = p.rest.filter(t => t.type === "word").map(t => t.raw).join(" ").match(/^:\s*([\w-]+)/)?.[1] || "data";
+      for (const pair of edgePairsOf(p.chain, counts)) {
+        if (pair.rawFrom !== pair.from || !["data", "side", "concat", "stage"].includes(type)) continue;
+        links.push({ ...pair, p });
+      }
+    }
+    const outgoing = links.filter(l => l.from === selected);
+    const incoming = links.filter(l => l.to === selected);
+    let segment = edge ? links.find(l => l.key === edge) : null;
+    if (edge && !segment) throw Error("請選模組內的資料箭頭，保留比較、跨區和回饋線");
+    if (!replace && !edge && selected) {
+      const sink = dslGetNodeParams(text, selected).role === "output";
+      const options = sink ? incoming : outgoing;
+      if (options.length > 1) throw Error("有多條支線，請先選要插入的箭頭");
+      segment = options[0];
+    }
+    const add = (mod, name, afterNodeId, attrs) => {
+      const node = dslInsertNode(text, mod, name, { extra: attrs, afterNodeId });
+      text = node.dsl;
+      return node.id;
+    };
+    let id;
+    if (replace) {
+      id = selected;
+      for (const key of ["role","object_type","w","h","grow","size","style"]) text = dslSetNodeParam(text, id, key, null);
+      text = dslSetNodeModule(text, id, kind);
+      text = dslSetNodeParam(text, id, "object_type", "function");
+      if (extra) text = dslSetNodeParam(text, id, "style", extra.slice(6));
+    } else {
+      const src = segment?.from || selected || add("box", "Input", null, "role=input");
+      id = add(kind, label, src, [extra, "object_type=function"].filter(Boolean).join(" "));
+      if (segment) {
+        // Split only the selected arrow. Its measurement/label stays on
+        // the incoming leg. Never duplicate an annotation along a chain.
+        const serial = new Map();
+        text = text.split("\n").map(line => {
+          const p = parseEdgeLine(line);
+          if (!p) return line;
+          const pairs = edgePairsOf(p.chain, serial);
+          if (!pairs.some(l => l.key === segment.key)) return line;
+          return pairs.map((l, i) => {
+            const target = l.key === segment.key ? id : l.to;
+            const attrs = l.key === segment.key ? p.rest.filter(t => !t.raw.startsWith("to=")) : p.rest;
+            return formatEdgeLine(p.indent, [l.rawFrom, target], attrs, i ? "" : p.comment);
+          }).join("\n");
+        }).join("\n");
+        return { id, dsl: dslInsertEdge(text, id, segment.to), split: segment.key };
+      }
+      text = dslInsertEdge(text, src, id);
+    }
+    if (replace && !incoming.length) {
+      const input = add("box", "Input", id, "role=input");
+      text = dslInsertEdge(text, input, id);
+    }
+    if (!replace || !outgoing.length) {
+      const output = add("box", "Output", id, "role=output");
+      text = dslInsertEdge(text, id, output);
+    }
+    return { id, dsl: text };
+  }
+
+
+  // A palette with exactly one entry per point is ordered data. Keep short
+  // repeating palettes as styles, and carry explicit point colours with the point.
+  function moveTimelinePoint(row, from, to) {
+    if (!Number.isInteger(from) || from < 0 || from >= row.points.length) return;
+    if (to !== null && (!Number.isInteger(to) || to < 0 || to >= row.points.length)) return;
+    const lists = [row.points];
+    if (Array.isArray(row.colors) && row.colors.length === row.points.length) lists.push(row.colors);
+    for (const list of lists) {
+      const [value] = list.splice(from, 1);
+      if (to !== null) list.splice(to, 0, value);
+    }
+  }
+  const timelineRows = (tl) => [tl, ...(Array.isArray(tl?.rows_after_v1) ? tl.rows_after_v1 : [])];
+  LF._timeline = { timelineRows, moveTimelinePoint };
+
+  // Keep the real edge anchor separate from its handle. At fit-to-page
+  // zoom a short label may be thinner than a pair of full-size handles.
+  function connectionHandles(x, y, w, h, pixel) {
+    const r = 4.6 * pixel;
+    const clearance = r + 3 * pixel;
+    const dx = Math.max(0, clearance - w / 2);
+    const dy = Math.max(0, clearance - h / 2);
+    return [
+      [x + w / 2, y, 0, -dy],
+      [x + w, y + h / 2, dx, 0],
+      [x + w / 2, y + h, 0, dy],
+      [x, y + h / 2, -dx, 0],
+    ].map(([px, py, ox, oy]) => ({ px, py, cx: px + ox, cy: py + oy, r }));
+  }
+  LF._connectionHandles = connectionHandles;
+
   LF._dsl = {
+    dslInsertFunction,
     dslSetNodeParam, dslSetNodeFlag, dslClearNodeStyle, dslGetNodeParams, dslGetNodeLabel,
     dslSetNodeLabel, dslSetNodeModule, dslDeleteNode, dslDuplicateNode, dslInsertNode,
     dslGetEdgeAttrs, dslSetEdgeAttr, dslIsEdgeCurved, dslSetEdgeCurve, dslReverseEdge, dslDeleteEdge, dslInsertEdge,
@@ -928,6 +1031,83 @@
     return parts.join("\n\n");
   }
 
+  // Private paper photographs never enter a graph, request to an assistant, or
+  // saved module. A reference changes only the contents of a measured slot.
+  function photoSource(value) {
+    return typeof value === "string" && value.length < 12 * 1024 * 1024 &&
+      /^data:image\/(png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[A-Za-z0-9+/]*={0,2}$/.test(value);
+  }
+  function photoKey(dsl, id, slot) {
+    const re = nodeLineRe(id);
+    const module = String(dsl ?? "").split("\n").map(line => re.exec(line)).find(Boolean)?.[4];
+    if (!module || !/^(?:[1-9]|[1-5]\d|6[0-4])$/.test(slot)) return null;
+    const params = dslGetNodeParams(dsl, id);
+    return JSON.stringify([id, module, params.style || "", params.look || "", slot]);
+  }
+  function photoPlaces(root, dsl) {
+    const places = [];
+    for (const el of root.querySelectorAll("[data-photo-slot]")) {
+      const node = el.closest("[data-node-id]");
+      const id = node?.getAttribute("data-node-id");
+      const slot = el.getAttribute("data-photo-slot");
+      const key = id && photoKey(dsl, id, slot);
+      const box = (el.getAttribute("data-photo-box") || "").split(" ").map(Number);
+      if (key && box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0)
+        places.push({ el, node, id, slot, key, box });
+    }
+    return places;
+  }
+  function photoColumns(slots) {
+    // Preserve actual rows on a contact sheet. Stacked frames have
+    // overlapping, staggered positions, so give them a compact index.
+    const first = slots[0];
+    const n = slots.filter(s => Math.abs(s.box[1] - first.box[1]) < 0.1).length;
+    if (n > 1 && n <= 8 && slots.length % n === 0 &&
+        slots.every((s, i) => Math.abs(s.box[0] - slots[i % n].box[0]) < 0.1 &&
+          Math.abs(s.box[1] - slots[i - i % n].box[1]) < 0.1)) return n;
+    return Math.min(6, slots.length);
+  }
+  function bindPhotos(root, dsl, photos) {
+    const visible = {};
+    if (!photos || !Object.keys(photos).length) return visible;
+    for (const {el, node, slot, key, box} of photoPlaces(root, dsl)) {
+      if (!photoSource(photos[key])) continue;
+      const image = el.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "image");
+      for (const [i,k] of ["x","y","width","height"].entries()) image.setAttribute(k, box[i]);
+      image.setAttribute("preserveAspectRatio","xMidYMid meet");
+      image.setAttribute("href",photos[key]);
+      // Keep the coloured boundary (e.g. accepted/rejected) on top, and
+      // never crop or stretch a scientific image to match the template.
+      for (const d of node.querySelectorAll('[data-photo-detail="'+slot+'"]')) d.setAttribute("display", "none");
+      for (const p of el.querySelectorAll("path,rect")) p.setAttribute("fill", "none");
+      el.parentNode.insertBefore(image, el);
+      visible[key] = photos[key];
+    }
+    return visible;
+  }
+  function paperParts(spec) {
+    const { paper_photos_v1: photos, ...drawing } = spec;
+    return { drawing, photos: Object.fromEntries(Object.entries(photos || {}).filter(([,v]) => photoSource(v))) };
+  }
+  async function privatePhoto(file) {
+    if (!file || file.size > 16 * 1024 * 1024 || !["image/png","image/jpeg"].includes(file.type))
+      throw Error("請選擇 16 MB 以內的 PNG 或 JPEG。");
+    const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    const png = bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+    if (!png && !(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)) throw Error("影像格式不符。");
+    const bitmap = await createImageBitmap(file);
+    try {
+      if (bitmap.width * bitmap.height > 24000000) throw Error("圖片過大，請先縮小影像。");
+      // Strip metadata locally. Do not downsample diagnostic images.
+      const c = document.createElement("canvas");
+      c.width = bitmap.width; c.height = bitmap.height;
+      c.getContext("2d").drawImage(bitmap, 0, 0);
+      const src = c.toDataURL("image/png");
+      if (!photoSource(src)) throw Error("無損轉存後影像過大，請選擇較小的圖片。");
+      return src;
+    } finally { bitmap.close(); }
+  }
+
   /**
    * The figure for a paper: its print size in mm, every line holding LaTeX set again with TeX glyphs
    * (KaTeX flattened into SVG by the shared commons/ui/mathsvg.js, as the plotting tool does), so the
@@ -935,13 +1115,14 @@
    */
   LF.paperSvg = async function ({ spec, api = "/flow/api", doc = "", macros = {} }) {
     const base = api.replace(/\/api$/, "");
-    const r = await fetch(`${api}/svg`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec, doc, tex: true }) });
+    const r = await fetch(`${api}/svg`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec: paperParts(spec).drawing, doc, tex: true }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status}`);
     const text = await r.text();
     if (!window.LoreMathSvg) await new Promise((ok, no) => { const sc = h("script", { src: `${base}/mathsvg.js` }); sc.onload = ok; sc.onerror = () => no(new Error("讀不到 mathsvg.js")); document.head.append(sc); });
     const MS = window.LoreMathSvg;
     await MS.loadKatex(`${base}/katex/`);
     const dom = new DOMParser().parseFromString(text, "image/svg+xml");
+    bindPhotos(dom, spec.dsl, paperParts(spec).photos);
     const lines = [...dom.querySelectorAll("text[data-tex]")];
     const fontOf = (el) => {
       const f = el.getAttribute("data-font") || "";
@@ -973,7 +1154,11 @@
     const api = opts.api ?? "/flow/api";
     const base = api.replace(/\/api$/, "");
     const frame = opts.frame ?? opts.spec?.frame ?? (opts.target === "paper" ? [496, 300] : [672, 357]);
-    const initSpec = opts.spec ? clone(opts.spec) : { lore_flow: 1, dsl: "", frame };
+    const initial = paperParts(opts.spec || { lore_flow: 1, dsl: "", frame });
+    const initSpec = clone(initial.drawing);
+    // Only a paper can keep the data. History holds immutable references,
+    // avoiding hundreds of copies during a drag.
+    let photos = opts.target === "paper" ? initial.photos : {};
     initSpec.dsl = initSpec.dsl ?? "";
     initSpec.frame = initSpec.frame ?? frame;
 
@@ -995,8 +1180,11 @@
       modQuery: "", modFilter: "all", modLimit: 60, modAction: "auto",
       modStyles: {}, // chosen style per module kind in drawer
       modsOpen: false,
+      timelineIndex: 0,
       rightTab: "style", // "style" | "modules" | "dsl" (or "timeline" | "tl-styles" in timeline mode)
-      styleOpen: "layout", // "layout" | "colour" | "lines" | "legend" | null
+      styleOpen: "layout",
+      styleTarget: "",
+      figureOpen: "layout",
       layoutsOpen: false,
       emphasis: "", // "" (auto) | "process" (應用流程) | "algorithm" (演算法結構)
       critiqueTags: new Set(),
@@ -1056,6 +1244,7 @@
     const left = h("aside", { class: "lf-left", "aria-label": "起草與步驟" });
     const stageWrap = h("div", { class: "lf-stage-wrap" });
     const drawBar = h("div", { class: "lf-drawbar", role: "toolbar", "aria-label": "畫布建立工具列" });
+    const layoutWarning = h("div", { class: "lf-layout-warning", role: "alert", hidden: true });
     const connBanner = h("div", { class: "lf-conn-banner", hidden: true });
     const stage = h("main", { class: "lf-stage" });
     const sheet = h("div", { class: "lf-sheet" });
@@ -1065,7 +1254,7 @@
     nodeBar.addEventListener("mousedown", (e) => e.stopPropagation());
     nodeBar.addEventListener("click", (e) => e.stopPropagation());
     const zoomBar = h("div", { class: "lf-zoombar", role: "toolbar", "aria-label": "縮放" });
-    stageWrap.append(drawBar, connBanner, nodeBar, stage, zoomBar);
+    stageWrap.append(drawBar, layoutWarning, connBanner, nodeBar, stage, zoomBar);
 
     // ⌘K one-sentence command bar
     const cmdInput = h("input", {
@@ -1130,7 +1319,11 @@
       if (!svg || svg.tagName.toLowerCase() !== "svg") return 1;
       const vb = svg.viewBox?.baseVal;
       if (!vb || !(vb.width > 0 && vb.height > 0)) return 1;
-      const fit = Math.max(0.15, Math.min((stage.clientWidth - 72) / vb.width, (stage.clientHeight - 72) / vb.height, 3));
+      // Reserve the same space for the two-line selection bar whether or
+      // not an object is selected, so a click never moves a drag target.
+      const pad = getComputedStyle(sheet);
+      const room = stage.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom);
+      const fit = Math.max(0.15, Math.min((stage.clientWidth - 72) / vb.width, room / vb.height, 3));
       return S.zoom == null ? fit : S.zoom;
     }
     function setZoom(z) {
@@ -1181,7 +1374,12 @@
     });
 
     // ResizeObserver: client-side rescale ONLY (zero /flow/api/preview roundtrip!)
-    const stageRO = new ResizeObserver(() => fitSvg());
+    const stageRO = new ResizeObserver(() => {
+      // The create toolbar wraps on small laptops. Follow the actual canvas
+      // inset rather than overlapping its second row with the selection bar.
+      stageWrap.style.setProperty("--lf-stage-inset", stage.offsetTop + "px");
+      fitSvg();
+    });
     stageRO.observe(stage);
     const activeObservers = [];
     function clearObservers() { while (activeObservers.length) activeObservers.pop().disconnect(); }
@@ -1278,12 +1476,33 @@
       if (!hasFigure()) { toast("還沒有圖", { err: true }); return; }
       if (S.info?.error) { toast(S.info.error, { err: true }); return; }
       doneB.disabled = true;
-      const ok = await opts.save({ spec: clone(S.spec) });
-      doneB.disabled = false;
-      if (ok === true) close({ spec: clone(S.spec) });
-      else if (ok) toast(ok, { err: true });
+      try {
+        const submitted = photos;
+        let checkedSvg = "";
+        const spec = clone(S.spec);
+        if (!spec.timeline) {
+          const checked = await post(api, "/preview", { spec, doc: opts.doc ?? "", width: 1200 });
+          if (checked.error) throw Error(checked.error);
+          checkedSvg = checked.svg;
+          if (checked.contracts?.issues?.length) throw Error(checked.contracts.issues.join("；"));
+          if (JSON.stringify(S.spec) !== JSON.stringify(spec) || submitted !== photos) throw Error("圖已改變，請再儲存一次");
+        }
+        if (!spec.timeline && Object.keys(photos).length) {
+          const visible = Object.fromEntries(photoPlaces(new DOMParser().parseFromString(checkedSvg, "image/svg+xml"), spec.dsl)
+            .filter(p => photos[p.key]).map(p => [p.key, photos[p.key]]));
+          if (Object.keys(visible).length) spec.paper_photos_v1 = visible;
+        }
+        const ok = await opts.save({ spec });
+        if (ok === true) close({ spec });
+        else if (ok) toast(ok, { err: true });
+      } catch (e) {
+        toast(e.message, { err: true });
+      } finally {
+        doneB.disabled = false;
+      }
     };
     const onKey = (e) => {
+      if (dlg.querySelector(".lf-photo-panel[open]")) return;
       if (!dlg.open) return;
       if (e.isComposing || e.keyCode === 229) return;
       const inField = e.target.matches?.("input, textarea, select, [contenteditable]");
@@ -1323,6 +1542,14 @@
           e.preventDefault();
           e.stopPropagation();
           closeAllPopovers();
+          return;
+        }
+        const ink = rpanel.querySelector(".lf-ink[open]");
+        if (ink && S.rightTab === "style" && !S.assist) {
+          e.preventDefault();
+          e.stopPropagation();
+          ink.open = false;
+          ink.querySelector("summary").focus();
           return;
         }
         if (S.connectMode) {
@@ -1428,7 +1655,7 @@
     let typing = null;
     function pushHistory(before, coalesce) {
       if (!(coalesce && typing === coalesce)) {
-        S.hist.push(before);
+        S.hist.push({ spec: before, photos });
         if (S.hist.length > 200) S.hist.shift();
       }
       typing = coalesce ?? null;
@@ -1446,8 +1673,10 @@
     }
     function undo() {
       if (!S.hist.length) return;
-      S.fut.push(JSON.stringify(S.spec));
-      S.spec = JSON.parse(S.hist.pop());
+      S.fut.push({ spec: JSON.stringify(S.spec), photos });
+      const entry = S.hist.pop();
+      S.spec = JSON.parse(entry.spec);
+      photos = entry.photos;
       S.spec.dsl = S.spec.dsl ?? "";
       typing = null;
       S.picked = null;
@@ -1458,8 +1687,10 @@
     }
     function redo() {
       if (!S.fut.length) return;
-      S.hist.push(JSON.stringify(S.spec));
-      S.spec = JSON.parse(S.fut.pop());
+      S.hist.push({ spec: JSON.stringify(S.spec), photos });
+      const entry = S.fut.pop();
+      S.spec = JSON.parse(entry.spec);
+      photos = entry.photos;
       S.spec.dsl = S.spec.dsl ?? "";
       typing = null;
       S.picked = null;
@@ -1586,7 +1817,40 @@
       return "err";
     }
 
-    function collectQualityItems(r) {
+    function measuredBars(values, labels = []) {
+      if (!Array.isArray(values) || !values.length || values.length > 12) return null;
+      if (labels.length && labels.length !== values.length) return null;
+      const numbers = values.map(v => typeof v === "number" || (typeof v === "string" && v.trim()) ? Number(v) : NaN);
+      return numbers.every(n => Number.isFinite(n) && n >= 0) ? numbers : null;
+    }
+
+    function notationGrade(f) {
+      if (f.severity === "info") return "info";
+      return f.severity === "error" || f.severity === "err" ? "err" : "warn";
+    }
+
+    // A suggestion can outlive the label that produced it. Never guess which
+    // of the remaining formulae it referred to, or replace a partial token.
+    function bindRegistered(label, latex, id) {
+      if (!latex || !id) return label;
+      for (const match of label.matchAll(/(?<![\\$])\$([^$\n]+)\$(?!\$)/g)) {
+        if (match[1] !== latex) continue;
+        const rest = label.slice(match.index + match[0].length);
+        if (/^[A-Za-z0-9_.:-]/.test(rest)) return label;
+        return label.slice(0, match.index) + "@" + id + rest;
+      }
+      return label;
+    }
+
+    function reviewSummary(review, changed) {
+      if (!review) return "";
+      if (changed) return "圖稿已修改，上次核對僅適用於初稿";
+      const n = review.issues?.length ?? 0;
+      if (n) return "本機核對有 " + n + " 項待確認";
+      return review.incomplete ? "本機核對的證據不足" : "本機核對未提出疑點";
+    }
+
+    function collectQualityItems(r, pt) {
       const items = [];
       const seen = new Set();
       const push = (kind, tag, text) => {
@@ -1600,7 +1864,90 @@
       for (const c of r?.cannot ?? []) push("warn", "樣式限制", c);
       for (const w of r?.warnings ?? []) push("warn", "警告", w);
       for (const f of r?.quality?.findings ?? []) push("warn", "排版", f);
+      if (pt != null && ptGrade(pt) !== "ok") {
+        push(ptGrade(pt), "印刷", `最小字級 ${pt.toFixed(1)} pt。建議放寬圖面或縮短標籤，畫布縮放不影響印刷。`);
+      }
+      // Keep one entry point to the existing symbol checker, even for a
+      // figure with many references. Informational suggestions stay neutral.
+      const findings = r?.notation_findings ?? [];
+      if (findings.length) {
+        const grades = findings.map(notationGrade);
+        const kind = grades.includes("err") ? "err" : grades.includes("warn") ? "warn" : "info";
+        const issues = grades.filter(g => g !== "info").length;
+        items.push({ kind, tag: "符號", notation: true,
+          text: issues ? "有 " + issues + " 項需核對論文變數或標記。" : "有 " + findings.length + " 項可登錄至論文變數表。" });
+      }
+      const barSeries = new Map();
+      for (const n of r?.nodes ?? []) {
+        if (n.module !== "chart" || String(n.params?.chart).toLowerCase() !== "bars") continue;
+        const values = measuredBars(n.params.values, n.params.labels);
+        if (!values) {
+          items.push({ kind: "err", tag: "數據", node: n.id, text: `「${n.label || n.id}」請填入 1–12 筆非負數值，逐筆對應標籤。` });
+          continue;
+        }
+        const key = JSON.stringify(values);
+        if (barSeries.has(key)) {
+          items.push({ kind: "warn", tag: "核對", node: n.id, text: `「${n.label || n.id}」與「${barSeries.get(key)}」數值完全相同，請核對來源。` });
+        } else barSeries.set(key, n.label || n.id);
+      }
+      if (!r?.error && !r?.timeline) {
+        const crossings = r?.quality?.crossings;
+        if (Number.isInteger(crossings) && crossings > 0)
+          push("warn", "動線", "連線有 " + crossings + " 處交叉，請確認分支容易追蹤。");
+        const targets = new Set(r?.quality?.returns ?? []);
+        for (const n of r?.nodes ?? []) {
+          if (!targets.has(n.id)) continue;
+          const label = (n.label || n.id).replace(/\\+/g, " ");
+          items.push({kind:"warn", tag:"動線", node:n.id, text:"往「" + label + "」的連線折返，請確認閱讀順序。"});
+        }
+      }
+      // A clean route says nothing about a block omitted from the graph.
+      // Exclude standalone illustrations, legend panels and implicit brace links.
+      if (!r?.error && !r?.timeline && Array.isArray(r?.story?.findings)) {
+        const nodes = new Map((r.nodes ?? []).map(n => [n.id, n]));
+        const advice = new Map([
+          ["isolated", "未連到流程，請確認用途或改列為註解。"],
+          ["separate", "屬於另一條流程，請確認是否獨立比較。"],
+          ["direction", "角色與箭頭方向不符，請核對輸入與輸出。"],
+          ["precedence", "排在主輸入之前，請確認讀者應先看到哪個來源。"],
+        ]);
+        for (const { node, code } of r.story.findings) {
+          const n = nodes.get(node);
+          if (!n || !advice.has(code)) continue;
+          const label = (n.label || n.id).replace(/\\+/g, " ");
+          items.push({ kind: "warn", tag: "敘事", node, text: "「" + label + "」" + advice.get(code) });
+        }
+      } else if (!r?.error && !r?.timeline && r?.geom?.edges?.length) {
+        const joined = new Set(r.geom.edges.flatMap(e => [e.from, e.to]));
+        const nodes = r.nodes ?? [];
+        for (const n of nodes) {
+          if (n.module !== "brace") continue;
+          joined.add(n.id);
+          for (const id of [n.params?.toward, n.params?.gathers].flat()) {
+            if (typeof id === "string") joined.add(id);
+          }
+        }
+        const panels = new Set(nodes.filter(n => joined.has(n.id)).map(n => n.panel));
+        for (const n of nodes) {
+          if (!panels.has(n.panel) || joined.has(n.id)) continue;
+          if (!/^(box|trapezoid-network|feature-stack|frame-stack|mask|image|network|decision)$/.test(n.module)) continue;
+          const label = (n.label || n.id).replace(/\\+/g, " ");
+          items.push({ kind: "warn", tag: "連線", node: n.id, text: `「${label}」沒有連線。若為獨立示意，可保留。` });
+        }
+      }
       return items;
+    }
+
+    function locateNode(id) {
+      if (!S.info?.nodes?.some(n => n.id === id)) return;
+      S.qOpen = false;
+      closeAllPopovers();
+      S.selectedNode = id;
+      S.picked = S.selectedGroup = null;
+      renderQualityBar();
+      renderHands();
+      updateNodeBar();
+      refreshModDrawerHint();
     }
 
     function renderQualityBar() {
@@ -1617,7 +1964,7 @@
         ptBadge.hidden = true;
       }
 
-      const items = collectQualityItems(r);
+      const items = collectQualityItems(r, pt);
       const syncBasePill = () => {
         if (!basePillEl || !basePillEl.isConnected) return;
         const cnt = items.filter((it) => it.kind !== "info").length;
@@ -1631,6 +1978,7 @@
       }
       qBadge.hidden = false;
       const hasErr = items.some((x) => x.kind === "err");
+      const onlyInfo = items.every(x => x.kind === "info");
       if (!items.length) {
         qBadge.className = "lf-badge ok";
         qBadge.textContent = "品質通過";
@@ -1640,8 +1988,8 @@
         qPanel.hidden = true;
         return;
       }
-      qBadge.className = `lf-badge ${hasErr ? "err" : "warn"}${S.qOpen ? " open" : ""}`;
-      qBadge.textContent = `${hasErr ? "✕" : "⚠"} ${items.length} 個提示 ${S.qOpen ? "▴" : "▾"}`;
+      qBadge.className = `lf-badge ${hasErr ? "err" : onlyInfo ? "info" : "warn"}${S.qOpen ? " open" : ""}`;
+      qBadge.textContent = `${hasErr ? "✕" : onlyInfo ? "ⓘ" : "⚠"} ${items.length} 個提示 ${S.qOpen ? "▴" : "▾"}`;
       qBadge.title = "點擊展開或收合品質提示";
       qBadge.setAttribute("aria-expanded", String(S.qOpen));
       syncBasePill();
@@ -1652,7 +2000,19 @@
         closeB.onclick = () => { S.qOpen = false; renderQualityBar(); };
         qPanel.append(
           h("div", { class: "lf-qpanel-head" }, `品質與警告（${items.length}）`, closeB),
-          h("ul", { class: "lf-qlist" }, ...items.map((it) => h("li", { class: `lf-qitem ${it.kind}` }, h("span", { class: "lf-qtag" }, it.tag), h("span", {}, it.text)))),
+          h("ul", { class: "lf-qlist" }, ...items.map((it) => h("li", { class: `lf-qitem ${it.kind}` }, h("span", { class: "lf-qtag" }, it.tag), h("span", {}, it.text),
+            it.notation ? h("button", {
+              type: "button", class: "lf-nid lf-nid-btn",
+              onclick: () => {
+                S.qOpen = false;
+                renderQualityBar();
+                openNotationPopover(null, "check");
+              },
+            }, "一致性檢查") : it.node ? h("button", {
+              type: "button", class: "lf-nid lf-nid-btn",
+              title: "在畫布選取 " + it.node,
+              onclick: () => locateNode(it.node),
+            }, "定位") : null))),
         );
       }
     }
@@ -1676,8 +2036,26 @@
     let pendingFocusNodeId = null;
     let pendingOpenChartNodeId = null;
 
+    // Leave the fallback visible for editing. Only the explicit detach action
+    // removes the measured layout, so undo retains positions, routes and photos.
+    function showLayoutWarning(r) {
+      const invalid = S.spec.composition_v1 != null && !S.spec.timeline && r?.error;
+      const message = r?.contracts?.composition_issue || (invalid && "無法預覽此版型，請檢查原始碼。");
+      layoutWarning.hidden = !message;
+      layoutWarning.replaceChildren();
+      if (!message) return;
+      layoutWarning.append(h("span", {}, message));
+      if (S.hist.length) {
+        layoutWarning.append(h("button", { type: "button", class: "btn small", onclick: undo }, "復原修改"));
+      }
+      layoutWarning.append(h("button", { type: "button", class: "btn small",
+        title: "解除版型，保留物件、連線與手動調整。可復原。",
+        onclick: () => change(sp => { delete sp.composition_v1; }) }, "改用自由編排"));
+    }
+
     function applyPreview(r) {
       S.info = r;
+      showLayoutWarning(r);
       // Clear selectedNode / picked / selectedGroup if no longer present in new geometry
       if (S.selectedNode && !(r?.nodes ?? []).some((n) => n.id === S.selectedNode)) {
         S.selectedNode = null;
@@ -1695,6 +2073,7 @@
 
       if (r?.svg) {
         sheet.innerHTML = r.svg;
+        bindPhotos(sheet,S.spec.dsl,photos);
         fitSvg();
         const dims = figureDims(r);
         const dimText = `${dims.wMm} × ${dims.hMm} mm`;
@@ -1702,7 +2081,7 @@
           ? `最終輸出印刷尺寸 ${dimText}（淨內容尺寸 ${dims.netMm[0]} × ${dims.netMm[1]} mm）`
           : `最終輸出印刷尺寸 ${dimText}`;
         if (r.timeline) {
-          info.textContent = `${dimText} · ${(S.spec.timeline?.points ?? []).length} 個點 · ${r.style ?? ""}`;
+          info.textContent = `${dimText} · ${timelineRows(S.spec.timeline).reduce((n, row) => n + (row?.points?.length ?? 0), 0)} 個點 · ${r.style ?? ""}`;
           hint.textContent = "在右側編輯時間點或切換時間軸樣式";
         } else {
           info.textContent = `${dimText} · ${(r.blocks ?? []).length} 個區塊`;
@@ -1731,6 +2110,8 @@
 
     async function draw() {
       if (!hasFigure()) {
+        ++tok;
+        showLayoutWarning(null);
         S.info = null;
         S.picked = null;
         S.selectedNode = null;
@@ -1936,6 +2317,7 @@
       ["bell", "單一分布"],
       ["membership", "隸屬函數"],
       ["scatter", "散佈圖"],
+      ["surface", "曲面"],
     ];
 
     function openChartPopover(nodeId) {
@@ -1945,59 +2327,67 @@
       const rawChart = String(params.chart ?? "bars").toLowerCase();
       let chartType = CHART_TYPES.some(([k]) => k === rawChart) ? rawChart : "bars";
       const rawLabels = Array.isArray(params.labels) ? params.labels.map((x) => String(x)) : [];
-      const rawValues = Array.isArray(params.values)
-        ? params.values.map((v) => Number(v)).filter((v) => Number.isFinite(v))
-        : [];
-      let rows = [];
-      if (rawValues.length || rawLabels.length) {
-        const count = Math.max(rawValues.length, rawLabels.length);
-        for (let i = 0; i < count; i++) {
-          rows.push({
-            label: rawLabels[i] ?? String.fromCharCode(65 + (i % 26)),
-            value: rawValues[i] ?? 0.5,
-          });
-        }
-      } else {
-        rows = [
-          { label: "A", value: 0.5 },
-          { label: "B", value: 0.8 },
-          { label: "C", value: 0.6 },
-          { label: "D", value: 0.9 },
-          { label: "E", value: 0.4 },
-        ];
-      }
+      const rawValues = Array.isArray(params.values) ? params.values : [];
+      const count = Math.max(rawValues.length, rawLabels.length) || 3;
+      const rows = Array.from({ length: count }, (_, i) => ({
+        label: rawLabels[i] ?? (chartType === "bars" ? String.fromCharCode(65 + (i % 26)) : ""),
+        value: rawValues[i] ?? "",
+      }));
       let seriesN = Number.isFinite(Number(params.n)) ? Math.max(1, Math.min(5, Math.round(Number(params.n)))) : (chartType === "bells" ? 2 : 3);
       let multiColor = String(params.colors ?? "").toLowerCase() === "each";
       let showValues = params.show_values === true || String(params.show_values ?? "").toLowerCase() === "true";
       let showAxes = params.axes === undefined ? true : !(params.axes === false || String(params.axes).toLowerCase() === "false");
-      let fillCurve = params.fill === true || String(params.fill ?? "").toLowerCase() === "true";
+      const area = params.curve_fill ?? params.fill;
+      let fillCurve = area == null || String(area).toLowerCase() !== "false";
 
+      const isCurve = () => ["bell", "bells", "membership"].includes(chartType);
+      const controls = ["centres", "spreads", "gains", "slopes", "series_inks"];
+      const edits = Object.fromEntries(controls.map(k => [k, Array.isArray(params[k]) ? [...params[k]] : []]));
+      const curveCount = () => chartType === "bell" ? 1 : Math.max(2, seriesN);
+      let activeCurve = 0;
+      const fallback = (key, i) => {
+        if (key === "series_inks") return "auto";
+        if (key === "slopes" || key === "gains") return 1;
+        const n = curveCount(), step = 1 / Math.max(1, n - 1), d = 0.6 / n;
+        if (chartType === "bell") return key === "centres" ? .5 + Number(params.mu ?? 0) / 7 : Math.abs(Number(params.sigma ?? 1)) / 7;
+        if (chartType === "membership") {
+          const edge = i === 0 || i === n - 1;
+          if (key === "centres") return edge ? (i ? 1 - step / 2 : step / 2) : i * step;
+          return edge ? step / 8 : step / 2 / 1.1774;
+        }
+        return key === "centres" ? .5 + (i - (n - 1) / 2) * d : d / 2.355;
+      };
+      const curveValue = (key, i) => edits[key][i] ?? fallback(key, i);
+      const reliefColors = ["443477", "24978E", "F4DB58"].map((fallback, i) => {
+        const value = String(edits.series_inks[i] ?? "").replace(/^#/,"");
+        return /^[a-f0-9]{6}$/i.test(value) ? value : fallback;
+      });
+      const relief = { surface_fill: String(params.surface_fill) === "true", surface_profile: params.surface_profile === "ramp" ? "ramp" : null, radius: Number(params.radius ?? .62), steepness: Number(params.steepness ?? 6) };
       const pop = h("div", { class: "lf-chartpop", role: "dialog", "aria-label": "編輯圖表數據" });
       wirePopoverGuard(pop, closeChartPopover);
 
       const applyChart = () => {
+        const values = measuredBars(rows.map(r => r.value));
+        if (chartType === "bars" && !values) {
+          toast("請填妥每一列的非負數值，最多 12 筆。未套用變更。");
+          return;
+        }
         change((sp) => {
           let d = sp.dsl;
           d = dslSetNodeParam(d, nodeId, "chart", chartType);
           d = dslSetNodeParam(d, nodeId, "axes", showAxes ? true : false);
           if (chartType === "bars") {
-            const cleanRows = rows.filter((r) => String(r.label).trim() !== "" || Number.isFinite(Number(r.value)));
-            const useRows = cleanRows.length ? cleanRows : [{ label: "A", value: 0.5 }];
-            const labels = useRows.map((r) => String(r.label ?? "").trim());
-            const values = useRows.map((r) => {
-              const n = Number(r.value);
-              return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) / 1000 : 0;
-            });
+            const labels = rows.map(r => String(r.label ?? "").trim());
             d = dslSetNodeParam(d, nodeId, "labels", labels.some(Boolean) ? labels : null);
             d = dslSetNodeParam(d, nodeId, "values", values);
             d = dslSetNodeParam(d, nodeId, "colors", multiColor ? "each" : null);
             d = dslSetNodeParam(d, nodeId, "show_values", showValues ? true : null);
-            d = dslSetNodeParam(d, nodeId, "fill", null);
             d = dslSetNodeParam(d, nodeId, "n", null);
+          } else if (chartType === "surface") {
+            for (const [key, value] of Object.entries(relief)) d = dslSetNodeParam(d, nodeId, key, value);
           } else if (chartType === "bell") {
             const lbl = rows[0]?.label?.trim();
             d = dslSetNodeParam(d, nodeId, "labels", lbl ? [lbl] : null);
-            d = dslSetNodeParam(d, nodeId, "fill", fillCurve ? true : null);
             d = dslSetNodeParam(d, nodeId, "values", null);
             d = dslSetNodeParam(d, nodeId, "colors", null);
             d = dslSetNodeParam(d, nodeId, "show_values", null);
@@ -2012,7 +2402,17 @@
             d = dslSetNodeParam(d, nodeId, "values", null);
             d = dslSetNodeParam(d, nodeId, "colors", null);
             d = dslSetNodeParam(d, nodeId, "show_values", null);
-            d = dslSetNodeParam(d, nodeId, "fill", null);
+          }
+          if (isCurve()) {
+            for (const key of controls) {
+              const values = Array.from({ length: curveCount() }, (_, i) => curveValue(key, i));
+              d = dslSetNodeParam(d, nodeId, key, edits[key].some(v => v != null) ? values : null);
+            }
+            d = dslSetNodeParam(d, nodeId, "curve_fill", fillCurve);
+          } else if (chartType === "surface") {
+            d = dslSetNodeParam(d, nodeId, "series_inks", reliefColors);
+          } else {
+            for (const key of controls) d = dslSetNodeParam(d, nodeId, key, null);
           }
           sp.dsl = d;
         });
@@ -2050,7 +2450,7 @@
         if (chartType === "bars") {
           const addRowBtn = h("button", { type: "button", class: "btn small", onclick: () => {
             if (rows.length >= 12) { toast("長條圖最多 12 個項目"); return; }
-            rows.push({ label: `項目 ${rows.length + 1}`, value: 0.5 });
+            rows.push({ label: `項目 ${rows.length + 1}`, value: "" });
             renderPop();
           } }, ic("plus"), "新增項目");
           dataSec.append(h("div", { class: "lf-chartpop-lbl" }, h("span", {}, `資料項目（${rows.length}）`), addRowBtn));
@@ -2061,7 +2461,7 @@
             const lIn = h("input", { type: "text", class: "set-input", value: row.label ?? "", placeholder: `項目 ${idx + 1}`, "aria-label": "項目標籤" });
             lIn.oninput = () => { row.label = lIn.value; };
             onEnter(lIn, () => applyChart());
-            const vIn = h("input", { type: "number", class: "set-input", step: "any", min: "0", value: String(row.value ?? 0), "aria-label": "項目數值" });
+            const vIn = h("input", { type: "number", class: "set-input", step: "any", min: "0", placeholder: "待填", value: String(row.value ?? ""), "aria-label": "項目數值" });
             vIn.oninput = () => { row.value = vIn.value; };
             onEnter(vIn, () => applyChart());
             const del = h("button", { type: "button", class: "lf-del-row", title: "刪除此列", "aria-label": "刪除此列" }, "×");
@@ -2074,6 +2474,28 @@
             grid.append(h("div", { class: "lf-chart-row" }, lIn, vIn, del));
           });
           dataSec.append(grid);
+        } else if (chartType === "surface") {
+          const profile = h("select",{class:"set-input", "aria-label":"曲面形狀"},
+            h("option",{value:"peak"},"峰面"), h("option",{value:"ramp"},"階坡"));
+          profile.value = relief.surface_profile || "peak";
+          profile.onchange = () => { relief.surface_profile = profile.value === "ramp" ? "ramp" : null; applyChart(); };
+          const fill = h("input",{ type:"checkbox", checked:relief.surface_fill, "aria-label":"高度著色" });
+          fill.onchange = () => { relief.surface_fill = fill.checked; applyChart(); renderPop(); };
+          dataSec.append(h("div",{class:"lf-chart-row"},profile,h("label",{},fill," 高度著色")));
+          const colors = h("div",{class:"lf-chart-row"});
+          for (const [i,label] of (relief.surface_fill ? ["低","中","高"] : ["線色"]).entries()) {
+            const pick = h("input",{type:"color",value:"#"+reliefColors[i], "aria-label":"曲面"+label});
+            pick.onchange = () => { reliefColors[i] = pick.value.slice(1); applyChart(); };
+            colors.append(h("label",{},label," ",pick));
+          }
+          dataSec.append(colors);
+          for (const [key, label, min, max] of [["radius","半徑",.1,1.4], ["steepness","坡度",.5,30]]) {
+            const input = h("input", { type:"range", min, max, step:.01, value:relief[key], "aria-label":label });
+            const value = h("output", {}, input.value);
+            input.oninput = () => { value.textContent = input.value; relief[key] = Number(input.value); };
+            input.onchange = applyChart;
+            dataSec.append(h("label", {class:"lf-curve-adj"}, label, input, value));
+          }
         } else if (chartType === "bell") {
           dataSec.append(h("div", { class: "lf-chartpop-lbl" }, "X 軸標籤"));
           if (!rows.length) rows.push({ label: "", value: 0.5 });
@@ -2085,7 +2507,7 @@
           const minN = chartType === "scatter" ? 1 : 2;
           const maxN = chartType === "scatter" ? 4 : 5;
           seriesN = Math.max(minN, Math.min(maxN, seriesN));
-          while (rows.length < seriesN) rows.push({ label: `組 ${rows.length + 1}`, value: 0.5 });
+          while (rows.length < seriesN) rows.push({ label: "", value: "" });
           const nSeg = h("span", { class: "lf-seg" },
             ...Array.from({ length: maxN - minN + 1 }, (_, i) => minN + i).map((val) => {
               const b = h("button", { type: "button", "aria-pressed": String(seriesN === val) }, `${val} 組`);
@@ -2108,6 +2530,34 @@
         }
         pop.append(dataSec);
 
+        if (isCurve()) {
+          const n = curveCount();
+          activeCurve = Math.min(activeCurve, n - 1);
+          const i = activeCurve;
+          const colour = h("input", {type:"color", "aria-label":"曲線顏色"});
+          const raw = String(curveValue("series_inks",i)).replace(/^#/, "");
+          colour.value = "#" + (/^[0-9a-f]{6}$/i.test(raw) ? raw : ["3b5bdb","2b8a8e","e67700","c2255c","2f9e44"][i]);
+          colour.onchange = () => { edits.series_inks[i] = colour.value.slice(1); applyChart(); };
+          const select = h("span", {class:"lf-seg"}, Array.from({length:n}, (_, j) =>
+            h("button",{type:"button","aria-pressed":String(j===i),"aria-label":"曲線 "+(j+1), onclick:()=>{activeCurve=j;renderPop();}}, String(j+1))));
+          const reset = h("button", {type:"button",class:"btn small",onclick:()=>{
+            for (const key of controls) delete edits[key][i];
+            renderPop(); applyChart();
+          }}, "還原此條");
+          dataSec.append(h("div", {class:"lf-chartpop-lbl"}, "示意曲線", select, colour, reset));
+          for (const [key, label, min, max] of [["centres","中心",0,1],["spreads","寬度",.02,1],["slopes","斜率",.2,5],["gains","高度",.05,1]]) {
+            const range = h("input",{type:"range",min,max,step:.001,value:curveValue(key,i),"aria-label":label});
+            const val = h("input",{type:"number",class:"set-input",min,max,step:.001,value:range.value,"aria-label":label+"數值"});
+            range.oninput = () => { val.value = range.value; edits[key][i]=Number(range.value); };
+            range.onchange = applyChart;
+            val.onchange = () => {
+              if (Number.isFinite(val.valueAsNumber)) range.value = val.value;
+              range.oninput(); applyChart();
+            };
+            dataSec.append(h("label", {class:"lf-curve-adj"},label,range,val));
+          }
+        }
+
         // Display options (show only relevant controls per chart type)
         const optsBox = h("div", { class: "lf-chart-opts" });
         if (chartType === "bars") {
@@ -2120,7 +2570,7 @@
           svChk.onchange = () => { showValues = svChk.checked; applyChart(); };
           optsBox.append(h("label", { class: "lf-chart-chk" }, svChk, "顯示數值"));
         }
-        if (chartType === "bell") {
+        if (isCurve()) {
           const flChk = h("input", { type: "checkbox", checked: fillCurve });
           flChk.onchange = () => { fillCurve = flChk.checked; applyChart(); };
           optsBox.append(h("label", { class: "lf-chart-chk" }, flChk, "填滿面積"));
@@ -2137,7 +2587,7 @@
       };
 
       renderPop();
-      stageWrap.append(pop);
+      dlg.append(pop);
       chartPopEl = pop;
     }
 
@@ -2206,7 +2656,7 @@
       change((sp) => {
         const res = dslInsertNode(sp.dsl, "chart", "指標比較", {
           idBase: "chart",
-          extra: 'chart=bars values=[0.72,0.85,0.79] labels=["A","B","C"] colors=each',
+          extra: 'chart=bars labels=["A","B","C"] colors=each',
           afterNodeId: fromId,
           connectFrom: fromId,
         });
@@ -2347,13 +2797,115 @@
       return row;
     }
 
+    // The canvas popover and inspector edit the same DSL attributes. Only the
+    // inspector collapses palettes so the drawing can remain fully visible.
+    function styleColour(label, swatches, value, role, pick, inline) {
+      const row = buildSwatchRow(swatches, value, role, pick, { allowDefault: true });
+      if (!inline) return h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, label), row);
+      const sw = swatches.find((s) => s.id === value);
+      const css = sw?.hex || resolveSwatchCss(value, role);
+      const dot = h("span", { class: "lf-dot-ind", "aria-hidden": "true" });
+      if (css) dot.style.background = css;
+      const summary = h("summary", {}, label, dot, h("span", {}, sw?.label || value || "預設"));
+      const fold = h("details", { class: "lf-ink" }, summary, row);
+      fold.ontoggle = () => {
+        if (!fold.open || !fold.isConnected) return;
+        for (const other of inline.querySelectorAll(".lf-ink[open]")) {
+          if (other !== fold) other.open = false;
+        }
+      };
+      // Keep the platform colour picker mounted through intermediate changes.
+      const custom = row.querySelector('input[type="color"]');
+      if (custom) {
+        custom.onchange = custom.oninput;
+        custom.oninput = null;
+      }
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) { fold.open = false; summary.focus(); }
+      }, true);
+      return fold;
+    }
+
     // ── Node Appearance Style Popover (.lf-stylepop) ──
-    function openNodeStylePopover(nodeId) {
-      closeAllPopovers("style");
+    // Keep the part selection while the SVG refreshes after a local edit.
+    // The saved artwork and other instances of it remain unchanged.
+    const partChoice = new Map();
+    function partControls(node, params, setP) {
+      const list = node.parts || [];
+      if (!list.length) return null;
+      const title = item => (item.words[0]?.value || item.name || "圖形").slice(0, 45);
+      const selected = list.find(x => x.key === partChoice.get(node.id)) || list[0];
+      const pick = h("select", { class: "set-input", "aria-label": "內部物件" },
+        ...list.map(x => h("option", { value: x.key, selected: x === selected }, x.index + "　" + title(x))));
+      const items = h("div", {class:"lf-part-fields"});
+      const show = item => {
+        items.replaceChildren();
+        const keys = [];
+        for (const [idx, field] of item.words.entries()) {
+          keys.push(field.key);
+          const input = h("input", { type:"text", class:"set-input", value:params[field.key] ?? field.value,
+            "aria-label":"內部文字 " + (idx + 1), title:item.name });
+          input.onchange = () => {
+            // A trailing backslash would consume the closing quote in the DSL.
+            if (input.value.endsWith("\\")) {
+              input.value = params[field.key] ?? field.value;
+              toast("請補完最後一個反斜線後的文字", {err:true});
+              return;
+            }
+            setP(field.key, input.value);
+          };
+          onEnter(input, () => input.blur());
+          if (!Number.isFinite(field.size)) {
+            items.append(input);
+            continue;
+          }
+          const sizeKey = field.key + ".pt";
+          keys.push(sizeKey);
+          const size = h("input", { type:"number", min:1, max:144, step:"any", class:"set-input",
+            "aria-label":"內部字級 " + (idx + 1), title:"字級（pt） · 留空沿用模組",
+            value:params[sizeKey] ?? "", placeholder:String(+field.size.toFixed(1)) });
+          size.onchange = () => {
+            if (!size.checkValidity()) {
+              size.value = params[sizeKey] ?? "";
+              return;
+            }
+            setP(sizeKey, size.value === "" ? null : size.valueAsNumber);
+          };
+          onEnter(size, () => size.blur());
+          items.append(h("div", {class:"lf-part-word"}, input, size));
+        }
+        const colors = h("div", {class:"lf-part-paints"});
+        for (const [channel, label] of [["fill","填色"],["line","框線"],["ink","字色"]]) {
+          const key = item.key + "." + channel;
+          const value = params[key] || item.colors[channel];
+          if (!/^[0-9A-Fa-f]{6}$/.test(value || "")) continue;
+          keys.push(key);
+          colors.append(h("label", null, label, h("input", {type:"color", "aria-label":"局部" + label, value:"#" + value,
+            onchange: e => setP(key, e.target.value.slice(1).toUpperCase())})));
+        }
+        if (keys.some(k => Object.hasOwn(params, k))) {
+          colors.append(iconBtn("rotate-ccw", "還原這個內部物件", () => {
+            change(sp => { for (const k of keys) sp.dsl = dslSetNodeParam(sp.dsl, node.id, k, null); });
+            closeStylePopover();
+          }, "ico tiny"));
+        }
+        items.append(colors);
+      };
+      pick.onchange = () => {
+        partChoice.set(node.id, pick.value);
+        show(list[pick.selectedIndex]);
+      };
+      show(selected);
+      return h("div", { class:"lf-part-tools" },
+        h("div", { class:"lf-f" }, h("span", {class:"k"}, "內部"), pick), items);
+    }
+
+    function openNodeStylePopover(nodeId, inline = null) {
+      if (!inline) closeAllPopovers("style");
       const node = (S.info?.nodes ?? []).find((n) => n.id === nodeId);
       if (!node || S.spec.timeline) return;
-      const pop = h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "方塊外觀樣式" });
-      wirePopoverGuard(pop, closeStylePopover);
+      const pop = inline || h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "方塊外觀樣式" });
+      if (!inline) wirePopoverGuard(pop, closeStylePopover);
 
       const render = () => {
         pop.innerHTML = "";
@@ -2361,7 +2913,7 @@
         const modInfo = (S.cat?.modules ?? []).find((m) => m.kind === node.module);
         const styles = modInfo?.styles ?? [];
         const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
-        pop.append(h("div", { class: "lf-pop-head" },
+        if (!inline) pop.append(h("div", { class: "lf-pop-head" },
           ic("palette"),
           h("h4", {}, "外觀樣式"),
           h("span", { class: "lf-nid" }, nodeId),
@@ -2370,31 +2922,29 @@
 
         const setP = (k, v) => {
           change((sp) => { sp.dsl = dslSetNodeParam(sp.dsl, nodeId, k, v); });
-          render();
+          if (!inline) render();
         };
         const setFlag = (flag, on) => {
           change((sp) => { sp.dsl = dslSetNodeFlag(sp.dsl, nodeId, flag, on); });
-          render();
+          if (!inline) render();
         };
 
+        const parts = partControls(node, params, setP);
+        if (parts) pop.append(parts);
         pop.append(
-          h("div", { class: "lf-pop-sec" },
-            h("div", { class: "lf-pop-lbl" }, "填色"),
-            buildSwatchRow(THEME_SWATCHES, params.fill ?? "", "fill", (v) => setP("fill", v || null), { allowDefault: true }),
-          ),
-          h("div", { class: "lf-pop-sec" },
-            h("div", { class: "lf-pop-lbl" }, "外框色"),
-            buildSwatchRow(THEME_SWATCHES, params.line ?? "", "line", (v) => setP("line", v || null), { allowDefault: true }),
-          ),
+          styleColour("填色", THEME_SWATCHES, params.fill ?? "", "fill", (v) => setP("fill", v || null), inline),
+          styleColour("外框色", THEME_SWATCHES, params.line ?? "", "line", (v) => setP("line", v || null), inline),
         );
 
         const curDash = String(params.dash ?? "solid");
         const dashSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_DASHES.map(([v, lbl]) =>
           h("button", { type: "button", "aria-pressed": String(curDash === v), onclick: () => setP("dash", v === "solid" ? null : v) }, lbl),
         ));
-        const curLw = String(params.line_w ?? "1.0");
-        const lwSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_LINE_WS.map(([v, lbl]) =>
-          h("button", { type: "button", "aria-pressed": String(Math.abs(Number(curLw) - Number(v)) < 0.05), onclick: () => setP("line_w", v === "1.0" ? null : Number(v)) }, `${lbl} ${v}`),
+        const curLw = params.line_w;
+        const lwSeg = h("div", { class: "lf-seg lf-seg-fill" },
+          h("button", { type: "button", "aria-pressed": String(curLw == null), onclick: () => setP("line_w", null) }, "預設"),
+          ...NODE_LINE_WS.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(Math.abs(Number(curLw) - Number(v)) < 0.05), onclick: () => setP("line_w", Number(v)) }, `${lbl} ${v}`),
         ));
         pop.append(
           h("div", { class: "lf-pop-grid2" },
@@ -2404,11 +2954,15 @@
         );
 
         if (node.module === "box") {
-          const curShape = String(params.shape ?? "round");
+          const curShape = String(params.shape ?? "");
           const shRow = h("div", { class: "lf-chips" }, ...NODE_SHAPES.map(([v, lbl]) =>
             h("button", { type: "button", class: "lf-chipbtn", "aria-pressed": String(curShape === v), onclick: () => setP("shape", v) }, lbl),
           ));
-          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "方塊形狀"), shRow));
+          const shape = inline ? h("select", { class: "set-input", "aria-label": "方塊形狀", onchange: (ev) => setP("shape", ev.target.value) },
+            h("option", { value: "", selected: !curShape }, "跟隨樣式"),
+            ...NODE_SHAPES.map(([v, lbl]) => h("option", { value: v, selected: curShape === v }, lbl)),
+            curShape && !NODE_SHAPES.some(([v]) => v === curShape) && h("option", { value: curShape, selected: true }, curShape)) : shRow;
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "方塊形狀"), shape));
         }
 
         // Typography & opacity
@@ -2422,24 +2976,50 @@
           const v = Math.round(Number(alphaIn.value) * 100) / 100;
           setP("alpha", v >= 0.99 ? null : v);
         };
+        if (["label", "loss", "box", "layer-bars"].includes(node.module) || node.parts?.some(part => part.has_label)) {
+          const input = h("input", {type: "number", class: "set-input", min: 1, max: 144, step: "any",
+            style: "width:78px", value: params.text_pt ?? "", placeholder: isSmall ? "小字" : "自動",
+            "aria-label": "物件字級", title: "圖稿原始字級，印刷時依欄寬縮放。清空恢復預設。"});
+          input.onchange = () => {
+            if (!input.checkValidity()) {
+              input.value = params.text_pt ?? "";
+              toast("字級範圍為 1 到 144 pt", {err: true});
+              return;
+            }
+            setP("text_pt", input.value === "" ? null : input.valueAsNumber);
+          };
+          onEnter(input, () => input.blur());
+          pop.append(h("label", {class: "lf-pop-inline"}, h("span", {class: "lf-pop-lbl"}, "字級"), input, "pt"));
+        }
         const typoRow = h("div", { class: "lf-pop-inline" },
           h("button", { type: "button", class: "btn small", "aria-pressed": String(isBold), onclick: () => setFlag("bold", !isBold) }, ic("bold"), "粗體"),
-          h("button", { type: "button", class: "btn small", "aria-pressed": String(isSmall), onclick: () => setFlag("small", !isSmall) }, "小字"),
+          h("button", { type: "button", class: "btn small", "aria-pressed": String(isSmall), disabled: params.text_pt != null, title: params.text_pt != null ? "清空字級後可使用小字" : "跟隨小字設定", onclick: () => setFlag("small", !isSmall) }, "小字"),
           h("span", { class: "lf-pop-lbl", style: "margin-left:auto" }, "不透明度"),
           alphaIn,
           alphaLbl,
         );
-        const textSwatches = buildSwatchRow(TEXT_SWATCHES.filter((s) => s.id), params.text ?? "", "text", (v) => setP("text", v || null), { allowDefault: true });
-        pop.append(
-          h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "文字與透明度"), typoRow, textSwatches),
-        );
+        const inks = TEXT_SWATCHES.filter((s) => s.id);
+        const setText = (v) => setP("text", v || null);
+        if (inline) {
+          pop.append(typoRow, styleColour("文字色", inks, params.text ?? "", "text", setText, inline));
+        } else {
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "文字與透明度"),
+            typoRow, buildSwatchRow(inks, params.text ?? "", "text", setText, { allowDefault: true })));
+        }
 
         if (styles.length > 1) {
-          const curStyle = String(params.style ?? styles[0] ?? "");
+          const curStyle = String(params.style ?? "");
           const stSel = h("select", { class: "set-input", "aria-label": "模組風格" },
+            h("option", { value: "", selected: !curStyle }, "主題預設"),
             ...styles.map((st) => h("option", { value: st, selected: curStyle === st }, st)),
           );
-          stSel.onchange = () => setP("style", stSel.value || null);
+          stSel.onchange = () => {
+            if (node.module !== "box" || !params.shape) return setP("style", stSel.value || null);
+            // A previously chosen shape overrides a box style in the renderer.
+            // Make the explicit style choice take effect in one undo step.
+            change((sp) => { sp.dsl = dslSetNodeParam(dslSetNodeParam(sp.dsl, nodeId, "shape", null), nodeId, "style", stSel.value || null); });
+            if (!inline) render();
+          };
           pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "樣式風格"), stSel));
         }
 
@@ -2461,24 +3041,26 @@
         const clearBtn = h("button", {
           type: "button",
           class: "btn small",
-          onclick: () => { change((sp) => { sp.dsl = dslClearNodeStyle(sp.dsl, nodeId); }); render(); },
+          onclick: () => { change((sp) => { sp.dsl = dslClearNodeStyle(sp.dsl, nodeId); }); if (!inline) render(); },
         }, "重設外觀");
         const doneBtn = h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成");
-        pop.append(h("div", { class: "lf-pop-acts" }, saveModBtn, h("span", { class: "lf-grow" }), clearBtn, doneBtn));
+        pop.append(h("div", { class: "lf-pop-acts" }, saveModBtn, h("span", { class: "lf-grow" }), clearBtn, !inline && doneBtn));
       };
 
       render();
-      stageWrap.append(pop);
-      stylePopEl = pop;
+      if (!inline) {
+        stageWrap.append(pop);
+        stylePopEl = pop;
+      }
     }
 
     // ── Edge Style Popover (.lf-stylepop) ──
-    function openEdgeStylePopover(edgeKey) {
-      closeAllPopovers("style");
+    function openEdgeStylePopover(edgeKey, inline = null) {
+      if (!inline) closeAllPopovers("style");
       const edge = (S.info?.geom?.edges ?? []).find((e) => e.key === edgeKey);
       if (!edge || S.spec.timeline) return;
-      const pop = h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "線條外觀樣式" });
-      wirePopoverGuard(pop, closeStylePopover);
+      const pop = inline || h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "線條外觀樣式" });
+      if (!inline) wirePopoverGuard(pop, closeStylePopover);
 
       const render = () => {
         pop.innerHTML = "";
@@ -2490,11 +3072,11 @@
 
         const setE = (k, v) => {
           change((sp) => { sp.dsl = dslSetEdgeAttr(sp.dsl, edgeKey, k, v); });
-          render();
+          if (!inline) render();
         };
 
         const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
-        pop.append(h("div", { class: "lf-pop-head" },
+        if (!inline) pop.append(h("div", { class: "lf-pop-head" },
           ic("conn"),
           h("h4", {}, "線條樣式"),
           h("span", { class: "lf-nid" }, `${edge.from} → ${edge.to}`),
@@ -2502,10 +3084,8 @@
         ));
 
         pop.append(
-          h("div", { class: "lf-pop-sec" },
-            h("div", { class: "lf-pop-lbl" }, "顏色"),
-            buildSwatchRow(THEME_SWATCHES.filter((s) => s.id !== "none" && s.id !== "white"), curColor, "line", (v) => setE("color", v || null), { allowDefault: true }),
-          ),
+          styleColour("顏色", THEME_SWATCHES.filter((s) => s.id !== "none" && s.id !== "white"),
+            curColor, "line", (v) => setE("color", v || null), inline),
         );
 
         const shadeSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...EDGE_SHADES.map(([v, lbl]) =>
@@ -2532,42 +3112,53 @@
                   for (const k of ["color", "shade", "dash", "width"]) d = dslSetEdgeAttr(d, edgeKey, k, null);
                   sp.dsl = d;
                 });
-                render();
+                if (!inline) render();
               },
             }, "重設樣式"),
             h("span", { class: "lf-grow" }),
-            h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成"),
+            !inline && h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成"),
           ),
         );
       };
 
       render();
-      stageWrap.append(pop);
-      stylePopEl = pop;
+      if (!inline) {
+        stageWrap.append(pop);
+        stylePopEl = pop;
+      }
     }
 
     // ── Group Tint Popover ──
-    function openGroupTintPopover(panelId) {
-      closeAllPopovers("style");
-      const pop = h("div", { class: "lf-stylepop lf-stylepop-sm", role: "dialog", "aria-label": "群組底色" });
-      wirePopoverGuard(pop, closeStylePopover);
+    function openGroupTintPopover(panelId, inline = null) {
+      if (!inline) closeAllPopovers("style");
+      const pop = inline || h("div", { class: "lf-stylepop lf-stylepop-sm", role: "dialog", "aria-label": "群組底色" });
+      if (!inline) wirePopoverGuard(pop, closeStylePopover);
       const render = () => {
         pop.innerHTML = "";
         const attrs = dslGetPanelAttrs(S.spec.dsl, panelId);
         const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
         pop.append(
-          h("div", { class: "lf-pop-head" }, ic("palette"), h("h4", {}, "群組底色"), h("span", { class: "lf-nid" }, panelId), closeX),
+          !inline && h("div", { class: "lf-pop-head" }, ic("palette"), h("h4", {}, "群組底色"), h("span", { class: "lf-nid" }, panelId), closeX),
           h("div", { class: "lf-pop-sec" },
             buildSwatchRow(THEME_SWATCHES, attrs.tint || "none", "fill", (v) => {
               change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, panelId, "tint", v === "none" ? "" : v); });
-              render();
+              if (!inline) render();
             }),
           ),
         );
+        if (inline) {
+          const dash = attrs.line || "solid";
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "外框線型"),
+            h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_DASHES.map(([v, label]) =>
+              h("button", { type: "button", "aria-pressed": String(dash === v), onclick: () =>
+                change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, panelId, "line", v); }) }, label)))));
+        }
       };
       render();
-      stageWrap.append(pop);
-      stylePopEl = pop;
+      if (!inline) {
+        stageWrap.append(pop);
+        stylePopEl = pop;
+      }
     }
 
     // ── Searchable Icon Picker Popover (7,000+ Tabler & HealthIcons) ──
@@ -3086,25 +3677,20 @@
         } else {
           // Tab 3: Consistency check
           if (!findings.length) {
-            body.append(h("div", { class: "lf-icon-empty" }, "目前沒有偵測到符號衝突"));
+            body.append(h("div", { class: "lf-icon-empty" }, "目前沒有符號檢查提示"));
           } else {
             const listEl = h("div", { class: "lf-not-list" });
             findings.forEach((f, idx) => {
-              const sev = f.severity === "error" || f.severity === "err" ? "err" : "warn";
+              const sev = notationGrade(f);
+              const tags = { use_registered: "已有符號", unknown_ref: "找不到變數", unregistered_symbol: "未登錄", unknown_param: "參數", loss_style: "損失函數", hardcoded_reference: "交叉引用", spelling_variants: "拼寫" };
               const item = h("div", { class: `lf-not-finding ${sev}` });
               const headRow = h("div", { class: "lf-not-top" },
-                h("span", { class: `lf-qtag ${sev}` }, f.code === "meaning_conflict" ? "同符號異義" : f.code || "檢查"),
+                h("span", { class: `lf-qtag ${sev}`, title: f.code }, tags[f.code] || "檢查"),
                 f.node ? h("button", {
                   type: "button",
                   class: "lf-nid lf-nid-btn",
                   title: "在畫布上選取此方塊",
-                  onclick: () => {
-                    S.selectedNode = f.node;
-                    S.picked = null;
-                    S.selectedGroup = null;
-                    renderHands();
-                    updateNodeBar();
-                  },
+                  onclick: () => locateNode(f.node),
                 }, f.node) : null,
               );
               const msgEl = h("div", { class: "lf-not-desc" }, f.message);
@@ -3119,16 +3705,14 @@
                     class: "btn small lf-accent-btn",
                     onclick: () => {
                       const cur = dslGetNodeLabel(S.spec.dsl, f.node);
-                      let next = cur;
-                      if (rawLatex && cur.includes(`$${rawLatex}$`)) {
-                        next = cur.replace(`$${rawLatex}$`, `@${sugId}`);
-                      } else {
-                        next = cur.replace(/\$[^$]+\$/, `@${sugId}`);
+                      const next = bindRegistered(cur, rawLatex, sugId);
+                      if (next === cur) {
+                        toast("找不到可安全替換的原公式，請核對方塊標籤。", { err: true });
+                        return;
                       }
-                      if (next !== cur) {
-                        change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
-                        toast(`已套用 @${sugId}`);
-                      }
+                      closeNotationPopover();
+                      change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
+                      toast("已套用 @" + sugId);
                     },
                   }, `套用 @${sugId}`));
                 }
@@ -3157,9 +3741,8 @@
                         const finalId = res?.id || id;
                         if (f.node && rawLatex) {
                           const cur = dslGetNodeLabel(S.spec.dsl, f.node);
-                          if (cur.includes(`$${rawLatex}$`)) {
-                            change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, cur.replace(`$${rawLatex}$`, `@${finalId}`)); });
-                          }
+                          const next = bindRegistered(cur, rawLatex, finalId);
+                          if (next !== cur) change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
                         }
                         await loadNotation(true);
                         regIdx = -1;
@@ -3178,7 +3761,8 @@
                 }
               }
 
-              item.append(headRow, msgEl, actRow.childElementCount ? actRow : null);
+              item.append(headRow, msgEl);
+              if (actRow.childElementCount) item.append(actRow);
               listEl.append(item);
             });
             body.append(listEl);
@@ -3207,7 +3791,71 @@
     }
 
     // ── floating block / edge / group inspector bar ──
+    function photoButton(id) {
+      if (opts.target !== "paper") return null;
+      const slots = photoPlaces(sheet, S.spec.dsl).filter(p => p.id === id)
+        .sort((a,b) => Number(a.slot) - Number(b.slot));
+      if (!slots.length) return null;
+      const count = slots.filter(s => photos[s.key]).length;
+      return h("button", { type:"button", class:"btn small lf-photo-open", title:"逐格替換示意圖", onclick() {
+        const pending = { ...photos };
+        const grid = h("div", { class:"lf-photo-grid" });
+        grid.style.setProperty("--photo-cols", photoColumns(slots));
+        const status = h("small",{ role:"status" }, "請使用去識別化影像。只存入本機稿件和匯出圖，保留原比例。");
+        const panel = h("dialog",{ class:"lf-photo-panel", "aria-label":"替換影像" });
+        panel.onclose = () => panel.remove();
+        panel.onkeydown = (e) => e.stopPropagation();
+        const done = h("button", { type:"button", class:"btn small", onclick() {
+          if (JSON.stringify(pending) !== JSON.stringify(photos)) {
+            pushHistory(JSON.stringify(S.spec));
+            photos = pending;
+            paint();
+          }
+          panel.close();
+        }}, "套用");
+        const paint = () => {
+          if (S.info?.svg) { sheet.innerHTML = S.info.svg; bindPhotos(sheet,S.spec.dsl,photos); fitSvg(); }
+          updateNodeBar();
+        };
+        function draw() {
+          grid.replaceChildren();
+          for (const [i,s] of slots.entries()) {
+            const picker = h("input",{ type:"file", accept:"image/png,image/jpeg", multiple:true, hidden:true });
+            picker.onchange = async () => {
+              const files = [...picker.files]; picker.value = "";
+              if (!files.length) return;
+              if (files.length > slots.length - i) { status.textContent = "從此格開始沒有足夠的位置。"; return; }
+              grid.inert = true; done.disabled = true;
+              try {
+                const next = { ...pending };
+                for (const [j,file] of files.entries()) next[slots[i+j].key] = await privatePhoto(file);
+                if (JSON.stringify(next).length > 20 * 1024 * 1024) throw Error("此圖所有影像合計超過上限。");
+                Object.assign(pending, next);
+                status.textContent = "已放入 "+files.length+" 張，按套用確認。";
+                draw();
+              } catch(e) { status.textContent = e.message; }
+              finally { grid.inert = false; done.disabled = false; }
+            };
+            const src = pending[s.key];
+            const edit = h("button",{ type:"button", class:"lf-photo-choose", "aria-label":"選擇第 "+s.slot+" 格影像", onclick:() => picker.click() },
+              src ? h("img",{src,alt:""}) : h("span",{},"＋"), h("small",{},s.slot));
+            grid.append(h("div",{}, picker,edit, src && h("button",{ type:"button",class:"ghost",onclick(){ delete pending[s.key];draw(); }, title:"還原示意圖" },"還原")));
+          }
+        }
+        draw();
+        panel.append(h("strong",{}, "替換影像 · "+(S.info?.geom?.nodes?.find(n=>n.id===id)?.label || id)),grid,status,
+          h("footer",{},h("button",{type:"button",class:"ghost",onclick:()=>panel.close()},"取消"), done));
+        dlg.append(panel); panel.showModal();
+      }}, "影像 "+count+"/"+slots.length);
+    }
+
     function updateNodeBar() {
+      // A click changes selection without requesting a fresh preview. Don't
+      // replace an open module search, source editor or assistant mid-task.
+      if (!S.assist && !S.spec.timeline && S.rightTab === "style" &&
+          S.styleTarget !== (styleTarget(S)?.key ?? "")) {
+        buildRight();
+      }
       if (S.spec.timeline) {
         nodeBar.hidden = true;
         nodeBar.innerHTML = "";
@@ -3524,6 +4172,7 @@
       nodeBar.append(...[
         h("span", { class: "lf-nid", title: `節點 id：${id}` }, id),
         lblIn,
+        photoButton(id),
         modSel,
         styleBtn,
         iconSwapBtn,
@@ -3540,6 +4189,9 @@
     const SVGNS = "http://www.w3.org/2000/svg";
     const sv = (tag, attrs = {}) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
 
+    // The hit layer is rebuilt after selection. Browsers cannot deliver
+    // dblclick when the two pointer-ups hit different DOM elements.
+    let lastBlockClick;
     function renderHands() {
       const svg = sheet.firstElementChild;
       const geom = S.info?.geom;
@@ -3873,8 +4525,9 @@
 
       // Blocks + visual port-to-port connection handles
       const blockEls = new Map();
-      const portR = 4.6 * Math.max(0.7, unit());
-      const plusHalf = portR * 0.48;
+      const screen = layer.getScreenCTM();
+      const pixel = screen && Math.hypot(screen.a, screen.b) > 0
+        ? 1 / Math.hypot(screen.a, screen.b) : unit();
       for (const n of geom.nodes) {
         const [x, y, w, hh] = rectOf(n);
         const moved = !!S.spec.place?.[n.id];
@@ -3921,7 +4574,7 @@
             ghost.setAttribute("x", x + snappedD[0]);
             ghost.setAttribute("y", y + snappedD[1]);
           };
-          const up = () => {
+          const up = (event) => {
             box.removeEventListener("pointermove", move);
             box.removeEventListener("pointerup", up);
             box.removeEventListener("pointercancel", up);
@@ -3929,6 +4582,14 @@
             clearGuides();
             guideLayer.remove();
             if (Math.hypot(...rawD) <= 2 * k) {
+              if (event.type !== "pointerup") { lastBlockClick = null; return; }
+              const previous = lastBlockClick;
+              lastBlockClick = { id: n.id, time: event.timeStamp, start };
+              if (previous?.id === n.id && event.timeStamp - previous.time < 420 &&
+                  Math.hypot(previous.start[0] - start[0], previous.start[1] - start[1]) <= 5) {
+                openNodeEditor(event);
+                return;
+              }
               // Pure click: toggle inline block selection (zero server roundtrip!)
               const nextSel = S.selectedNode === n.id ? null : n.id;
               if (nextSel !== S.selectedNode) closeAllPopovers();
@@ -3950,7 +4611,9 @@
           box.addEventListener("pointerup", up);
           box.addEventListener("pointercancel", up);
         });
-        box.addEventListener("dblclick", (ev) => {
+        box.addEventListener("dblclick", openNodeEditor);
+        function openNodeEditor(ev) {
+          lastBlockClick = null;
           ev.stopPropagation();
           if (S.connectMode) return;
           const nodeInfo = (S.info?.nodes ?? []).find((x) => x.id === n.id);
@@ -3970,7 +4633,7 @@
               if (ta) { ta.focus(); ta.select(); }
             });
           }
-        });
+        }
         box.addEventListener("contextmenu", (ev) => {
           if (S.selectedNode !== n.id) closeAllPopovers();
           S.selectedNode = n.id;
@@ -3997,19 +4660,14 @@
         nodeG.append(box);
 
         // 4 side port handles for visual drag-to-connect
-        const ports = [
-          [x + w / 2, y],
-          [x + w, y + hh / 2],
-          [x + w / 2, y + hh],
-          [x, y + hh / 2],
-        ];
-        for (const [px, py] of ports) {
+        for (const { px, py, cx, cy, r: portR } of connectionHandles(x, y, w, hh, pixel)) {
+          const plusHalf = portR * 0.48;
           const port = sv("g", { class: "lf-port" });
           port.append(
             sv("title", {}, "拖曳連線到其他方塊"),
-            sv("circle", { cx: px, cy: py, r: portR, class: "lf-port-bg" }),
+            sv("circle", { cx, cy, r: portR, class: "lf-port-bg" }),
             sv("path", {
-              d: `M${px - plusHalf} ${py} H${px + plusHalf} M${px} ${py - plusHalf} V${py + plusHalf}`,
+              d: `M${cx - plusHalf} ${cy} H${cx + plusHalf} M${cx} ${cy - plusHalf} V${cy + plusHalf}`,
               class: "lf-port-plus",
             }),
           );
@@ -4066,11 +4724,11 @@
               tipDot.setAttribute("cx", ex);
               tipDot.setAttribute("cy", ey);
             };
-            const up = () => {
+            const up = (event) => {
               port.removeEventListener("pointermove", move);
               port.removeEventListener("pointerup", up);
               port.removeEventListener("pointercancel", up);
-              const dstId = targetId;
+              const dstId = event.type === "pointerup" ? targetId : null;
               setHighlight(null);
               preview.remove();
               tipDot.remove();
@@ -4167,8 +4825,12 @@
       try {
         const r = await fetch(`${api}/svg`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec: S.spec, doc: opts.doc ?? "" }) });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
-        const a = h("a", { href: URL.createObjectURL(await r.blob()), download: `${(opts.title || "flow").replace(/[\\/:*?"<>|]/g, "_")}.svg` });
+        const doc = new DOMParser().parseFromString(await r.text(), "image/svg+xml");
+        bindPhotos(doc,S.spec.dsl,photos);
+        const blob = new Blob([new XMLSerializer().serializeToString(doc)], {type:"image/svg+xml"});
+        const a = h("a", { href: URL.createObjectURL(blob), download: `${(opts.title || "flow").replace(/[\\/:*?"<>|]/g, "_")}.svg` });
         a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       } catch (e) { toast(e.message, { err: true }); }
     }
 
@@ -4264,9 +4926,12 @@
           told: r.told ?? { modules: [], examples: [] },
           provider: r.provider ?? "",
           passes: r.info?.passes ?? 0,
+          review: r.info?.review,
+          originalDsl: S.spec.dsl,
           settled: r.info?.settled ?? [],
         };
         pushHistory(before);
+        photos = {};
         if (keepTheme) {
           refresh(true);
         } else {
@@ -4393,13 +5058,24 @@
         const exs = S.draftInfo.told?.examples ?? [];
         const total = mods.length + exs.length;
         const det = h("details", { class: "lf-told" });
-        const summaryText = total > 0
+        const review = S.draftInfo.review;
+        const changed = S.draftInfo.originalDsl !== S.spec.dsl;
+        const summaryText = reviewSummary(review, changed) || (total > 0
           ? `已參考 ${total} 個知識庫模組／範例（${mods.length} 模組 · ${exs.length} 範例）`
-          : "已依內建規則產出初稿";
+          : "已依內建規則產出初稿");
         det.append(h("summary", {}, summaryText));
         const ul = h("ul", { class: "lf-told-list" });
         for (const m of mods) ul.append(h("li", {}, h("b", {}, m.kind), m.title ? ` ${m.title}` : "", m.why ? ` — ${m.why}` : ""));
         for (const x of exs) ul.append(h("li", {}, h("b", {}, `範例：${x.title || x.id}`), x.why ? ` — ${x.why}` : ""));
+        if (review) {
+          if (!changed) {
+            for (const issue of review.issues ?? []) {
+              ul.append(h("li", {}, h("b", {}, issue.claim), "　", issue.reason));
+            }
+            if (review.incomplete) ul.append(h("li", {}, "無法逐字對上的引文已排除，請對照原始資料。"));
+          }
+          ul.append(h("li", {}, "初稿查證模型　", review.model));
+        }
         if (S.draftInfo.passes > 0) ul.append(h("li", {}, `自動幾何修正：${S.draftInfo.passes} 輪`));
         if (S.draftInfo.provider) ul.append(h("li", {}, `模型：${S.draftInfo.provider}`));
         if (ul.children.length) det.append(ul);
@@ -4523,6 +5199,7 @@
         S.selectedNode = null;
         S.step = st.id;
         pushHistory(before);
+        photos = {};
         refresh(true);
         if (st.id === "list") runListGen();
         else if (S.cat?.llm) ask(st.id, fb);
@@ -4682,15 +5359,40 @@
       return el;
     }
 
+    function styleTarget(state) {
+      if (state.spec.timeline || state.info?.error) return null;
+      const { nodes, geom } = state.info ?? {};
+      const group = state.selectedGroup && geom?.groups?.find((g) => g.id === state.selectedGroup);
+      if (group) return { key: "group:" + group.id, title: "群組", name: group.title || group.id,
+        mount: (host) => openGroupTintPopover(group.id, host) };
+      const edge = state.picked && geom?.edges?.find((e) => e.key === state.picked);
+      if (edge) return { key: "edge:" + edge.key, title: "連線", name: edge.from + " → " + edge.to,
+        mount: (host) => openEdgeStylePopover(edge.key, host) };
+      const node = state.selectedNode && nodes?.find((n) => n.id === state.selectedNode);
+      if (node) return { key: "node:" + node.id, title: "物件", name: node.label?.replace(/\\\\/g, " ") || node.id,
+        mount: (host) => openNodeStylePopover(node.id, host) };
+      return null;
+    }
+
+    function followSelection(state, key) {
+      if (state.styleTarget === key) return false;
+      if (!state.styleTarget) state.figureOpen = state.styleOpen;
+      state.styleTarget = key;
+      state.styleOpen = key ? "selection" : state.figureOpen;
+      return true;
+    }
+
     function buildRight() {
       const prevBody = rpanel.querySelector(".lf-rbody");
-      const keep = prevBody ? prevBody.scrollTop : rpanel.scrollTop;
+      let keep = prevBody ? prevBody.scrollTop : rpanel.scrollTop;
       const act = document.activeElement;
       if (act && (act === codeEl || act === modSearchEl)) return;
       if (rpanel.contains(act) && act.matches("input[type=text], input[type=number], input:not([type]), textarea")) {
         act.addEventListener("blur", () => setTimeout(buildRight), { once: true });
         return;
       }
+      const controls = ".lf-object button, .lf-object summary, .lf-object select, .lf-object input";
+      const focused = act?.closest(".lf-object") ? [...rpanel.querySelectorAll(controls)].indexOf(act) : -1;
       clearObservers();
       tabSlot.innerHTML = "";
       rpanel.innerHTML = "";
@@ -4739,22 +5441,45 @@
       } else if (S.rightTab === "dsl") {
         buildDslTab(rbody);
       } else {
-        buildStyleTab(rbody);
+        const target = styleTarget(S);
+        const changed = followSelection(S, target?.key ?? "");
+        if (changed) keep = 0;
+        buildStyleTab(rbody, target);
+        if (!changed && focused >= 0) {
+          rbody.querySelectorAll(controls)[focused]?.focus({ preventScroll: true });
+        }
       }
       rbody.scrollTop = keep;
     }
 
     // ── Timeline tabs ──
+    function timelinePicker(container) {
+      const rows = timelineRows(S.spec.timeline);
+      if (!rows[S.timelineIndex]) S.timelineIndex = 0;
+      const index = S.timelineIndex;
+      if (rows.length > 1) {
+        const pick = h("select", { class: "set-input", "aria-label": "編輯列" },
+          ...rows.map((row, n) => h("option", { value: String(n), selected: index === n },
+            `第 ${n + 1} 列　${row?.points?.[0]?.time || row?.points?.[0]?.title || row?.title || ""}（${row?.points?.length || 0}）`)));
+        pick.onchange = () => { S.timelineIndex = Number(pick.value); typing = null; buildRight(); };
+        container.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "編輯列"), pick));
+      }
+      return (sp) => timelineRows(sp.timeline)[index];
+    }
+
     function buildTimelineTab(container) {
-      const tl = S.spec.timeline;
+      const active = timelinePicker(container);
+      const tl = active(S.spec);
+      if (!tl) return;
+      const key = "tl-" + S.timelineIndex;
       const titleIn = h("input", { type: "text", class: "set-input", value: tl.title ?? "", placeholder: "時間軸標題", "aria-label": "標題" });
-      titleIn.oninput = () => change((sp) => { sp.timeline.title = titleIn.value; }, "tl-title");
+      titleIn.oninput = () => change((sp) => { active(sp).title = titleIn.value; }, key + "-title");
 
       const styles = S.cat?.timelines ?? [];
       const stSel = h("select", { class: "set-input", "aria-label": "時間軸樣式" },
         ...styles.map((st) => h("option", { value: st.id, selected: (tl.style || styles[0]?.id) === st.id }, `${st.name || st.id}${st.private ? "（我的）" : ""}`)),
       );
-      stSel.onchange = () => change((sp) => { sp.timeline.style = stSel.value; });
+      stSel.onchange = () => change((sp) => { active(sp).style = stSel.value; });
 
       container.append(secCard("基本設定", null,
         h("div", { class: "lf-f" }, h("span", { class: "k" }, "標題"), titleIn),
@@ -4762,19 +5487,28 @@
       ));
 
       const pts = tl.points ?? [];
-      const addPt = h("button", { type: "button", class: "btn small", onclick: () => change((sp) => { (sp.timeline.points ??= []).push({ time: "", title: `節點 ${pts.length + 1}`, body: "", icon: "" }); }) }, ic("plus"), "新增");
+      const dated = styles.find(st => st.id === tl.style)?.spacing === "date" || pts.some(pt => pt.date);
+      const addPt = h("button", { type: "button", class: "btn small", onclick: () => change((sp) => { (active(sp).points ??= []).push({ time: "", title: `節點 ${pts.length + 1}`, body: "", icon: "" }); }) }, ic("plus"), "新增");
       const ptNodes = pts.map((pt, idx) => {
-        const upB = h("button", { type: "button", class: "ico tiny", disabled: idx === 0, title: "上移", onclick: () => change((sp) => { const a = sp.timeline.points; [a[idx - 1], a[idx]] = [a[idx], a[idx - 1]]; }) }, "↑");
-        const dnB = h("button", { type: "button", class: "ico tiny", disabled: idx === pts.length - 1, title: "下移", onclick: () => change((sp) => { const a = sp.timeline.points; [a[idx + 1], a[idx]] = [a[idx], a[idx + 1]]; }) }, "↓");
-        const delB = iconBtn("trash", "刪除時間點", () => change((sp) => { sp.timeline.points.splice(idx, 1); }), "ico tiny");
+        const upB = h("button", { type: "button", class: "ico tiny", disabled: idx === 0, title: "上移", onclick: () => change((sp) => { moveTimelinePoint(active(sp), idx, idx - 1); }) }, "↑");
+        const dnB = h("button", { type: "button", class: "ico tiny", disabled: idx === pts.length - 1, title: "下移", onclick: () => change((sp) => { moveTimelinePoint(active(sp), idx, idx + 1); }) }, "↓");
+        const delB = iconBtn("trash", "刪除時間點", () => change((sp) => { moveTimelinePoint(active(sp), idx, null); }), "ico tiny");
+        const c = pt.color || tl.colors?.[idx % tl.colors.length];
+        const swatch = /^[0-9a-f]{6}$/i.test(c ?? "") && h("input", { type: "color", value: "#" + c,
+          "aria-label": `節點 ${idx + 1} 顏色`, title: "節點顏色",
+          onchange: e => change(sp => { active(sp).points[idx].color = e.target.value.slice(1).toUpperCase(); }) });
+        const date = dated && h("input", { type: "date", class: "set-input", value: pt.date ?? "",
+          "aria-label": `節點 ${idx + 1} 日期`,
+          onchange: e => change(sp => { active(sp).points[idx].date = e.target.value; }) });
         const tIn = h("input", { type: "text", class: "set-input", value: pt.time ?? "", placeholder: "時間（如 2024）", "aria-label": "時間" });
-        tIn.oninput = () => change((sp) => { sp.timeline.points[idx].time = tIn.value; }, `tl-t-${idx}`);
+        tIn.oninput = () => change((sp) => { active(sp).points[idx].time = tIn.value; }, `${key}-t-${idx}`);
         const hIn = h("input", { type: "text", class: "set-input", value: pt.title ?? "", placeholder: "標題", "aria-label": "標題" });
-        hIn.oninput = () => change((sp) => { sp.timeline.points[idx].title = hIn.value; }, `tl-h-${idx}`);
+        hIn.oninput = () => change((sp) => { active(sp).points[idx].title = hIn.value; }, `${key}-h-${idx}`);
         const bIn = h("input", { type: "text", class: "set-input", value: pt.body ?? "", placeholder: "說明", "aria-label": "說明" });
-        bIn.oninput = () => change((sp) => { sp.timeline.points[idx].body = bIn.value; }, `tl-b-${idx}`);
+        bIn.oninput = () => change((sp) => { active(sp).points[idx].body = bIn.value; }, `${key}-b-${idx}`);
         return h("div", { class: "lf-tl-pt" },
-          h("div", { class: "lf-tl-head" }, h("span", { class: "lf-tl-idx" }, `#${idx + 1}`), tIn, upB, dnB, delB),
+          h("div", { class: "lf-tl-head" }, h("span", { class: "lf-tl-idx" }, `#${idx + 1}`), swatch, tIn, upB, dnB, delB),
+          date && h("div", { class: "lf-f" }, h("span", { class: "k" }, "日期"), date),
           h("div", { class: "lf-f" }, h("span", { class: "k" }, "標題"), hIn),
           h("div", { class: "lf-f" }, h("span", { class: "k" }, "說明"), bIn),
         );
@@ -4783,23 +5517,27 @@
     }
 
     function buildTimelineStylesTab(container) {
+      const active = timelinePicker(container);
+      const tl = active(S.spec);
+      if (!tl) return;
+      const { rows_after_v1, ...single } = tl;
       const grid = h("div", { class: "lf-layouts" });
       const fill = (list) => {
         grid.innerHTML = "";
         for (const l of list) {
-          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String((S.spec.timeline?.style ?? "") === l.id), title: l.note || l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
+          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String((tl.style ?? "") === l.id), title: l.note || l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
           btn.querySelector(".lf-pic").innerHTML = l.svg;
-          btn.onclick = () => change((sp) => { sp.timeline.style = l.id; });
+          btn.onclick = () => change((sp) => { active(sp).style = l.id; });
           grid.append(btn);
         }
       };
-      const key = JSON.stringify(["tl", S.spec.timeline?.points ?? []]);
+      const key = JSON.stringify(["tl", single, S.spec.frame]);
       if (layCache.key === key) {
         fill(layCache.list);
       } else {
         grid.append(h("p", { class: "lf-wait" }, "載入樣式"));
         const my = ++layTok;
-        post(api, "/layouts", { spec: S.spec, doc: opts.doc ?? "", width: 160 }).then((r) => {
+        post(api, "/layouts", { spec: { ...S.spec, timeline: single }, doc: opts.doc ?? "", width: 160 }).then((r) => {
           if (my !== layTok) return;
           layCache = { key, list: r.layouts ?? [] };
           fill(layCache.list);
@@ -4822,7 +5560,7 @@
     }
 
     // ── Style tab (外觀): 尺寸與版面 · 主題與配色 · 線條 · 圖例（互斥單開手風琴） ──
-    function buildStyleTab(container) {
+    function buildStyleTab(container, target) {
       if (!S.info || S.info.error) {
         const msg = S.info?.error
           ? h("div", { class: "lf-rempty" },
@@ -4834,12 +5572,14 @@
         return;
       }
       if (S.styleOpen === "lines" && !(S.info.lines ?? []).length) S.styleOpen = "layout";
+      container.classList.add("lf-inspector");
       const accSections = [];
       const setStyleOpen = (id) => {
         S.styleOpen = S.styleOpen === id ? null : id;
         for (const sec of accSections) {
           const on = S.styleOpen === sec.dataset.secId;
           sec.dataset.open = String(on);
+          if (!on) for (const fold of sec.querySelectorAll(".lf-ink[open]")) fold.open = false;
           const tog = sec.querySelector(".lf-sec-toggle");
           if (tog) tog.setAttribute("aria-expanded", String(on));
           const ind = sec.querySelector(".lf-sec-ind");
@@ -4870,6 +5610,13 @@
         accSections.push(card);
         return card;
       };
+      if (target) {
+        const host = h("div", { class: "lf-object", role: "group", "aria-label": target.title + "外觀" });
+        const name = h("span", { class: "lf-object-name", title: target.name }, target.name);
+        host.addEventListener("pointerdown", () => closeStylePopover(), true);
+        target.mount(host);
+        container.append(makeAcc("selection", secCard(target.title, name, host)));
+      }
       container.append(makeAcc("layout", layoutSection()), makeAcc("colour", colourSection()));
       const ls = makeAcc("lines", linesSection());
       if (ls) container.append(ls);
@@ -4939,9 +5686,9 @@
       const dirNodes = [];
       const blocks = S.info?.blocks ?? [];
       const dirSeg = (blId) => {
-        const dir = S.spec.dirs?.[blId] ?? "";
-        return h("span", { class: "lf-seg lf-seg-fill" }, ...[["", "自動"], ["right", "→"], ["down", "↓"]].map(([v, t]) => {
-          const x = h("button", { type: "button", "aria-pressed": String(dir === v), "aria-label": v === "right" ? "左到右" : v === "down" ? "上到下" : "自動" }, t);
+        const dir = S.spec.dirs?.[blId] ?? (blocks.find(b => b.id === blId)?.dir === "left" ? "left" : "");
+        return h("span", { class: "lf-seg lf-seg-fill" }, ...[["", "自動"], ["right", "→"], ["left", "←"], ["down", "↓"]].map(([v, t]) => {
+          const x = h("button", { type: "button", "aria-pressed": String(dir === v), "aria-label": v === "right" ? "左到右" : v === "left" ? "右到左" : v === "down" ? "上到下" : "自動" }, t);
           x.onclick = () => change((sp) => { sp.dirs ??= {}; if (v) sp.dirs[blId] = v; else delete sp.dirs[blId]; });
           return x;
         }));
@@ -5222,7 +5969,26 @@
         return;
       }
 
+      const model = (m, st) => {
+        const types = S.cat?.object_types ?? {};
+        return ["encoder","decoder","unet","nn","autoencoder","cuboid-seq"].includes(m.kind)
+          || (types[m.kind + "/" + st] ?? types[m.kind]) === "function";
+      };
+      const putModel = (m, st, replace) => {
+        try {
+          const res = dslInsertFunction(S.spec.dsl, m.kind, BUILTIN_MOD_INFO[m.kind]?.name || m.kind, {
+            extra: st && st !== "default" ? "style=" + st : "", selected: S.selectedNode, edge: S.picked, replace,
+          });
+          change(sp => {
+            sp.dsl = res.dsl;
+            if (res.split) pruneEndsForDeletedEdge(sp, res.split);
+          });
+          S.selectedNode = res.id;
+          S.picked = S.selectedGroup = null;
+        } catch (e) { toast(e.message, { err:true }); }
+      };
       const insertMod = (m, chosenStyle, loc) => {
+        if (model(m, chosenStyle)) return putModel(m, chosenStyle, false);
         let newId = null;
         const extraStyle = chosenStyle && chosenStyle !== "default" ? `style=${chosenStyle}` : "";
         change((sp) => {
@@ -5242,9 +6008,11 @@
 
       const replaceMod = (m, chosenStyle) => {
         if (!S.selectedNode) return;
+        if (model(m, chosenStyle)) return putModel(m, chosenStyle, true);
         const targetId = S.selectedNode;
         change((sp) => {
           let d = dslSetNodeModule(sp.dsl, targetId, m.kind);
+          d = dslSetNodeParam(d, targetId, "object_type", null);
           if (chosenStyle && chosenStyle !== "default") d = dslSetNodeParam(d, targetId, "style", chosenStyle);
           sp.dsl = d;
         });
@@ -5306,7 +6074,7 @@
             )
           : null;
 
-        const badgeLbl = !m.builtin ? "我的" : (m.level === "builtin" ? "內建" : m.level === "component" ? "元件" : "模組");
+        const badgeLbl = model(m, activeStyle) ? "輸入 → 模型 → 輸出" : !m.builtin ? "我的" : (m.level === "builtin" ? "內建" : m.level === "component" ? "元件" : "模組");
         const card = h("div", { class: "lf-mod-card", role: "button", tabindex: "0", title: fullTip },
           modThumbEl(m, activeStyle),
           h("div", { class: "lf-mod-body" },

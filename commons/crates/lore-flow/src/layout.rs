@@ -8,6 +8,8 @@
 //! lane beside it. Cells are centred, columns and rows equally spaced.
 //! Everything is computed at natural size and then fitted into the frame.
 
+pub mod composition;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,7 @@ pub enum LegendMark {
 
 #[derive(Debug, Clone)]
 pub struct LayoutOptions {
+    pub composition: Option<composition::Composition>,
     /// Where the figure goes on the slide (pt).
     pub frame: Rect,
     /// Largest enlargement of the natural size.
@@ -137,7 +140,7 @@ pub struct LayoutOptions {
 impl Default for LayoutOptions {
     fn default() -> Self {
         // a 16:9 slide of 10 in with a margin
-        LayoutOptions { frame: Rect::new(24.0, 24.0, 672.0, 357.0), max_scale: 1.5, template: None, legend: None, place: BTreeMap::new(), ends: BTreeMap::new(), page: None, arrangement: String::new() }
+        LayoutOptions { composition: None, frame: Rect::new(24.0, 24.0, 672.0, 357.0), max_scale: 1.5, template: None, legend: None, place: BTreeMap::new(), ends: BTreeMap::new(), page: None, arrangement: String::new() }
     }
 }
 
@@ -1121,6 +1124,22 @@ pub(crate) fn plan_panel(g: &Graph, nodes: &[usize], sizes: &[Size], down: bool,
             lane.insert(n, v as i32);
         }
     }
+    // An opt-in entry point belongs before the other branches in its panel.
+    // Move the entire lane (not one box), preserving each chain and alignment.
+    // Authored placements and region constraints always take precedence.
+    if let Some(&first) = nodes.iter().find(|&&n| g.nodes[n].role == "input" && g.nodes[n].flag("lead"))
+        && layer[&first] == 0
+        && nodes.iter().all(|&n| g.nodes[n].num("lane").is_none() && g.nodes[n].num("col").is_none())
+        && !rt.all.iter().any(|members| !members.is_disjoint(&inside))
+    {
+        let source = lane[&first];
+        if lane.values().any(|&v| v < source) {
+            let top = lane.values().min().copied().unwrap_or(0) - 1;
+            for v in lane.values_mut() {
+                if *v == source { *v = top; }
+            }
+        }
+    }
     // compact layers and lanes to 0..n
     let layers: Vec<usize> = layer.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
     let lanes: Vec<i32> = lane.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
@@ -1509,7 +1528,10 @@ fn layout_fixed(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, opt: &Layo
         let oy = frame.y + need.top + (inner_h - need.plan.content.1) / 2.0;
         for &ni in &need.plan.nodes {
             let p = need.plan.pos[&ni];
-            let rect = Rect::new(ox + p.x, oy + p.y, p.w, p.h);
+            // Preserve logical layer numbers, text orientation and author offsets.
+            // Measured compositions subsequently assign their own physical slots.
+            let x = if g.leftward(&need.id) { need.plan.content.0 - p.x - p.w } else { p.x };
+            let rect = Rect::new(ox + x, oy + p.y, p.w, p.h);
             let s = &sizes[ni];
             let reserve = Rect::new(rect.cx() - s.reserve_w / 2.0, rect.y, s.reserve_w, rect.h);
             nodes[ni] = Some(Placed { rect, reserve, port_y: rect.y + s.cy, art: Rect::new(rect.x + s.art.0, rect.y + s.art.1, s.art.2, s.art.3), words: s.words, panel: i, layer: need.plan.layer[&ni], lane: need.plan.lane[&ni], single: s.single, ellipse: s.ellipse, ends: BTreeMap::new(), origin: (0.0, 0.0) });
@@ -2050,4 +2072,61 @@ w -> loss : cross
         assert!(l.scale > 0.0 && l.scale <= opt.max_scale);
         clear(&g, &l);
     }
+}
+
+/// Match an automatic, unlabelled brace to the final positions of its members.
+/// Work on the drawing copy. The editable DSL and explicit placements stay intact.
+pub(crate) fn fit_braces(g: &Graph, lay: &mut Layout, opt: &LayoutOptions) -> Option<Graph> {
+    let mut adjusted = None;
+    for (i, node) in g.nodes.iter().enumerate() {
+        if node.module != "brace" || opt.place.contains_key(&node.id)
+            || !node.label.is_empty() || !node.var.is_empty() || !node.caption.is_empty()
+            || ["w", "h", "grow"].iter().any(|k| node.params.contains_key(*k))
+        {
+            continue;
+        }
+        let Some(members) = crate::pack::gathers(g, i) else { continue };
+        let Some(target) = node.str("toward").and_then(|id| g.node_index(id)) else { continue };
+        if target == i || members.contains(&target) || members.len() != node.list("gathers").len()
+            || members.iter().collect::<BTreeSet<_>>().len() < 2
+        {
+            continue;
+        }
+        let span = members.iter().map(|&m| lay.nodes[m].reserve).reduce(|a, b| a.union(&b)).unwrap();
+        let tip = lay.nodes[target].rect;
+        let dir = match node.str("dir") {
+            Some(d) => d,
+            None if tip.x >= span.right() => "right",
+            None if tip.right() <= span.x => "left",
+            None if tip.y >= span.bottom() => "down",
+            None if tip.bottom() <= span.y => "up",
+            _ => continue,
+        };
+        let k = lay.scale;
+        let air = 3.0 * k;
+        let thick = node.num("thick").unwrap_or(6.0) * k;
+        let r = match dir {
+            "right" => Rect::new(span.right() + air, span.y, thick, span.h),
+            "left" => Rect::new(span.x - air - thick, span.y, thick, span.h),
+            "down" => Rect::new(span.x, span.bottom() + air, span.w, thick),
+            "up" => Rect::new(span.x, span.y - air - thick, span.w, thick),
+            _ => continue,
+        };
+        let panel = &lay.panels[lay.nodes[i].panel];
+        if !panel.rect.contains(&r) || panel.title_rect.is_some_and(|t| t.overlaps(&r))
+            || lay.nodes.iter().enumerate().any(|(j, p)| j != i && p.reserve.overlaps(&r))
+        {
+            continue;
+        }
+        let params = &mut adjusted.get_or_insert_with(|| g.clone()).nodes[i].params;
+        params.insert("dir".into(), dir.into());
+        params.insert("size".into(), (if matches!(dir, "left" | "right") { span.h } else { span.w } / k).into());
+        params.insert("thick".into(), (thick / k).into());
+        let p = &mut lay.nodes[i];
+        p.rect = r;
+        p.art = r;
+        p.reserve = r;
+        p.port_y = r.cy();
+    }
+    adjusted
 }

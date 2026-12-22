@@ -442,3 +442,9 @@ L-Chron 不輸出到 L-Slide、L-Paper。
 - 生成式介面：[A2UI](https://developers.googleblog.com/en/introducing-a2ui-an-open-project-for-agent-driven-interfaces/)、[json-render](https://www.infoq.com/news/2026/03/vercel-json-render)、[LangChain declarative generative UI](https://docs.langchain.com/oss/langchain/frontend/declarative-generative-ui)
 - 生圖與找座標：[agy 生圖（社群專案）](https://github.com/nutfull123/claude-image-gen)、[Nano Banana 經 agy](https://github.com/Nurshot/nano-banana-2-asset-skill)、[Gemini 方框偵測（0–1000）](https://ai.google.dev/gemini-api/docs/vision?hl=en)、[Vertex 方框偵測](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/bounding-box-detection?hl=zh-tw)
 - 爬蟲：[AWS 爬蟲最佳實務](https://docs.aws.amazon.com/prescriptive-guidance/latest/web-crawling-system-esg-data/best-practices.html)、[robots.txt 指南](https://www.scrapingbee.com/blog/robots-txt-web-scraping/)
+
+## 從獨立工作區建置桌面版
+
+本機測試版如果在暫時的 Git worktree 編譯，可在建置程序設定 `LOREFORGE_BUILD_HOME` 為長期使用的 LoreForge 根目錄。只適用本機版，路徑會編入執行檔。一般建置不設這個值。執行時的 `LOREFORGE_HOME`、`LOREFORGE_PRIVATE` 和 `LORECHRON_DATA` 仍各自優先。請勿提交本機建置產物。
+
+進度總覽沿用 Project.tags。專案設定的「列為學習計畫」使用 `kind:learning`。已有「學習」或「學習計畫」標籤時預設列為學習，取消時保留原標籤並用 `kind:project` 覆寫分類。無目標的線框塔以近七天有紀錄的天數呈現，不推算完成率。

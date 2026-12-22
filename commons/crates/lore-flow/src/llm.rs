@@ -106,7 +106,7 @@ pub fn schema_with(lib: &Library) -> Value {
             "arrange": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
             "panels": { "type": "array", "items": {
                 "type": "object", "additionalProperties": false, "required": ["id", "title"],
-                "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "dir": { "type": "string", "enum": ["right", "down"] } }
+                "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "dir": { "type": "string", "enum": ["right", "left", "down"] } }
             } },
             "nodes": { "type": "array", "items": {
                 "type": "object", "additionalProperties": false, "required": ["id", "module", "label"],
@@ -173,6 +173,7 @@ Every thing the description names is one node: {id, module, role?, label, var?, 
 - var: the notation id of the variable this node IS (an image x, a prediction). Use it instead of typing the symbol again.\n\
 - caption: a size or remark under the module (e.g. $512\\times512$).\n\
 - panel: the id of the panel the node is in, when the figure has stages or sub-figures.\n\
+- For evaluation use a labeled icon when measurements are absent. Never invent bars or substitute example values. Use chart=bars only for exact supplied nonnegative values with matching labels.\n\
 - Whole networks are ONE node (unet, layer-bars, cuboid-seq or box), not one node per layer; list the layers in params.layers.\n",
     );
     s.push_str(&notes_section(shown));
@@ -633,7 +634,7 @@ const LANGUAGE_GUIDE: &str = r##"You draw a figure by WRITING ITS TEXT in a smal
 
 ## The language (one statement per line; # starts a comment)
 fig <name>
-panel a "a. Title" [dir=right|down]
+panel a "a. Title" [dir=right|left|down]
   ...blocks, regions and lines of the panel...
 end
 - A panel is a top-level area. Several panels: `arrange a b / c` (rows of panel ids: a and b side by side, c under them).
@@ -693,7 +694,7 @@ Every symbol, variable and formula is LaTeX between dollar signs, in a name, a l
 
 ### Looks and picture blocks
 - A photo or heat map from a paper is never drawn: `image "" look=photo|heatmap|plot`; `image-stack n=3`. A mask, a stack of video frames, a video and anything else the description names that a saved block draws uses that block. Two named pictures under one title are a `region r "Title" none title=above` holding two picture blocks.
-- A small chart: `c: chart "Name" chart=bell|bells|membership|bars|scatter|surface n=3 labels=[A,B,C] values=[1,2,3] colors=each` (use `colors=each` on `chart=bars` by default for crisp distinct bar colours).
+- Small charts: chart=bell|bells|membership|bars|scatter|surface. For chart=bars use only exact supplied nonnegative values with matching labels (1 to 12 items), colors=each. Never invent measurements or use sample values. Use a labeled icon for an evaluation step with no supplied results.
 - An icon: `d: icon "Doctor" icon=healthicons:doctor-outline` (icon=<set:name>; only ids you are sure of).
 - A network as bars: `lb: layer-bars "" layers=[Conv,MBConv1,FC] colors=[pink,purple] through=orange` (colors= one outline colour per bar, the last repeats; filled=true also fills them pale; through=<colour>|true draws the dashed line "data flows through these layers"). Built-in forms (`unet depth=3`, `nn`, `encoder` / `decoder`, `chart=membership|surface`, `cuboid-seq shape=down n=4`, `vector-bar n=4 dir=v`, `matrix rows=3 cols=3`) only when no saved block below says it is used instead of them.
 
@@ -735,7 +736,7 @@ fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
     s.push_str("    * Match the ACTUAL architecture in the paper! ONLY use `unet` or `encoder-decoder-cuboids` (hourglass encoder-decoder) when the paper genuinely has a decoder (e.g., segmentation, reconstruction, generative U-Net). For pure classification / feature-extraction backbones (ViT, ConvNeXt, ResNet, DINO, Ark+, RAD-DINO), use encoder-only blocks (`encoder`, `layer-bars`, or `cuboid-seq`) — NEVER draw a U-Net decoder when there is no decoder!\n");
     s.push_str("    * STRICT SINGLE-STYLE CONSISTENCY: every neural-network / model node in the SAME figure MUST use ONE consistent visual module family (e.g., all `encoder-stage`/`cuboid-seq`, all `layer-bars`, or all `trapezoid-network`). NEVER mix a flat MLP node-mesh (`trapezoid-network`) in one stage with a 3D cuboid stack in another stage!\n");
     s.push_str("  - Datasets / locked temporal test sets / cohorts: ALWAYS use `image-stack` (`n=3 look=photo`) or `icon` (e.g., `tabler:lock` / `tabler:shield-lock` / `tabler:database`). NEVER use `frozen-model` (which draws a neural network) for a test dataset or cohort!\n");
-    s.push_str("  - Validation / evaluation / calibration / metrics / results: use `chart` (`chart=bars colors=each` by default for bar charts, or `chart=bells|scatter`, keeping bar labels short <=6 chars so they never collide), `point-map`, or `icon` + clear caption.\n");
+    s.push_str("  - Validation / evaluation / calibration: use a named icon for a stage. Only draw chart=bars when the input contains the measured results and their labels. Do not use illustrative curves as evidence.\n");
     s.push_str("  - Reserve plain `box` ONLY for purely textual/governance steps that have no visual representation; at least half of the nodes in a medical/ML workflow figure should be non-`box` visual blocks.\n");
     s.push_str("  - When redrawing an older plain-box DSL, NEVER blindly copy its `box` kinds—replace monotonous `box` nodes with semantically accurate visual blocks (`image-stack`, `encoder`, `layer-bars`, `chart`, `icon`, or saved library modules matching the true model architecture).\n");
     s.push_str("\n## Layout symmetry, compact density & clean arrow routing\n");
@@ -1092,7 +1093,27 @@ pub fn is_encoder_decoder_node(kind: &str, style: &str, lib: &Library) -> bool {
 /// icon styles (e.g., flat MLP node-mesh vs. 3-D cuboid stack vs. flat 2-D layer bars).
 fn network_visual_family(kind: &str, style: &str, lib: &Library) -> Option<&'static str> {
     let k = kind.to_lowercase();
-    match k.as_str() {
+    if let Some(family) = builtin_network_family(&k) {
+        return Some(family);
+    }
+    let t = lib.get(kind, style)?;
+    // A saved module can name the primitive it actually draws. Prefer that
+    // signal over a geometric guess from "backbone" in the description.
+    // Only inspect built-ins so self-referential templates cannot recurse.
+    let mut families = t.includes.iter().filter_map(|kind| builtin_network_family(kind));
+    if let Some(first) = families.next() {
+        return families.all(|other| other == first).then_some(first);
+    }
+    let hay = format!("{} {} {}", k, t.description.to_lowercase(), t.tags.join(" ").to_lowercase());
+    if hay.contains("network") || hay.contains("encoder") || hay.contains("decoder") || hay.contains("backbone") {
+        Some(if t.look() == "solid" { "solid-cuboid" } else { "flat-trapezoid" })
+    } else {
+        None
+    }
+}
+
+fn builtin_network_family(kind: &str) -> Option<&'static str> {
+    match kind {
         "trapezoid-network" | "trapezoid" => Some("trapezoid-mesh"),
         "layer-bars" | "layer-bar" | "layer-stack" => Some("layer-bars"),
         "encoder" | "decoder" | "unet" => Some("flat-trapezoid"),
@@ -1111,15 +1132,7 @@ fn network_visual_family(kind: &str, style: &str, lib: &Library) -> Option<&'sta
         | "text-encoder-stage"
         | "snippet-encoder-stage"
         | "encode-to-latent" => Some("solid-cuboid"),
-        _ => {
-            let t = lib.get(kind, style)?;
-            let hay = format!("{} {} {}", k, t.description.to_lowercase(), t.tags.join(" ").to_lowercase());
-            if hay.contains("network") || hay.contains("encoder") || hay.contains("decoder") || hay.contains("backbone") {
-                Some(if t.look() == "solid" { "solid-cuboid" } else { "flat-trapezoid" })
-            } else {
-                None
-            }
-        }
+        _ => None,
     }
 }
 
@@ -1137,7 +1150,8 @@ fn looks_like_dataset_node(n: &crate::spec::Node) -> bool {
 
 pub fn block_advice_for(g: &Graph, lib: &Library, description: &str) -> Vec<String> {
     let said = description.to_lowercase();
-    let allow_decoder = description_mentions_decoder(description);
+    // A library-only review has no study description to rule a decoder out.
+    let allow_decoder = description.trim().is_empty() || description_mentions_decoder(description);
     let mut out = Vec::new();
     let mut net_families: Vec<(String, String, &'static str)> = Vec::new();
 
@@ -1285,6 +1299,15 @@ pub fn looks(fig: &crate::Figure) -> Vec<String> {
         push(format!("{n} stretch(es) of line run along a frame's border"));
     }
     out
+}
+
+#[cfg(feature = "web")]
+pub(crate) fn checked_indexed(text: &str, p: &FlowPrompt, provider: String, retried: bool) -> Result<TextProposal, String> {
+    let c = check_text(text, p)?;
+    Ok(TextProposal {
+        dsl: c.text, graph: c.graph, provider, retried, warnings: c.warnings, looks: c.looks,
+        polished: false, sent_back: Vec::new(), first_dsl: None, page_text_pt: c.page_text_pt, shape: c.shape,
+    })
 }
 
 fn reply_checked(v: &Value, p: &FlowPrompt) -> Result<Checked, String> {

@@ -38,6 +38,74 @@
   const list = (cap) => el("ul", "open-list" + (cap ? " cap" : ""));
   const row = (ul, ...kids) => { const li = el("li"); li.append(...kids); ul.append(li); return li; };
 
+  function portraitLibrary(api) {
+    const drawer = el("details", "lc-portraits"), toggle = el("summary", "", "頭像庫");
+    const picker = el("input"), add = el("button", "btn", "加入圖片"), tray = el("div", "portrait-tray");
+    const note = el("span", "portrait-note"), controls = el("div", "line");
+    picker.type = "file";
+    picker.accept = "image/png,image/jpeg,image/webp";
+    picker.multiple = true;
+    picker.hidden = true;
+    add.type = "button";
+    add.onclick = () => picker.click();
+    note.setAttribute("role", "status");
+    const hint = "開會時隨機分給專家，不重複。圖庫只存在本機。";
+    note.textContent = hint;
+    controls.append(add, note, picker);
+    drawer.append(toggle, controls, tray);
+    let generation = 0;
+    async function refresh() {
+      const id = ++generation;
+      try {
+        const { ids } = await api.portraits();
+        if (id !== generation) return;
+        toggle.textContent = "頭像庫　" + ids.length;
+        tray.replaceChildren();
+        for (const [i, key] of ids.entries()) {
+          const cell = el("div", "portrait-cell"), img = el("img");
+          img.alt = "頭像 " + (i + 1);
+          img.src = "/api/portraits/" + encodeURIComponent(key);
+          img.loading = "lazy";
+          const del = icoBtn("x", "移除頭像 " + (i + 1), async () => {
+            if (!confirm("從本機圖庫移除這張圖？已建立的會議會保留當時的頭像。")) return;
+            del.disabled = true;
+            try { await api.removePortrait(key); await refresh(); }
+            catch (e) { note.textContent = e.message; del.disabled = false; }
+          });
+          cell.append(img, del);
+          tray.append(cell);
+        }
+        window.paintIcons?.(tray);
+      } catch (e) { note.textContent = e.message; }
+    }
+    picker.onchange = async () => {
+      const files = Array.from(picker.files);
+      picker.value = "";
+      if (!files.length) return;
+      add.disabled = true;
+      let failure = "", count = 0;
+      for (const [i, file] of files.entries()) {
+        note.textContent = "加入中　" + (i + 1) + " / " + files.length;
+        try {
+          if (file.size > 5 * 1024 * 1024) throw new Error("圖片上限 5 MB");
+          const url = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error("讀取失敗"));
+            reader.readAsDataURL(file);
+          });
+          await api.addPortrait(url);
+        } catch (e) { count++; failure = e.message; }
+      }
+      note.textContent = failure ? count + " 張無法加入。" + failure : hint;
+      await refresh();
+      add.disabled = false;
+    };
+    drawer.ontoggle = () => { if (drawer.open) refresh(); };
+    return drawer;
+  }
+
+
   function mount(root, api, { open }) {
     let fixed = [];      // the seats every meeting has that ask a cloud model: [{ id, name, cloud }]
     let models = [];     // Claude + AGY models of 設定 → 模型: [{ id, label }]
@@ -269,6 +337,7 @@
       plus.type = go.type = "button"; who.hidden = true;
       end.append(plus, go); who.append(seats, end);
       b3.body.append(line, say, who);
+      if (api.portraits) b3.body.append(portraitLibrary(api));
       function tell(text, err) { say.textContent = text || ""; say.classList.toggle("err", !!err); say.hidden = !text; }
 
       // The model and effort of one role, as two small menus; `c` is changed in place.

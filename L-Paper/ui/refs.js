@@ -692,7 +692,14 @@ const PCRefs = (() => {
     const bar = el("div", "refs-bar");
     const add = el("button", "primary small", "插入引用…");
     add.onclick = () => { $("#dlgPaperRefs").close(); PCRefs.picker($("#wbCite") ?? $("#actRefs")); };
-    bar.append(add);
+    const renum = el("button", "small", "重算引用編號");
+    renum.title = "依目前內文出現順序手動更新 [1], [2]…（不重跑 LaTeX）";
+    renum.onclick = () => {
+      const n = PCTex.renumberCites?.(state.paper?.sections ?? [], state.paper?.front ?? "");
+      LoreShell.toast(`已依目前順序更新 ${n ?? 0} 筆引用編號`);
+      paperPage();
+    };
+    bar.append(add, renum);
     box.append(bar);
     const local = c.local ?? [];
     const find = (k) => refs.find((x) => x.key === k) ?? local.find((x) => x.key === k);

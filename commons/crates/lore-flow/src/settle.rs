@@ -268,13 +268,15 @@ pub fn settle(g: &Graph) -> (Graph, Vec<String>) {
         for (k, c) in chars.iter().enumerate() {
             if *c == '$' {
                 maths = !maths;
-            } else if *c == ' ' && !maths {
+            } else if *c == ' ' && !maths
+                && !crate::text::joined_at_space(&chars[..k].iter().collect::<String>(), &chars[k + 1..].iter().collect::<String>())
+            {
                 cuts.push(k);
             }
         }
         let mid = chars.len() as f64 / 2.0;
         if let Some(k) = cuts.into_iter().min_by(|a, b| (*a as f64 - mid).abs().partial_cmp(&(*b as f64 - mid).abs()).unwrap()) {
-            n.label = format!("{}\\\\{}", chars[..k].iter().collect::<String>(), chars[k + 1..].iter().collect::<String>());
+            n.label = crate::text::break_before(&chars[..k].iter().collect::<String>(), &chars[k + 1..].iter().collect::<String>());
             said.push(format!("{}：長標籤斷成兩行", n.id));
         }
     }

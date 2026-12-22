@@ -261,6 +261,26 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     (prompt, known)
 }
 
+// Optional local planning instructions are only read for an explicitly
+// selected local model, never an automatic route with a cloud fallback.
+fn local_research_plan(model: Option<&str>, convert: bool, profile: &skp::DocProfile) -> bool {
+    !convert && matches!(profile, skp::DocProfile::ResearchPaper)
+        && model.is_some_and(|id| id.strip_prefix("local:").is_some_and(|name| !name.trim().is_empty()))
+}
+
+fn check_material(sections: &[sk::Section], inventory: &[sk::Inv]) -> Result<(), String> {
+    let missing: Vec<_> = inventory.iter()
+        .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "flow" | "table"))
+        .filter(|i| !sections.iter().flat_map(|s| &s.blocks).flat_map(|b| &b.paras).any(|p| p.floats.contains(&i.label)))
+        .map(|i| i.label.as_str()).collect();
+    let absent: Vec<_> = ["methods", "results"].into_iter()
+        .filter(|role| !sections.iter().any(|s| s.role == *role)).collect();
+    if !missing.is_empty() || !absent.is_empty() {
+        return Err(format!("研究骨架缺少章節角色 [{}] 或未分配所選圖表 [{}]", absent.join(", "), missing.join(", ")));
+    }
+    Ok(())
+}
+
 /// Plan (or, `convert`, plan with the interview's answers and hang them on the paragraphs) on a
 /// task of its own. The job is marked and held by the caller.
 fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<String>) {
@@ -270,7 +290,15 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
         let _held = held;
         let r = async {
             let sess = load(&c2.draft_dir).map_err(|_| "讀不到 session".to_string())?;
-            let (prompt, known) = plan_input(&c2, &sess, convert);
+            let (mut prompt, known) = plan_input(&c2, &sess, convert);
+            let guide = local_research_plan(model.as_deref(), convert, &doc_profile(&c2))
+                .then(|| std::fs::read_to_string(c2.ws.join("prompts/local/research-plan.md")).ok())
+                .flatten().filter(|s| !s.trim().is_empty() && s.len() <= 8192);
+            let schema = if let Some(text) = &guide {
+                prompt.user.push_str("\n\n");
+                prompt.user.push_str(text);
+                skp::research_schema(&known)
+            } else { skp::schema() };
             let base = sess.skeleton.clone().unwrap_or_default();
             // checked on a copy (a reply that does not pass is asked again); applied below on the fresh one
             let eng = engines(&s2);
@@ -287,9 +315,16 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
                     .await;
                     return Ok::<(), String>(());
                 }
-                res = engine::structured(&eng, skp::TASK, &prompt, skp::schema(), model.as_deref(), |x| {
+                res = engine::structured(&eng, skp::TASK, &prompt, schema, model.as_deref(), |x| {
                     let mut k = base.clone();
-                    skp::parse(x, &known, &mut k).map(|_| x.to_string())
+                    let plan = skp::parse(x, &known, &mut k)?;
+                    if guide.is_some() {
+                        // Include the existing evidence-based placement step.
+                        // Run it on the trial copy, never on the live session.
+                        skp::install(&mut k, plan);
+                        check_material(&k.sections, &k.inventory)?;
+                    }
+                    Ok(x.to_string())
                 }) => res,
             };
             let (reply, _used) = reply_res?;
@@ -1490,9 +1525,13 @@ struct PlaceBody {
     /// When true, also generate & apply formal title, running title, keywords, and declarations to main.tex.
     #[serde(default)]
     frontmatter: bool,
-    /// When true, also materialize planned flow/plot figures and tables headlessly.
+    /// When true, also materialize planned flow/plot figures and tables headlessly (synchronously).
     #[serde(default)]
     materialize_floats: bool,
+    /// When true (UI「放進論文」), materialize remaining planned figures asynchronously in a tracked
+    /// skeleton job so the UI shows live progress without blocking the place response.
+    #[serde(default)]
+    auto_floats: bool,
 }
 
 /// 放進論文 from the skeleton: one section (the paper's section of its role) or every one with
@@ -1570,6 +1609,16 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     }
     if only.is_none() && b.materialize_floats {
         let _ = super::autofloats::materialize_figures(&s, &c, &source).await;
+    }
+    let mut spawn_bg_floats = false;
+    let mut bg_float_total = 0usize;
+    if only.is_none() && b.auto_floats && !b.materialize_floats {
+        let stand_ins = pc_core::draft::figures::stand_ins(&c.dir);
+        let pending_figs = stand_ins.iter().filter(|si| si.kind != "table").count();
+        if pending_figs > 0 && has_writing_engine(&s, None).await {
+            spawn_bg_floats = true;
+            bg_float_total = pending_figs;
+        }
     }
     if spawn_bg_abstract {
         let s_bg = s.clone();
@@ -1686,12 +1735,83 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
             }
         }
     }
-    reply(&c, &sess)
+    let mut sess_out = sess;
+    if spawn_bg_floats {
+        if let Some(held) = hold(&c.draft_dir, "job") {
+            let job = sk::Job {
+                kind: "floats".into(),
+                label: "生成圖表".into(),
+                done: 0,
+                total: bg_float_total,
+                error: String::new(),
+            };
+            if let Ok(mut live) = load(&c.draft_dir) {
+                if let Some(k) = live.skeleton.as_mut() {
+                    k.job = Some(job);
+                    k.rev += 1;
+                }
+                let _ = save(&c.draft_dir, &live);
+                sess_out = live;
+            }
+            drop(_g);
+            let s_bg = s.clone();
+            let dir_bg = c.dir.clone();
+            let draft_dir_bg = c.draft_dir.clone();
+            let ws_bg = c.ws.clone();
+            let kv_bg = c.key_value.clone();
+            let scope_bg = c.scope.clone();
+            let source_bg = source.clone();
+            tokio::spawn(async move {
+                let _held = held;
+                let c_bg = Ctx { dir: dir_bg, draft_dir: draft_dir_bg.clone(), scope: scope_bg, ws: ws_bg, key_value: kv_bg };
+                let report = super::autofloats::materialize_figures(&s_bg, &c_bg, &source_bg).await;
+                let _g = LOCK.lock().await;
+                if let Ok(mut live) = load(&draft_dir_bg) {
+                    if let Some(k) = live.skeleton.as_mut() {
+                        if !report.errors.is_empty() {
+                            k.job = Some(sk::Job {
+                                kind: "floats".into(),
+                                label: "生成圖表".into(),
+                                done: report.figures_built.len(),
+                                total: bg_float_total,
+                                error: report.errors.join("；"),
+                            });
+                        } else {
+                            k.job = None;
+                        }
+                        k.rev += 1;
+                    }
+                    let _ = save(&draft_dir_bg, &live);
+                }
+            });
+            return reply(&c, &sess_out);
+        }
+    }
+    reply(&c, &sess_out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_planning_checks_selected_material_before_writing() {
+        let profile = skp::DocProfile::ResearchPaper;
+        assert!(!local_research_plan(None, false, &profile));
+        assert!(!local_research_plan(Some("agy:other"), false, &profile));
+        assert!(!local_research_plan(Some("local:current"), true, &profile));
+        assert!(local_research_plan(Some("local:current"), false, &profile));
+        let inv = [sk::Inv { keep:true, kind:"flow".into(), label:"fig:f".into(), ..Default::default() }];
+        let mut sections = vec![sk::Section {role:"results".into(), ..Default::default()}];
+        assert!(check_material(&sections, &inv).is_err());
+        sections.push(sk::Section {role:"methods".into(), ..Default::default()});
+        assert!(check_material(&sections, &inv).is_err());
+        sections[1].blocks.push(sk::Block { paras: vec![sk::Para::default()], ..Default::default() });
+        let mut trial = Skeleton { inventory: inv.to_vec(), ..Default::default() };
+        skp::install(&mut trial, skp::Planned { sections, questions: vec![], uses: Default::default() });
+        assert!(check_material(&trial.sections, &trial.inventory).is_ok());
+        assert_eq!(trial.sections[1].blocks[0].paras[0].floats, ["fig:f"]);
+    }
 
     #[test]
     fn pregen_ready_ids_filters_written_busy_pending_empty_and_open_threads() {

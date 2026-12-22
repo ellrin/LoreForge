@@ -74,7 +74,7 @@ fn draw(spec: &FlowSpec, cat: &Catalogue, f: Format, pick: Option<&str>) -> Vec<
             let binding = plate::binding(&g, &f, &p, &m);
             let routes = route::route(&g2, &lay);
             let built = build::build_with(&g2, &theme, &vars, &cat.library, &NoMath, &lay, &routes, 2, &modules::no_images);
-            Drawn { p, binding, g: g2.clone(), all: all.clone(), fig: Figure { layout: lay, routes, built }, stripped: stripped.clone(), f: f.clone(), fills }
+            Drawn { p, binding, g: g2.clone(), all: all.clone(), fig: Figure { layout: lay, routes, built, composition_applied: None }, stripped: stripped.clone(), f: f.clone(), fills }
         })
         .collect()
 }

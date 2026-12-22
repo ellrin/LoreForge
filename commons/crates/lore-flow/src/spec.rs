@@ -32,7 +32,7 @@ pub const MODULES: [(&str, &str); 19] = [
 ];
 
 /// What a node is in the story (decides its colour through the theme).
-pub const ROLES: [&str; 9] = ["input", "model", "op", "data", "output", "gt", "loss", "merge", "note"];
+pub const ROLES: [&str; 10] = ["input", "model", "op", "data", "output", "gt", "loss", "merge", "note", "handoff"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -194,7 +194,7 @@ pub struct Panel {
     pub id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    /// Flow direction inside the panel: `right` (default) or `down`.
+    /// Flow direction inside the panel: `right` (default), `left` or `down`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
     /// No frame and no title (loose nodes that sit beside the panels).
@@ -401,7 +401,9 @@ pub enum SpecError {
     DuplicatePanel(String),
     #[error("node {node:?} uses module {module:?}, which is not in the library")]
     UnknownModule { node: String, module: String },
-    #[error("node {node:?} has role {role:?} (allowed: input, model, op, data, output, gt, loss, merge, note)")]
+    #[error("node {0:?} needs a positive whole number for branch_slot (1–65535)")]
+    InvalidBranchSlot(String),
+    #[error("node {node:?} has role {role:?} (allowed: input, model, op, data, output, gt, loss, merge, note, handoff)")]
     UnknownRole { node: String, role: String },
     #[error("node {node:?} is in panel {panel:?}, which does not exist")]
     UnknownPanel { node: String, panel: String },
@@ -454,6 +456,15 @@ pub fn valid_id(s: &str) -> bool {
 }
 
 impl Graph {
+    /// Direction is local to one panel. Reversing a layout never reverses an edge.
+    pub(crate) fn leftward(&self, panel: &str) -> bool {
+        self.panels.iter().any(|p| p.id == panel && p.dir == "left")
+    }
+
+    pub(crate) fn port_side(&self, n: &Node, input: bool) -> &'static str {
+        if input != self.leftward(&n.panel) { "left" } else { "right" }
+    }
+
     pub fn from_json(s: &str) -> Result<Graph, String> {
         serde_json::from_str(s).map_err(|e| e.to_string())
     }
@@ -494,6 +505,11 @@ impl Graph {
             }
             if !MODULES.iter().any(|(m, _)| *m == n.module) && !extra_modules.contains(&n.module) {
                 return Err(SpecError::UnknownModule { node: n.id.clone(), module: n.module.clone() });
+            }
+            if let Some(value) = n.params.get("branch_slot")
+                && !value.as_f64().is_some_and(|v| v.fract() == 0. && (1.0..=u16::MAX as f64).contains(&v))
+            {
+                return Err(SpecError::InvalidBranchSlot(n.id.clone()));
             }
             if !n.role.is_empty() && !ROLES.contains(&n.role.as_str()) {
                 return Err(SpecError::UnknownRole { node: n.id.clone(), role: n.role.clone() });

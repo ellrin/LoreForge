@@ -6,3 +6,4 @@ pub mod files;
 pub mod meeting;
 pub mod setup;
 pub mod shared;
+pub mod portraits;

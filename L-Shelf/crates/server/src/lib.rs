@@ -201,8 +201,24 @@ impl AppState {
 
 /// `L-Shelf/` (this crate is `L-Shelf/crates/server`).
 pub fn app_dir() -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    d.canonicalize().unwrap_or(d)
+    build_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+// An isolated desktop build can still locate the permanent checkout.
+// Runtime workspace and config overrides are resolved by the caller.
+fn build_dir(home: Option<&str>) -> PathBuf {
+    let dir = match home.filter(|s| !s.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Shelf"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
+    dir.canonicalize().unwrap_or(dir)
+}
+
+#[test]
+fn desktop_build_path_uses_explicit_checkout_or_source() {
+    assert_eq!(build_dir(None), build_dir(Some("")));
+    assert!(build_dir(None).ends_with("L-Shelf"));
+    assert_eq!(build_dir(Some("/build-fixture")), PathBuf::from("/build-fixture/L-Shelf"));
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {
@@ -389,6 +405,9 @@ async fn events(State(s): State<Shared>, Query(q): Query<EventsQ>) -> Json<Value
 
 #[derive(serde::Deserialize)]
 struct SearchQ {
+    folder_of: Option<String>,
+    folder_up: Option<usize>,
+    location: Option<usize>,
     q: Option<String>,
     cat: Option<String>,
     limit: Option<usize>,
@@ -403,6 +422,15 @@ async fn search_h(State(s): State<Shared>, Query(q): Query<SearchQ>) -> Json<Val
     let idx = s.index();
     let f = Filter::parse(q.cat.as_deref());
     let query_text = q.q.as_deref().unwrap_or_default().trim();
+    if let Some(id) = q.folder_of.as_deref() {
+        let anchor = (id, q.location.unwrap_or(0), q.folder_up.unwrap_or(0));
+        let (found, total, facets) = search::scoped(&idx, query_text, &f, q.limit.unwrap_or(30), Some(anchor));
+        let folders = if q.folder_up.is_some() && query_text.is_empty() && f.is_empty() {
+            search::children(&idx, anchor)
+        } else { Vec::new() };
+        let items: Vec<_> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "snippet": x.snippet, "at": x.at })).collect();
+        return Json(json!({ "total": total, "items": items, "facets": facets, "folders": folders }));
+    }
     let want_visual = q.visual.is_some() || q.loose.is_some();
 
     let visual_hits = if want_visual && !query_text.is_empty() {

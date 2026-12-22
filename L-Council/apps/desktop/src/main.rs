@@ -102,7 +102,14 @@ fn drop_call(paths: &[PathBuf]) -> String {
 
 /// `L-Council/` of this checkout (where `web/` lives when the app runs from the repository).
 fn repo_app_dir() -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    discovery_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+fn discovery_dir(local_build_root: Option<&str>) -> PathBuf {
+    let p = match local_build_root.filter(|v| !v.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Council"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
     p.canonicalize().unwrap_or(p)
 }
 
@@ -372,4 +379,10 @@ mod tests {
         // the identifier is the one the link scheme is registered under
         assert!(include_str!("../Info.plist").contains("<string>io.github.ellrin.lorecouncil</string>"));
     }
+}
+
+#[test]
+fn isolated_build_discovers_the_permanent_checkout() {
+    assert_eq!(discovery_dir(Some("")), discovery_dir(None));
+    assert!(discovery_dir(Some("local-build-fixture")).ends_with("local-build-fixture/L-Council"));
 }

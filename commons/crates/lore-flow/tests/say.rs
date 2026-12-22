@@ -54,6 +54,8 @@ fn the_schema_names_every_command_and_only_its_fields() {
         Command::Stretch { a: "a".into(), way: Fill::Both },
         Command::Break { a: "a".into(), before: "w".into() },
         Command::OneLine { a: "a".into() },
+        Command::DeleteEdge { from: "a".into(), to: "b".into() },
+        Command::LineCurve { from: "a".into(), to: "b".into(), curve: true },
         Command::LineSide { from: "a".into(), to: "b".into(), leave: Some(Way::Right), arrive: None },
         Command::Brace { a: "a".into(), from: "b".into(), to: "c".into(), toward: Some("d".into()) },
         Command::Fork { a: "a".into(), to: vec!["b".into(), "c".into()] },

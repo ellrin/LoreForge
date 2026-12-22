@@ -186,7 +186,9 @@ summaries. Empty if the record shows no order.\n\
 suspected, what surprised them, what they planned next. Keep it close to their words (translate to Traditional \
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
-5. `tables`: use concise English headers and labels. Copy reported values, units and uncertainty exactly. Never calculate missing results.\n\
+5. `tables`: the results tables a paper would need, built from the record: a cohort or dataset table when splits or sample counts are recorded, plus comparison and ablation tables with real published metrics (thresholds belong once in Methods, not in a header). \
+NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`) or `3-seed` / `random seed` jargon in paper tables: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods or the table footnote. \
+Use sentence case for column headings. Name the quantity and unit, distinguish comparison groups, and label intervals with their estimand. Prefer standard abbreviations to clipped words. Do not infer a confidence level. Copy reported values, units and uncertainty exactly. Never calculate missing results. `columns` = academic English headings, `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon (use each method's published name), and NEVER unexplained internal script slugs like `run_adj`, `E2`, `E4`, or `A3`. \
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
 6. `conflicts`: every number that differs between the record and the paper's existing tables (Traditional Chinese, \
@@ -945,8 +947,13 @@ state it (or its wording) only where the points themselves state it.\n\
 Preserve reported uncertainty, units and sample sizes. Never infer missing results.\n",
         para.kind, para.plan, para.zh
     );
-    // pending items in 999 mode: write 999 directly instead of \pending* boxes
-    if !para.pending.is_empty() {
+    // A pending table cell has an editable sentinel. An abstract has no
+    // such cells: summarize observed outcomes and describe pending work in words.
+    if section.eq_ignore_ascii_case("Abstract") {
+        x += "Abstract discipline: Follow the target journal’s structure and word limit when supplied. Otherwise use one unstructured paragraph of 150–250 words, without citations, equations or float references. Spell out every abbreviation on first use. \
+Summarize completed outcomes only. State outstanding evaluations in words, omitting numeric placeholders, missing metrics, \\pending commands and bracketed notes. \
+Do NOT copy-paste or literally translate the paper's key_value thesis statement. Distinguish the actual evaluation cohort, endpoint, controls and exploratory explanations. Conclude only what the results support.\n";
+    } else if !para.pending.is_empty() {
         let rules = super::pending::prompt_rules_999(s, &para.pending);
         if !rules.is_empty() {
             x += &format!("This paragraph reports or depends on pending results: {}.\n", para.pending.join(", "));
@@ -954,11 +961,6 @@ Preserve reported uncertainty, units and sample sizes. Never infer missing resul
         }
     } else {
         x += &super::pending::not_here(s);
-    }
-    if section.eq_ignore_ascii_case("Abstract") {
-        x += "Abstract discipline: Follow the target journal’s structure and word limit when supplied. Spell out every abbreviation on first use. \
-Write 999 directly for any pending or awaiting-review numeric metric (never emit \\pending marks or bracketed notes). \
-Do NOT copy-paste or literally translate the paper's key_value thesis statement. Conclude only what the results support.\n";
     }
     let full: Vec<&Claim> = s.claims.iter().filter(|c| c.home == section && para.sources.iter().any(|src| src == &c.id)).collect();
     let back: Vec<&Claim> = s.claims.iter().filter(|c| c.home != section && para.sources.iter().any(|src| src == &c.id)).collect();
@@ -1327,7 +1329,11 @@ mod tests {
         assert!(x.contains("target journal’s structure and word limit"), "{x}");
         assert!(x.contains("Spell out every abbreviation on first use"), "{x}");
         assert!(x.contains("Do NOT copy-paste or literally translate the paper's key_value"), "{x}");
-        assert!(x.contains("Write 999 directly"), "{x}");
+        assert!(x.contains("omitting numeric placeholders") && !x.contains("Write 999 directly"), "{x}");
+        let mut pending = p.clone();
+        pending.pending.push("P1".into());
+        let text = compose_extra(&pending, &s, "Abstract", "", &[], &[], "");
+        assert!(!text.contains("Write 999 directly") && !text.contains("depends on pending results"), "{text}");
     }
 
     #[test]

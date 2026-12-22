@@ -84,11 +84,17 @@ pub(crate) fn abstract_para(sess: &Session, key_value: &str) -> ds::OutlinePara 
             en.push(format!("{} ({})", line.trim(), c.home));
         }
     }
-    // what the outline's Methods and Results say, first point of each paragraph
-    for o in sess.outline.iter().filter(|o| o.section == "Methods" || o.section == "Results") {
+    // For an in-progress manuscript use the plan only where there is no
+    // written paragraph. Never feed a previous abstract back into its own input.
+    for o in sess.outline.iter().filter(|o| matches!(o.section.as_str(), "Methods" | "Results" | "Conclusion")) {
+        let draft = sess.drafts.iter().find(|d| d.section == o.section && !super::stale(d));
         for p in &o.paras {
-            if let Some(first) = p.en.first() {
-                en.push(format!("{} — {first}", o.section));
+            let written = draft.and_then(|d| d.paras.iter().find(|q| !p.id.is_empty() && q.para == p.id))
+                .map(|q| q.text.trim()).filter(|t| !t.is_empty());
+            if let Some(prose) = written {
+                en.push(format!("{} (draft): {prose}", o.section));
+            } else if let Some(first) = p.en.first() {
+                en.push(format!("{} (plan): {first}", o.section));
             }
         }
     }
@@ -113,7 +119,7 @@ pub(crate) fn abstract_rules(v: &Venue) -> String {
     format!(
         "\nThis is the ABSTRACT: one unstructured paragraph of {lo}–{hi} words, no headings, no citations, no equations, \
 no figure or table references, every abbreviation spelled out at first use. Background in one or two sentences, then the aim, \
-the materials and methods, the main results with their numbers, and the conclusion.\n"
+the materials and methods, the main results with their numbers, and the conclusion. Use the current manuscript to distinguish hypotheses, exploratory results and completed evaluations. State which evaluations remain pending in words. Omit unmeasured metrics from this summary and never describe a placeholder as a value.\n"
     )
 }
 
@@ -134,9 +140,24 @@ pub(crate) fn paper_section(dir: &Path, section: &str) -> Option<paper::Section>
     all.iter().find(|s| role(s) == want).or_else(|| if want == "methods" { all.iter().find(|s| matches!(role(s), "data" | "experiments")) } else { None }).cloned()
 }
 
+/// Role detection also matches topic keywords. Only literal aliases of the
+/// parent heading are redundant, so keep descriptive titles in that role.
+fn repeats_section_heading(section: &str, title: &str) -> bool {
+    let text = pc_core::text::strip_latex(title).replace('&', " and ");
+    let title = text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    match title.as_str() {
+        "introduction" => section == "introduction",
+        "method" | "methods" | "methodology" | "materials and methods" | "patients and methods" | "subjects and methods" => section == "methods",
+        "result" | "results" => section == "results",
+        "discussion" => section == "discussion",
+        "conclusion" | "conclusions" => section == "conclusion",
+        _ => false,
+    }
+}
+
 /// A drafted section as the paragraphs of its paper section, the outline's subsections as
 /// `\subsection{…}` before their first paragraph.
-pub(crate) fn section_paragraphs(sess: &Session, d: &ds::DraftSection) -> Vec<String> {
+fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut current: Option<String> = None;
     let sec_role = vp::canonical_role(&d.section);
@@ -148,12 +169,23 @@ pub(crate) fn section_paragraphs(sess: &Session, d: &ds::DraftSection) -> Vec<St
             .and_then(|o| o.subsection.clone())
             // Never emit a redundant \subsection{Materials and Methods} inside \section{Method}
             // or \subsection{Conclusions} inside \section{Conclusion}.
-            .filter(|s| vp::canonical_role(s) != sec_role);
+            .filter(|s| !repeats_section_heading(sec_role, s))
+            // The planner's section title is an author-facing label. A
+            // single-block projection can reuse it as a fallback heading.
+            // Do not leak that label into English paper text. Leave book
+            // chapters, explicit headings and multilingual prose alone.
+            .filter(|title| {
+                !(paper && super::autofloats::has_cjk(title)
+                    && !super::autofloats::has_cjk(&p.text)
+                    && sess.skeleton.as_ref().is_some_and(|k| k.sections.iter().any(|sec| {
+                        sec.title == *title && sec.blocks.iter().any(|b| b.paras.iter().any(|x| x.id == p.para))
+                    })))
+            });
         if sub.is_some() && sub != current {
             out.push(format!("\\subsection{{{}}}", meta::tex_text(sub.as_deref().unwrap_or(""))));
         }
         current = sub;
-        out.push(p.text.trim().to_string());
+        out.push(lore_notation::unicode::numeric_pm(p.text.trim()).into_owned());
     }
     out
 }
@@ -225,6 +257,21 @@ fn float_label(tex: &str) -> Option<&str> {
     let end = rest.find('}')?;
     let lbl = rest[..end].trim();
     (!lbl.is_empty()).then_some(lbl)
+}
+
+/// A tall diagram cannot occupy a top-only float when its caption pushes
+/// the block above the class's top fraction. It then stalls every later
+/// figure. Allow a float page without shrinking the diagram or its labels.
+/// Never migrate a custom placement or an unrelated author figure.
+pub(super) fn flow_placement(block: &str, label: &str) -> String {
+    if label.is_empty() || !block.contains(&format!("\\label{{{label}}}"))
+        || !block.contains(r"\includegraphics[width=\linewidth]{figures/") {
+        return block.into();
+    }
+    if let Some(body) = block.strip_prefix(r"\begin{figure}[t]") {
+        return format!("\\begin{{figure}}[!htbp]{body}");
+    }
+    block.into()
 }
 
 /// Place each float immediately after the first prose paragraph in `paras` that cites its `\label{...}`
@@ -333,11 +380,11 @@ pub(crate) fn place_with_profile(
                 keep("abstract.tex", &old)?;
                 done.replaced.push("Abstract".into());
             }
-            write_abstract(dir, &text)?;
+            write_abstract(dir, &lore_notation::unicode::numeric_pm(&text))?;
             done.sections.push((d.section.clone(), "Abstract".into()));
             continue;
         }
-        let paras = section_paragraphs(sess, d);
+        let mut paras = section_paragraphs(sess, d, true);
         let mut target = match paper_section(dir, &d.section) {
             Some(mut s) => {
                 // Upgrade generic template headings (e.g. "Method" / "Result" / "Conclusion") to the
@@ -368,8 +415,10 @@ pub(crate) fn place_with_profile(
         let journal = meta::read_meta(dir).journal;
         let have = pc_core::open::source_files(dir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n") + &floats.join("\n");
         let mut stand_ins: Vec<String> = vec![];
+        super::deferred::resolve(dir, journal.as_deref(), sess, &have, &mut paras, &mut stand_ins)?;
         let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for it in sess.figures.iter().flat_map(|p| p.kept()) {
+            if sess.skeleton.as_ref().is_some_and(|s|s.inventory_set && s.inventory.iter().any(|i|i.label==it.label && !i.keep)){continue}
             let lab = format!("\\label{{{}}}", it.label);
             if !have.contains(&lab) && seen_labels.insert(it.label.clone()) && paras.iter().any(|p| p.contains(&format!("{{{}}}", it.label))) {
                 if it.kind == "table"
@@ -384,7 +433,7 @@ pub(crate) fn place_with_profile(
         if let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) {
             let sec_role = vp::canonical_role(&d.section);
             let mut placed_method_flow = false;
-            let mut placed_result_plot = false;
+
             for inv in sk.inventory.iter().filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table")) {
                 let lab = format!("\\label{{{}}}", inv.label);
                 let referenced = paras.iter().any(|p| p.contains(&format!("{{{}}}", inv.label)));
@@ -392,17 +441,12 @@ pub(crate) fn place_with_profile(
                 let looks_like_flow = inv.kind == "flow"
                     || (inv.kind == "figure"
                         && ["workflow", "pipeline", "arch", "framework", "overview", "system", "diagram", "流程", "架構"].iter().any(|k| low.contains(k)));
-                let looks_like_result_fig = inv.kind == "figure"
-                    && !looks_like_flow
-                    && ["result", "ablation", "compare", "comparison", "curve", "tradeoff", "perf", "metric", "消融", "比較", "結果"].iter().any(|k| low.contains(k));
                 let auto_method = sec_role == "methods" && looks_like_flow && !placed_method_flow;
-                let auto_result = sec_role == "results" && looks_like_result_fig && !placed_result_plot;
-                if !have.contains(&lab) && (referenced || auto_method || auto_result) && seen_labels.insert(inv.label.clone()) {
+                // Results must actually discuss the chart. Title keywords alone
+                // cannot introduce an unreferenced figure into the paper.
+                if !have.contains(&lab) && (referenced || auto_method) && seen_labels.insert(inv.label.clone()) {
                     if auto_method {
                         placed_method_flow = true;
-                    }
-                    if auto_result {
-                        placed_result_plot = true;
                     }
                     let kind = if inv.kind == "table" { "table" } else { "figure" };
                     let cap = pc_core::draft::figures::best_caption(sess, &inv.label, &inv.title);
@@ -425,6 +469,15 @@ pub(crate) fn place_with_profile(
             }
         }
         let mut all_floats = floats;
+        if let Some(plan) = &sess.figures {
+            for flow in plan.items.iter().filter(|f| f.tool == "flow") {
+                for block in &mut all_floats {
+                    if block.contains(&format!("\\label{{{}}}", flow.label)) {
+                        *block = flow_placement(block, &flow.label);
+                    }
+                }
+            }
+        }
         all_floats.extend(stand_ins);
         target.paragraphs = interleave_floats_near_first_ref(paras, all_floats);
         pc_core::open::write_section(dir, &target)?;
@@ -482,7 +535,7 @@ fn place_book_chapter(
             .iter()
             .filter(|d| d.section != "Abstract" && only.is_none_or(|o| o == d.section))
         {
-            let sec_paras: Vec<String> = section_paragraphs(sess, d)
+            let sec_paras: Vec<String> = section_paragraphs(sess, d, false)
                 .into_iter()
                 .filter(|t| !t.trim().is_empty())
                 .map(|t| lore_notation::unicode::prose_to_latex(&t))
@@ -615,7 +668,20 @@ pub(crate) fn relayout_if_empty(dir: &Path, v: &Venue) -> Result<bool, String> {
 // ── 審稿：期刊要求（程式檢查） ─────────────────────────────
 
 fn words(t: &str) -> usize {
-    pc_core::text::strip_latex(t).split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+    // Search text drops command arguments, but styled prose is still printed.
+    let mut prose = t.to_owned();
+    for cmd in ["emph", "textit", "textbf", "textrm", "textsf", "texttt", "textsc", "underline"] {
+        prose = prose.replace(&format!("\\{cmd}{{"), "{");
+    }
+    pc_core::text::strip_latex(&prose).replace(['{', '}'], "")
+        .split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+}
+
+pub(super) fn revision_length(section: &str, limit: Option<usize>, text: &str) -> Result<(), &'static str> {
+    if section.eq_ignore_ascii_case("Abstract") && limit.is_some_and(|hi| words(text) > hi) {
+        return Err("摘要修訂超過期刊字數上限，已保留原文");
+    }
+    Ok(())
 }
 
 /// The journal's requirements the code can check in the paper itself: the abstract's length,
@@ -642,7 +708,13 @@ pub(crate) fn requirement_findings(dir: &Path, v: &Venue, sess: &Session) -> Vec
     if n < 20 {
         out.push(finding("", "摘要還沒寫：到「草稿」生成 Abstract，再放進論文。".into()));
     } else if v.abstract_max.is_some() && (n > hi || n < lo) {
-        out.push(finding("", format!("摘要 {n} 字；這本期刊要 {lo}–{hi} 字。")));
+        // Link the finding only when it is about this exact editable draft.
+        // A manually edited title block must never select a stale paragraph.
+        let target = sess.drafts.iter().find(|d| d.section == "Abstract")
+            .filter(|d| d.paras.len() == 1).and_then(|d| d.paras.first())
+            .filter(|p| p.text.split_whitespace().eq(abs.split_whitespace()))
+            .map_or("", |p| p.para.as_str());
+        out.push(finding(target, format!("摘要 {n} 字；這本期刊要 {lo}–{hi} 字。")));
     }
     // a paper made by 新論文 starts with its folder name as the title
     let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -713,6 +785,53 @@ mod tests {
     }
 
     #[test]
+    fn descriptive_headings_survive_even_when_they_share_the_parent_role() {
+        for (section, title, keep) in [
+            ("Methods", "Materials and Methods", false),
+            ("Methods", "METHOD", false),
+            ("Methods", "Design of the Sampling Grid", true),
+            ("Methods", "Model Selection Criteria", true),
+            ("Results", "Results by Region", true),
+            ("Discussion", "Discussion of Seasonal Variation", true),
+            ("Conclusion", "Conclusions", false),
+        ] {
+            let mut s = Session::default();
+            s.outline.push(OutlineSection {
+                section: section.into(), subsection: Some(title.into()),
+                paras: vec![OutlinePara { id: format!("{section}0"), ..Default::default() }], confirmed: true,
+            });
+            let out = section_paragraphs(&s, &draft(section, &["Text."]), true);
+            assert_eq!(out.contains(&format!(r"\subsection{{{title}}}")), keep, "{title}");
+            assert_eq!(out.last().unwrap(), "Text.");
+        }
+    }
+
+    #[test]
+    fn english_paper_skips_skeleton_labels_without_merging_results_text() {
+        use pc_core::draft::skeleton::{Block, Para, Section};
+        let mut s = Session::default();
+        for (i, title) in ["結果分析", "Evaluation"].iter().enumerate() {
+            let id = format!("Results{i}");
+            s.skeleton.get_or_insert_with(Default::default).sections.push(Section {
+                title: title.to_string(),
+                blocks: vec![Block { paras: vec![Para { id: id.clone(), ..Default::default() }], ..Default::default() }],
+                ..Default::default()
+            });
+            s.outline.push(OutlineSection {
+                section: "Results".into(), subsection: Some(title.to_string()),
+                paras: vec![OutlinePara { id, ..Default::default() }], confirmed: true,
+            });
+        }
+        let d = draft("Results", &["First.", "Second."]);
+        assert_eq!(section_paragraphs(&s, &draft("Results", &[r"2 \pm 1"]), true).last().unwrap(), r"2 \ensuremath{\pm} 1");
+        assert_eq!(section_paragraphs(&s, &d, true), ["First.", "\\subsection{Evaluation}", "Second."]);
+        assert_eq!(section_paragraphs(&s, &d, false)[0], "\\subsection{結果分析}");
+        assert_eq!(section_paragraphs(&s, &draft("Results", &["第一組。"]), true)[0], "\\subsection{結果分析}");
+        s.skeleton = None;
+        assert_eq!(section_paragraphs(&s, &d, true)[0], "\\subsection{結果分析}");
+    }
+
+    #[test]
     fn drafts_go_into_the_paper_by_role_and_the_abstract_into_its_file() {
         let d = paper_dir("place");
         let mut s = Session::default();
@@ -749,6 +868,16 @@ mod tests {
         place(&d, &Venue::default(), &s, None).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("sections/04-results.tex")).unwrap().matches("\\label{fig:auc}").count(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn revision_length_uses_the_venue_limit_only_for_abstracts() {
+        let x = r"one \emph{two} three";
+        assert_eq!(words(r"\textbf{one \emph{two}} \cite{key} three"), 3);
+        assert!(revision_length("Abstract", Some(3), x).is_ok());
+        assert!(revision_length("Abstract", Some(2), x).is_err());
+        assert!(revision_length("Abstract", None, x).is_ok());
+        assert!(revision_length("Results", Some(2), x).is_ok());
     }
 
     #[test]
@@ -874,4 +1003,33 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn generated_flow_allows_float_pages_without_changing_manual_placement() {
+    let diagram = lore_plot::figure::figure_block("figures/diagram.pdf", "Workflow", "fig:x", false);
+    let changed = flow_placement(&diagram, "fig:x");
+    assert_eq!(changed, diagram.replacen("[t]", "[!htbp]", 1));
+    assert_eq!(flow_placement(&changed, "fig:x"), changed);
+    assert_eq!(flow_placement(&diagram, "fig:y"), diagram);
+    let manual = diagram.replace("[t]", "[H]");
+    assert_eq!(flow_placement(&manual, "fig:x"), manual);
+}
+
+#[cfg(test)]
+#[test]
+fn summary_reads_written_comparisons_and_falls_back_only_for_unwritten_plans() {
+    let mut session = Session::default();
+    let point = |id: &str| ds::OutlinePara { id: id.into(), en: vec![format!("planned {id}")], ..Default::default() };
+    session.outline.push(ds::OutlineSection {
+        section: "Results".into(), paras: vec![point("p1"), point("p2")], ..Default::default()
+    });
+    session.drafts.push(ds::DraftSection {
+        section: "Results".into(),
+        paras: vec![ds::DraftPara { para: "p1".into(), text: "Actual observation".into(), ..Default::default() }],
+        ..Default::default()
+    });
+    let points = abstract_para(&session, "").en.join(" ");
+    assert!(points.contains("Actual observation") && points.contains("planned p2") && !points.contains("planned p1"));
 }

@@ -192,6 +192,10 @@ pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, 
 type Listed = Vec<(&'static str, &'static str)>;
 
 macro_rules! reg {
+    ($r:ident, $l:ident, $m:ident, $p:literal, $h:expr, $limit:expr) => {
+        $l.push((stringify!($m), $p));
+        $r = $r.route($p, axum::routing::$m($h).layer($limit));
+    };
     ($r:ident, $l:ident, $m:ident, $p:literal, $h:expr) => {
         $l.push((stringify!($m), $p));
         $r = $r.route($p, axum::routing::$m($h));
@@ -210,6 +214,11 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, get, "/api/roles", setup::roles);
     reg!(r, l, get, "/api/roles/{id}/picture", setup::picture);
     reg!(r, l, post, "/api/meetings", setup::create);
+    reg!(r, l, get, "/api/portraits", portraits::list);
+    reg!(r, l, get, "/api/portraits/{id}", portraits::get);
+    reg!(r, l, delete, "/api/portraits/{id}", portraits::remove);
+    let picture_limit = axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024);
+    reg!(r, l, post, "/api/portraits", portraits::add, picture_limit.clone());
     // the files a meeting reads, and the native dialog that picks them (package N3)
     reg!(r, l, post, "/api/contents", files::add);
     reg!(r, l, post, "/api/folder", files::scan_folder);
@@ -230,7 +239,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);
     reg!(r, l, put, "/api/meetings/{id}/seats/{seat}/cloud", meeting::seat_cloud);
     reg!(r, l, get, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_get);
-    reg!(r, l, post, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_put);
+    reg!(r, l, post, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_put, picture_limit);
     reg!(r, l, post, "/api/meetings/{id}/share", meeting::share);
     reg!(r, l, get, "/api/meetings/{id}/references", meeting::references);
     reg!(r, l, get, "/api/meetings/{id}/references.bib", meeting::references_bib);

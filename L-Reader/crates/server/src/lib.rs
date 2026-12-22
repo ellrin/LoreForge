@@ -171,7 +171,16 @@ type R = Result<Json<Value>, ApiError>;
 
 /// This app's folder (`LoreForge/L-Reader`).
 pub fn repo_dir() -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    reader_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+// A local build from a worktree may name a permanent checkout for Home::discover.
+// Explicit workspace and runtime Home settings still take precedence.
+fn reader_dir(build_home: Option<&str>) -> PathBuf {
+    let p = match build_home.filter(|v| !v.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Reader"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
     p.canonicalize().unwrap_or(p)
 }
 
@@ -1157,6 +1166,13 @@ async fn open_window(State(s): State<Shared>, Json(b): Json<OpenWindowBody>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_build_uses_the_selected_checkout() {
+        assert_eq!(reader_dir(None), reader_dir(Some("")));
+        assert!(reader_dir(None).join("web/index.html").is_file());
+        assert_eq!(reader_dir(Some("checkout")), PathBuf::from("checkout/L-Reader"));
+    }
 
     #[test]
     fn attachments_carry_the_page() {

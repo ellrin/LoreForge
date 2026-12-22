@@ -384,6 +384,8 @@ pub fn quality_report(fig: &crate::Figure, g: &Graph, page: Option<&PageSpec>) -
     json!({
         "clean": issues == 0,
         "issues": issues,
+        "returns": crate::story::returns(g, &fig.layout).into_iter().map(|(_,i)| &g.nodes[i].id).collect::<std::collections::BTreeSet<_>>(),
+        "crossings": crate::fit::complexity(fig).1,
         "over_text": rep.over_text.len(),
         "through_open": rep.through_open.len(),
         "words_cut": rep.words_cut.len(),
@@ -447,7 +449,8 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
     json!({
         "linear": linear(g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
-        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "params": n.params })).collect::<Vec<_>>(),
+        "story": crate::story::review(&g, &g2, &fig.layout),
+        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "role": n.role, "params": n.params })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(g),
         "problems": spec.problems(g),
@@ -459,6 +462,15 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
 
 /// Everything the page shows about a spec: the drawing, the per-block list, the
 /// blocks / nodes / lines it has (for the colour and legend blocks), what is wrong, and quality.
+fn object_report(flow:&Flow,cat:&Catalogue,spec:&FlowSpec,fig:&crate::Figure,g:&Graph)->crate::contracts::Report{
+    let rules=match crate::contracts::Rules::read(flow.private_dir().as_deref()){
+        Ok(r)=>r, Err(e)=>return crate::contracts::Report{issues:vec![e],..Default::default()}
+    };
+    let mut report=rules.inspect(g,fig,&cat.library,&cat.theme(&spec.theme));
+    rules.check_page(&mut report,spec,fig);
+    report
+}
+
 pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
     let cat = flow.catalogue_arc();
     if let Some(t) = &spec.timeline {
@@ -498,15 +510,18 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         })
         .collect();
     let pb = crate::figure::print_bounds(&fig, spec.frame.map(|_| spec.frame_rect()));
+    let contracts=object_report(flow,&cat,spec,&fig,&g2);
     json!({
         "svg": preview_svg(&fig, width),
         "linear": linear(&g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
-        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "params": n.params })).collect::<Vec<_>>(),
+        "story": crate::story::review(&g, &g2, &fig.layout),
+        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "role": n.role, "params": n.params, "parts": crate::modules::parts::fields(n, &theme, &cat.library) })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(&g),
         "problems": spec.problems(&g),
-        "warnings": fig.built.warnings,
+        "contracts": contracts,
+        "warnings": fig.built.warnings.iter().chain(contracts.issues.iter()).collect::<Vec<_>>(),
         "notation_findings": notation_findings,
         "size": [fig.layout.bounds.w, fig.layout.bounds.h],
         "print_size": [pb.w, pb.h],
@@ -699,6 +714,9 @@ struct DiscussBody {
 /// Request body for `POST /flow/api/draft`.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct DraftRequest {
+    /// Available height for the printed figure, after caption allowance.
+    #[serde(default)]
+    pub max_height_pt: Option<f64>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -822,8 +840,9 @@ pub fn catalogue_json(flow: &Flow) -> Value {
         "lines": EdgeKind::ALL.iter().map(|k| { let e = th.edge(*k); json!({ "id": k.as_str(), "label": k.label(), "color": e.color, "dash": e.dash, "width": e.width }) }).collect::<Vec<_>>(),
         "palette": flow.palette(),
         "modules": modules_summary(&cat),
+        "object_types": crate::contracts::Rules::read(flow.private_dir().as_deref()).map(|r|r.objects).unwrap_or_default(),
         // the timeline styles (the neutral ones, then the author's), with what each cannot draw yet
-        "timelines": cat.timelines.iter().map(|s| json!({ "id": s.id, "name": s.name, "note": s.note, "private": s.private, "cannot": s.cannot })).collect::<Vec<_>>(),
+        "timelines": cat.timelines.iter().map(|s| json!({ "id": s.id, "spacing": s.spacing, "name": s.name, "note": s.note, "private": s.private, "cannot": s.cannot })).collect::<Vec<_>>(),
         "timeline_errors": cat.timeline_errors,
         "timeline_colors": cat.timeline_colors,
         "llm": flow.llm.is_some(),
@@ -834,6 +853,12 @@ pub fn catalogue_json(flow: &Flow) -> Value {
 /// 1-click auto-draft: `propose_text_with` + `Flow`'s `Knowledge` (Top-K filtered) + `settle` +
 /// bounded geometric loop-correction (`look::check`, up to 2 passes keeping only strictly better score).
 pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode, String)> {
+    draft_with_sequence(flow, req, &req.description).await
+}
+
+/// A manuscript can supply a separate author-written workflow. Do not
+/// infer an ordered chain from the abstract, captions or retrieved prose.
+pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str) -> Result<Value, (StatusCode, String)> {
     let desc = req.description.trim();
     let prev_dsl = req.previous_dsl.trim();
     let critique = req.critique.trim();
@@ -909,17 +934,60 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
     }
     let assets = crate::icons::gather_assets(&base_desc, notation.as_ref(), &k, lore_icons::Look::Line);
     let enriched_desc = format!("{base_desc}{}", crate::icons::assets_prompt_block(&assets));
-    let prompt = crate::llm::FlowPrompt {
-        description: &enriched_desc,
-        image: None,
-        notation: notation.as_ref(),
-        library: &cat.library,
-        examples: &examples,
-        page: page_fmt,
-    };
-    let (mut proposal, shown) = crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis)
-        .await
+    let options = crate::indexed::Settings::read(flow.private_dir().as_deref())
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    // Never reduce an existing author's DSL to a simple forward-only graph.
+    let indexed = prev_dsl.is_empty() && critique.is_empty()
+        && options.accepts(if workflow.trim().is_empty() { desc } else { workflow });
+    let steps = (indexed && options.ordered).then(|| crate::indexed::sequence(workflow)).flatten();
+    let default_theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") {
+        "lore-macaron".to_string()
+    } else {
+        String::new()
+    };
+    let rules=crate::contracts::Rules::read(flow.private_dir().as_deref()).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+    let contract_constraints = rules.prompt_constraints(req.page.as_ref().map(|p| p.width_pt));
+    let non_indexed_desc = if contract_constraints.is_empty() {
+        enriched_desc.clone()
+    } else {
+        format!("{enriched_desc}\n\n## Layout and contract rules (must follow)\n{contract_constraints}")
+    };
+    let author = async { if indexed {
+        let source = crate::llm::FlowPrompt {
+            description: &base_desc,
+            image: None,
+            notation: notation.as_ref(),
+            library: &cat.library,
+            examples: &examples,
+            page: page_fmt.clone(),
+        };
+        crate::indexed::propose(llm.as_ref(), &source, &options, steps.as_deref(), &contract_constraints, |g| {
+            rules.prepare(&mut g.clone(), &cat.library, &cat.theme(&default_theme), workflow)
+                .map(|_| ())
+        }).await
+    } else {
+        let non_indexed_prompt = crate::llm::FlowPrompt {
+            description: &non_indexed_desc,
+            image: None,
+            notation: notation.as_ref(),
+            library: &cat.library,
+            examples: &examples,
+            page: page_fmt.clone(),
+        };
+        crate::llm::propose_text_for(llm.as_ref(), &non_indexed_prompt, &k, &effective_emphasis).await
+    }};
+    // Only the source brief reaches the independent reader. Retrieved examples,
+    // private writing hints and previous drafts are not evidence.
+    let audit_source = format!("{desc}\n{critique}");
+    let reader = async {
+        match options.review.as_ref().filter(|_| !desc.is_empty()) {
+            Some(review) => review.prepare(&audit_source).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (drafted, notes) = tokio::join!(author, reader);
+    let (mut proposal, shown) = drafted.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let notes = notes.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
 
     if let Ok(resolved) = crate::icons::resolve_icons(&proposal.dsl, lore_icons::Look::Line, llm.as_ref()).await {
         if !resolved.resolved.is_empty() {
@@ -930,11 +998,6 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         }
     }
 
-    let default_theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") {
-        "lore-macaron".to_string()
-    } else {
-        String::new()
-    };
     let mut best_spec = FlowSpec {
         lore_flow: crate::figure::VERSION,
         dsl: proposal.dsl.clone(),
@@ -942,12 +1005,22 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         page: req.page.clone(),
         ..Default::default()
     };
+    let format_draft=|spec:&mut FlowSpec|->Result<(),(StatusCode,String)>{
+        let mut g=spec.graph(&cat.library).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+        if rules.prepare(&mut g,&cat.library,&cat.theme(&spec.theme),if prev_dsl.is_empty(){workflow}else{prev_dsl})
+            .map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?{
+            spec.dsl=crate::dsl::to_dsl(&g);
+        }
+        Ok(())
+    };
+    format_draft(&mut best_spec)?;
     let (mut best_fig, mut best_g) = render(&best_spec, &cat, notation.as_ref(), &NoMath, best_spec.frame_rect(), 2)
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     let mut best_score = quality_score(&best_fig, &best_g);
 
     // Apply structural settle rules; keep settled result when it renders cleanly without worsening score.
     let (settled_g, mut settled_notes) = crate::settle::settle(&proposal.graph);
+    if steps.is_some() { settled_notes.clear(); }
     if !settled_notes.is_empty() {
         let cand_spec = FlowSpec {
             dsl: crate::dsl::to_dsl(&settled_g),
@@ -968,10 +1041,76 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         }
     }
 
+    let choice = if indexed {
+        crate::motif::candidate(&options.rules, steps.as_deref(), &best_spec, &best_fig, &best_g, &cat, notation.as_ref())
+    } else { None };
+    let adapted = choice.is_some();
+    if let Some((s, f, g)) = choice {
+        best_spec = s;
+        best_fig = f;
+        best_g = g;
+    }
+    // Re-render the complete diagram. An improvement local to a panel is
+    // not sufficient if it degrades another panel or the printed version.
+    let trial_layout = |candidate: Graph, current: &FlowSpec, fig: &crate::Figure,
+                        graph: &Graph, entry: bool| {
+        let trial = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..current.clone() };
+        if trial.graph(&cat.library).ok()? != candidate { return None; }
+        let (f,g) = render(&trial, &cat, notation.as_ref(), &NoMath, trial.frame_rect(), 2).ok()?;
+        if entry && !f.layout.nodes.first().is_some_and(|p| p.lane == 0 && p.layer == 0) {
+            return None;
+        }
+        let (forced,cross,bends) = crate::fit::complexity(fig);
+        let (a,b,c) = crate::fit::complexity(&f);
+        let width = req.page.as_ref().map_or(fig.layout.bounds.w, |p| p.width_pt);
+        if a > forced || b > cross || c > bends || (!entry && b == cross && c == bends)
+            || quality_score(&f,&g) > quality_score(fig,graph)
+            || f.built.warnings.len() > fig.built.warnings.len()
+            || crate::fit::measured(&trial, &f, width).0 + 1e-6 < crate::fit::measured(current, fig, width).0
+            || (req.page.is_some() && !crate::fit::fits_column(current, &trial, &cat,
+                notation.as_ref(), req.max_height_pt, flow.private_dir().as_deref()))
+        {
+            return None;
+        }
+        Some((trial, f, g))
+    };
+    let fresh = indexed && options.narrative && steps.is_none();
+    let mut grouping = Value::Null;
+    if fresh && options.group_results
+        && let Ok(raw) = best_spec.graph(&cat.library)
+        && let Some((candidate, mut trace)) = crate::result_pair::propose(&raw)
+        && let Some(result) = trial_layout(candidate, &best_spec, &best_fig, &best_g, false)
+    {
+        trace["original"] = json!(best_spec.dsl);
+        grouping = trace;
+        (best_spec, best_fig, best_g) = result;
+    }
+    // A secondary branch may have taken the leading lane during routing.
+    let mut led = false;
+    if fresh && options.lead_input
+        && best_fig.layout.nodes.first().is_some_and(|p| p.lane > 0)
+        && let Ok(mut candidate) = best_spec.graph(&cat.library)
+        && let Some(first) = candidate.nodes.first_mut().filter(|n| n.role == "input")
+    {
+        first.params.insert("lead".into(), json!(true));
+        if let Some(result) = trial_layout(candidate, &best_spec, &best_fig, &best_g, true) {
+            led = true;
+            (best_spec, best_fig, best_g) = result;
+        }
+    }
+    let mut redirected = false;
+    if fresh && options.direction_min_pt.is_some()
+        && let Some(result) = crate::direction::trial(&best_spec, &best_g, &best_fig,
+            &cat, notation.as_ref(), flow.private_dir().as_deref(), &options, req.max_height_pt)
+    {
+        (best_spec, best_fig, best_g) = result;
+        redirected = true;
+    }
     // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
     let mut passes = 0usize;
     let kinds = cat.library.kinds();
-    for _ in 0..2 {
+    let repair_limit = if indexed { 0 } else { 2 };
+    for _ in 0..repair_limit {
         if best_score == 0 {
             break;
         }
@@ -1028,11 +1167,275 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         }
     }
 
+    // Repairs may introduce different modules. Re-apply their contracts to the
+    // actual saved DSL before allowing any draft to leave the generator.
+    let before=best_spec.dsl.clone();
+    let new_method = prev_dsl.is_empty() && req.page.is_some() && req.max_height_pt.is_some();
+    let mut evaluations = Vec::new();
+    if new_method {
+        let mut g = best_spec.graph(&cat.library)
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        evaluations = crate::chart::evaluation_steps(&mut g,desc);
+        if !evaluations.is_empty() {
+            best_spec.dsl = crate::dsl::to_dsl(&g);
+        }
+    }
+    format_draft(&mut best_spec)?;
+    if best_spec.dsl!=before{
+        (best_fig,best_g)=render(&best_spec,&cat,notation.as_ref(),&NoMath,best_spec.frame_rect(),2)
+            .map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+    }
+    let mut report=object_report(flow,&cat,&best_spec,&best_fig,&best_g);
+    // Try the local grammar only on a fresh draft. Never rewrite a revision,
+    // a pinned drawing, or a graph's semantic content to force a match.
+    let mut learned = crate::grammar::Applied::default();
+    if prev_dsl.is_empty() && best_spec.place.is_empty() && best_spec.ends.is_empty() {
+        let book = crate::grammar::Grammar::read(flow.private_dir().as_deref())
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let mut candidate = best_spec.graph(&cat.library)
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let geometry = book.composition_in(&candidate, &best_spec, &cat.theme(&best_spec.theme));
+        let applied = book.apply(&mut candidate);
+        if geometry.is_some() || applied.panels + applied.defaults > 0 {
+            let mut spec = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };
+            if let Some(plan) = geometry {
+                spec.other.insert("composition_v1".into(), plan);
+            }
+            if let Ok((fig, graph)) = render(&spec, &cat, notation.as_ref(), &NoMath, spec.frame_rect(), 2) {
+                let check = object_report(flow, &cat, &spec, &fig, &graph);
+                if check.issues.is_empty()
+                    && (!report.issues.is_empty() || quality_score(&fig, &graph) <= quality_score(&best_fig, &best_g))
+                {
+                    (best_spec, best_fig, best_g, report) = (spec, fig, graph, check);
+                    learned = applied;
+                }
+            }
+        }
+    }
+    if !report.issues.is_empty(){
+        let mut horizontal=best_g.clone();
+        for panel in &mut horizontal.panels {
+            if panel.dir != "left" { panel.dir = "right".into(); }
+        }
+        for e in &mut horizontal.edges{
+            if let Some(i) = best_g.node_index(&e.from)
+                && report.types.get(&e.from) == Some(&crate::contracts::Kind::Function)
+            {
+                e.from_side = best_g.port_side(&best_g.nodes[i], false).into();
+            }
+            if let Some(i) = best_g.node_index(&e.to)
+                && report.types.get(&e.to) == Some(&crate::contracts::Kind::Function)
+            {
+                e.to_side = best_g.port_side(&best_g.nodes[i], true).into();
+            }
+        }
+        let trial=FlowSpec{dsl:crate::dsl::to_dsl(&horizontal),..best_spec.clone()};
+        if let Ok((fig,g))=render(&trial,&cat,notation.as_ref(),&NoMath,trial.frame_rect(),2){
+            let checked=object_report(flow,&cat,&trial,&fig,&g);
+            if checked.issues.is_empty(){
+                (best_spec,best_fig,best_g,report)=(trial,fig,g,checked);
+            }
+        }
+    }
+    let mut recomposed = false;
+    let prefer_rows = req.max_height_pt.is_some()
+        && crate::fit::recompose::two_rows(&best_g, &best_spec);
+    if prev_dsl.is_empty() && (!report.issues.is_empty() || prefer_rows) {
+        let policy = crate::fit::Policy::read(flow.private_dir().as_deref())
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY,e))?;
+        if let Some(result) = crate::fit::recompose::draft(
+            &best_spec, &cat, notation.as_ref(), &rules, &policy, req.max_height_pt, workflow,
+        ) {
+            (best_spec, best_fig, best_g, report) = result;
+            recomposed = true;
+        }
+    }
+    // Contract-guided revision loop: instead of silently surrendering with 422 after the first
+    // blind draft fails print/boundary contracts, feed the concrete violations back to the model
+    // so it condenses labels, merges parallel branches, or fixes panel boundaries to pass.
+    if !report.issues.is_empty() {
+        let policy = crate::fit::Policy::read(flow.private_dir().as_deref()).unwrap_or_default();
+        let page_w = req.page.as_ref().map(|p| p.width_pt).filter(|w| *w > 0.0);
+        let cur_min_pt = |sp: &FlowSpec, f: &crate::Figure| -> f64 {
+            page_w.map_or(f64::INFINITY, |w| crate::fit::measured(sp, f, w).0)
+        };
+        let plate_hint = |g: &Graph, sp: &FlowSpec| -> Option<String> {
+            let p = sp.page.as_ref().filter(|p| p.width_pt > 0.0)?;
+            let mut fmt = crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1)));
+            if rules.min_text_pt() > 0.0 {
+                fmt.min_text_pt = rules.min_text_pt();
+            }
+            let theme = cat.theme(&sp.theme);
+            let vars = crate::text::Vars::default();
+            let no_img = |_: &str| None;
+            let meas = crate::plate::Measure { theme: &theme, vars: &vars, library: &cat.library, image_size: &no_img };
+            let placements = crate::plate::place(g, &fmt, &meas)?;
+            let best = placements.first()?;
+            let b = crate::plate::binding(g, &fmt, best, &meas);
+            let axis = if b.tall { "height" } else { "width" };
+            let binding_panels: Vec<String> = b
+                .areas
+                .iter()
+                .filter(|a| a.binds)
+                .map(|a| {
+                    let title = g
+                        .panels
+                        .iter()
+                        .find(|pn| pn.id == a.id)
+                        .map(|pn| pn.title.as_str())
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or(a.id.as_str());
+                    format!("{title} ({} cols x {} rows)", a.cols, a.rows)
+                })
+                .collect();
+            if binding_panels.is_empty() {
+                return None;
+            }
+            Some(format!(
+                "Plate grid diagnosis ({:.0} pt, {}:{}): bound by {} at {:.1} pt (max achievable by rearrangement alone: {:.1} pt). Overloaded panel(s): {}. Condense labels or merge parallel nodes inside those panel(s) so blocks fit the grid cells cleanly.",
+                p.width_pt,
+                p.ratio[0].max(1),
+                p.ratio[1].max(1),
+                axis,
+                b.text_pt,
+                b.text_if_shaped_pt,
+                binding_panels.join(", ")
+            ))
+        };
+        for _ in 0..2 {
+            if report.issues.is_empty() {
+                break;
+            }
+            let mut enriched_issues = report.issues.clone();
+            if let Some(hint) = plate_hint(&best_g, &best_spec) {
+                enriched_issues.push(hint);
+            }
+            let cand_dsl = if indexed && steps.is_none() {
+                let source = crate::llm::FlowPrompt {
+                    description: &base_desc,
+                    image: None,
+                    notation: notation.as_ref(),
+                    library: &cat.library,
+                    examples: &examples,
+                    page: page_fmt.clone(),
+                };
+                let Ok(revised) = crate::indexed::revise(
+                    llm.as_ref(),
+                    &source,
+                    &options,
+                    &best_g,
+                    &enriched_issues,
+                    &contract_constraints,
+                    |g| {
+                        rules
+                            .prepare(&mut g.clone(), &cat.library, &cat.theme(&best_spec.theme), workflow)
+                            .map(|_| ())
+                    },
+                )
+                .await
+                else {
+                    break;
+                };
+                revised.dsl
+            } else {
+                let repair_sys = format!(
+                    "You revise a lore-flow DSL figure so it passes every layout and print contract while preserving the study's true facts. Reply with one JSON object {{\"dsl\": \"<full corrected figure text>\", \"vars_new\": []}}.\n{}",
+                    contract_constraints
+                );
+                let repair_user = format!(
+                    "Current figure text:\n```\n{}\n```\n\nContract checks failed with these issues:\n- {}\n\nFix ALL listed issues (shorten labels to 2–4 words, group parallel branches, or keep each model's input/output in the same panel or use box for workflow steps). Return the full corrected JSON object.",
+                    best_spec.dsl.trim_end(),
+                    enriched_issues.join("\n- ")
+                );
+                let repair_req = LlmRequest::chat(repair_sys, vec![Message::user(repair_user)])
+                    .json(crate::llm::text_schema())
+                    .max_tokens(8000);
+                let Ok((val, _)) = llm.complete_json(crate::llm::TASK, repair_req).await else {
+                    break;
+                };
+                let Ok(dsl) = crate::llm::reply_text(&val) else {
+                    break;
+                };
+                dsl
+            };
+            let mut cand_spec = FlowSpec {
+                lore_flow: crate::figure::VERSION,
+                dsl: cand_dsl,
+                theme: best_spec.theme.clone(),
+                page: req.page.clone(),
+                ..Default::default()
+            };
+            if format_draft(&mut cand_spec).is_err() {
+                continue;
+            }
+            let Ok((mut cand_fig, mut cand_g)) =
+                render(&cand_spec, &cat, notation.as_ref(), &NoMath, cand_spec.frame_rect(), 2)
+            else {
+                continue;
+            };
+            let mut cand_report = object_report(flow, &cat, &cand_spec, &cand_fig, &cand_g);
+            if !cand_report.issues.is_empty() {
+                if let Some(res) = crate::fit::recompose::draft(
+                    &cand_spec,
+                    &cat,
+                    notation.as_ref(),
+                    &rules,
+                    &policy,
+                    req.max_height_pt,
+                    workflow,
+                ) {
+                    (cand_spec, cand_fig, cand_g, cand_report) = res;
+                    recomposed = true;
+                }
+            }
+            let improved = cand_report.issues.is_empty()
+                || cand_report.issues.len() < report.issues.len()
+                || (cand_report.issues.len() == report.issues.len()
+                    && cur_min_pt(&cand_spec, &cand_fig) > cur_min_pt(&best_spec, &best_fig) + 0.1);
+            if improved {
+                best_spec = cand_spec;
+                best_fig = cand_fig;
+                best_g = cand_g;
+                report = cand_report;
+                passes += 1;
+            }
+            if report.issues.is_empty() {
+                break;
+            }
+        }
+    }
+    if !report.issues.is_empty(){
+        return Err((StatusCode::UNPROCESSABLE_ENTITY,report.issues.join("；")));
+    }
+    // Check the final graph, including changes from layout-repair calls.
+    // Do not treat number literals in retrieved examples as measurements.
+    let previous = crate::dsl::parse_with(prev_dsl, &kinds).ok();
+    let missing = crate::chart::missing_measurements(&best_g, &format!("{desc}\n{critique}"), previous.as_ref());
+    if !missing.is_empty() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY,
+            format!("柱狀圖 {} 缺少可核對的來源數值。請補上各組實測值，或改用評估步驟圖示。", missing.join("、"))));
+    }
+
     let width = req.width.unwrap_or(900.0).clamp(100.0, 4000.0);
     let orig_g = best_spec.graph(&cat.library).unwrap_or_else(|_| best_g.clone());
     let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);
+    info["contracts"] = json!(report);
+    info["layout_transfer"] = json!(learned);
+    if recomposed { info["recomposed"] = json!(true); }
+    if !evaluations.is_empty() { info["evaluation_steps"] = json!(evaluations); }
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
+    info["indexed"] = json!(indexed);
+    info["adapted"] = json!(adapted);
+    if redirected { info["reading_direction"] = json!(true); }
+    if led { info["lead_input"] = json!(true); }
+    if !grouping.is_null() { info["grouped_results"] = grouping; }
+    info["ordered"] = json!(steps.is_some());
+    info["retried"] = json!(proposal.retried);
+    if let Some(notes) = notes {
+        info["review"] = notes.compare(&audit_source, &best_spec.dsl, &orig_g).await
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    }
 
     Ok(json!({
         "spec": best_spec.to_value(),
@@ -1138,6 +1541,19 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
     } else {
         String::new()
     };
+    let compile = |mut spec:FlowSpec| {
+        let fail=|e|(StatusCode::UNPROCESSABLE_ENTITY,e);
+        let rules=crate::contracts::Rules::read(f.private_dir().as_deref()).map_err(fail)?;
+        let mut g=spec.graph(&cat.library).map_err(fail)?;
+        if rules.prepare(&mut g,&cat.library,&cat.theme(&spec.theme),&desc).map_err(fail)?{
+            spec.dsl=crate::dsl::to_dsl(&g);
+        }
+        let (fig,g2)=render(&spec,&cat,n.as_ref(),&NoMath,spec.frame_rect(),2).map_err(fail)?;
+        let report=object_report(f,&cat,&spec,&fig,&g2);
+        if !report.issues.is_empty(){return Err(fail(report.issues.join("；")))}
+        let quality=quality_report(&fig,&g2,spec.page.as_ref());
+        Ok((spec.dsl,g,fig.built.warnings,quality))
+    };
     if b.mode == "text" {
         let (mut t, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
             .await
@@ -1150,12 +1566,10 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
             }
         }
         let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: t.dsl.clone(), theme: default_theme, page: b.page.clone(), ..Default::default() };
-        let quality = render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2)
-            .ok()
-            .map(|(fig, g2)| quality_report(&fig, &g2, spec.page.as_ref()));
+        let (dsl,g,_,quality)=compile(spec)?;
         Ok(json!({
-            "dsl": t.dsl,
-            "linear": linear(&t.graph),
+            "dsl": dsl,
+            "linear": linear(&g),
             "vars_new": t.graph.vars_new,
             "findings": not_rep.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
             "engine": t.provider,
@@ -1168,13 +1582,10 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
             .await
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
         let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: p.dsl.clone(), page: b.page.clone(), ..Default::default() };
-        let (warnings, quality) = match render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2) {
-            Ok((fig, g2)) => (fig.built.warnings.clone(), Some(quality_report(&fig, &g2, spec.page.as_ref()))),
-            Err(_) => (Vec::new(), None),
-        };
+        let (dsl,g,warnings,quality)=compile(spec)?;
         Ok(json!({
-            "dsl": p.dsl,
-            "linear": linear(&p.graph),
+            "dsl": dsl,
+            "linear": linear(&g),
             "vars_new": p.graph.vars_new,
             "findings": p.notation.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
             "engine": p.provider,
@@ -2234,6 +2645,183 @@ mod tests {
     }
 
     #[test]
+    fn primary_lane_precedes_a_parallel_auxiliary_chain_only_on_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = |role: &str, label: &str, inputs: &[usize]| json!({
+            "panel":"Test", "label":label, "module":"box", "inputs":inputs, "role":role,"compare":[]
+        });
+        let response = json!({"nodes":[row("input","Source samples",&[]),
+            row("input","Auxiliary 1",&[]),row("op","Process 1",&[1]),
+            row("op","Stage 1",&[2]),row("merge","Joint analysis",&[3,4]),
+            row("output","Result",&[5])]});
+        let draft_for = |enabled,setting:&str| {
+            std::fs::write(dir.path().join("draft.toml"),format!("indexed = true\nnarrative = true\nlead_input = {enabled}\n{setting}")).unwrap();
+            let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(ScriptedLlm::new(vec![response.clone()]));
+            let req = DraftRequest { description: "Study of a primary sequence with auxiliary branches.".into(),
+                page: Some(PageSpec { width_pt:372., ratio:[2,1], arrangement:String::new() }), ..Default::default() };
+            rt().block_on(draft(&flow,&req)).unwrap()
+        };
+        let old = draft_for(false,"");
+        let new = draft_for(true,"");
+        let clean = draft_for(true,"direction_min_pt = 8");
+        assert_eq!(clean["info"]["reading_direction"],true);
+        assert_eq!(clean["quality"]["returns"],json!([]));
+        assert_eq!(clean["quality"]["crossings"],json!(0));
+        let parse = |v:&Value| crate::dsl::parse(v["spec"]["dsl"].as_str().unwrap()).unwrap();
+        assert_eq!(parse(&clean).edges,parse(&new).edges);
+        let strict = draft_for(true,"direction_min_pt = 20");
+        assert_eq!(strict["spec"],new["spec"]);
+        let y = |v: &Value, i:usize| v["info"]["geom"]["nodes"][i]["rect"][1].as_f64().unwrap();
+        // Putting the source first does not by itself fix a folded join.
+        assert_eq!(new["quality"]["returns"],json!(["n5"]));
+        assert!(new["quality"]["crossings"].as_u64().unwrap() > 0);
+        assert!(y(&old,0) > y(&old,1));
+        assert!(y(&new,0) < y(&new,1));
+        assert_eq!(new["info"]["lead_input"],true);
+        // Peer inputs have no priority until one is designated as auxiliary data.
+        assert_eq!(old["info"]["story"]["findings"],json!([]));
+        let mut auxiliary: FlowSpec=serde_json::from_value(old["spec"].clone()).unwrap();
+        let mut before=parse(&old);
+        before.nodes[1].role="data".into();
+        auxiliary.dsl=crate::dsl::to_dsl(&before);
+        let report=preview(&Flow::bare(),&auxiliary,"",600.);
+        assert_eq!(report["story"]["findings"],json!([{"node":"n2","code":"precedence"}]));
+        assert_eq!(new["info"]["story"]["findings"],json!([]));
+        let mut after = crate::dsl::parse(new["spec"]["dsl"].as_str().unwrap()).unwrap();
+        after.nodes[0].params.remove("lead");
+        assert_eq!(after,crate::dsl::parse(old["spec"]["dsl"].as_str().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn grouped_result_draft_keeps_auditable_sources_and_readable_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("draft.toml"), "indexed = true\nnarrative = true\ngroup_results = true").unwrap();
+        let row = |role:&str,label:&str,inputs:&[usize]| json!({"panel":"Study","label":label,"module":"box","inputs":inputs,"role":role,"compare":[]});
+        let llm = ScriptedLlm::new(vec![json!({"nodes":[row("input","Source",&[]),
+            row("model","Left",&[1]),row("model","Right",&[1]),
+            row("output","Score",&[2,3]),row("output","Time",&[2,3])]})]);
+        let flow=Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+        let req=DraftRequest{description:"Evaluate two arms".into(),..Default::default()};
+        let value=rt().block_on(draft(&flow,&req)).unwrap();
+        assert_eq!(value["info"]["story"]["starts"],json!(["n1"]));
+        assert_eq!(value["info"]["nodes"][0]["role"],"input");
+        let g=crate::dsl::parse(value["spec"]["dsl"].as_str().unwrap()).unwrap();
+        let before=crate::dsl::parse(value["info"]["grouped_results"]["original"].as_str().unwrap()).unwrap();
+        assert_eq!(before.nodes.len(),5);
+        assert_eq!(g.nodes.len(),4);
+        assert_eq!(g.nodes[3].label,"Score\\\\Time");
+        assert_eq!(g.edges.len(),4);
+    }
+
+    #[test]
+    fn indexed_model_without_a_source_is_returned_to_the_author_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("draft.toml"), "indexed = true\nnarrative = true").unwrap();
+        let row = |role, label, inputs: &[usize]| json!({
+            "role":role,"module":"box","panel":"Pipeline","label":label,
+            "inputs":inputs,"compare":[]
+        });
+        let rows = |xs:&[usize]|json!({"nodes":[
+            row("input","Source",&[]),row("model","Transform",xs),row("output","Score",&[1,2])
+        ]});
+        for good in [false,true] {
+            let llm = ScriptedLlm::new(vec![rows(&[]),rows(if good {&[1]}else{&[]})]);
+            let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+            let req = DraftRequest {description:"Apply transform and score the output".into(), ..Default::default()};
+            let result = rt().block_on(draft(&flow,&req));
+            if good {
+                let value = result.unwrap();
+                assert_eq!(value["info"]["retried"],true);
+                let g = crate::dsl::parse(value["spec"]["dsl"].as_str().unwrap()).unwrap();
+                assert!(g.edges.iter().any(|e|e.from=="n1" && e.to=="n2"));
+            } else {
+                assert!(result.unwrap_err().1.contains("n2"));
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_draft_retries_invalid_parent_and_preserves_branch_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("draft.toml"), "indexed = true").unwrap();
+        let input = json!({"panel":"Inputs","label":"Source","module":"box","inputs":[]});
+        let left = json!({"panel":"Models","label":"Left","module":"box","inputs":[1]});
+        let right = json!({"panel":"Models","label":"Right","module":"box","inputs":[1]});
+        let last = json!({"panel":"Models","label":"Compare","module":"box","inputs":[2,3]});
+        let llm = ScriptedLlm::new(vec![json!({"nodes":[input,last]}), json!({"nodes":[input,left,right,last]})]);
+        let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+        let req = DraftRequest { description: "Compare two branches".into(), ..Default::default() };
+        let value = rt().block_on(draft(&flow, &req)).unwrap();
+        assert_eq!(value["info"]["indexed"], true);
+        assert_eq!(value["info"]["retried"], true);
+        let g = crate::dsl::parse(value["spec"]["dsl"].as_str().unwrap()).unwrap();
+        assert_eq!(g.nodes.len(), 4);
+        assert_eq!(g.edges.len(), 4);
+        assert_eq!(g.edges.iter().filter(|e| e.to == "n4").count(), 2);
+    }
+
+    #[test]
+    fn methods_draft_retains_the_evaluation_without_publishing_sparse_bars() {
+        let dsl = "fig measure\nx: box \"Study\"\ny: chart \"Sensitivity\" chart=bars values=[2,3]\nx -> y";
+        let run = |old: &str| {
+            let reply = json!({"dsl":dsl, "vars_new":[]});
+            let flow = Flow::bare().with_llm(ScriptedLlm::new(vec![reply]));
+            let req = DraftRequest {
+                description:"Show the evaluation step for measurements 2 and 3".into(),
+                page: Some(crate::figure::PageSpec{width_pt:380.,ratio:[2,1],arrangement:String::new()}),
+                max_height_pt:Some(540.),
+                previous_dsl:old.into(),
+                ..Default::default()
+            };
+            rt().block_on(draft(&flow,&req)).unwrap()
+        };
+        let new = run("");
+        let current = new["spec"]["dsl"].as_str().unwrap();
+        assert_eq!(new["info"]["evaluation_steps"],json!(["y"]));
+        assert!(current.contains("Sensitivity") && !current.contains("chart=bars"));
+        let old = run(dsl);
+        assert!(old["info"]["evaluation_steps"].is_null());
+        assert!(old["spec"]["dsl"].as_str().unwrap().contains("chart"));
+    }
+
+    #[test]
+    fn models_split_by_a_panel_boundary_keep_their_directed_path() {
+        let dsl = "fig pipeline\npanel a \"First\"\nx: image \"Input\"\ne: encoder \"Encode\"\nx -> e\nend\npanel b \"Second\"\nd: decoder \"Decode\"\ny: image \"Output\"\nd -> y\nend\ne -> d : cross \"Signal\"";
+        let flow = Flow::bare().with_llm(ScriptedLlm::new(vec![json!({"dsl":dsl,"vars_new":[]})]));
+        let req = DraftRequest {description:"An encoder connected to a decoder across two stages".into(), ..Default::default()};
+        let r = rt().block_on(draft(&flow,&req)).unwrap();
+        assert_eq!(r["info"]["recomposed"],json!(true));
+        assert_eq!(r["info"]["contracts"]["issues"],json!([]));
+        assert!(r["spec"]["dsl"].as_str().unwrap().contains("Signal"));
+    }
+
+    #[test]
+    fn fresh_draft_can_inherit_a_measured_comparison_without_inheriting_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = crate::dsl::parse("fig private\npanel first\nsource: box \"Old label\"\noutput: box \"Old result\"\nsource -> output\nend").unwrap();
+        let mut sample = FlowSpec::default();
+        sample.other.insert("composition_v1".into(), json!({
+            "panels":{"first":[0,0,400,120]},
+            "slots":{"source":[0.2,0.4],"output":[0.7,0.4]}
+        }));
+        let mut book = crate::grammar::Grammar::default();
+        book.learn_figure(&src, &sample);
+        std::fs::write(dir.path().join("layout-patterns.json"),serde_json::to_vec(&book).unwrap()).unwrap();
+        let reply = json!({"dsl":"fig example\npanel pipeline\na: box \"Read\"\nb: box \"Write\"\na -> b\nend", "vars_new":[]});
+        let llm = ScriptedLlm::new(vec![reply]);
+        let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+        let req = DraftRequest { description:"Read then write".into(), ..Default::default() };
+        let v = rt().block_on(draft(&flow,&req)).unwrap();
+        let s = &v["spec"];
+        assert_eq!(s["composition_v1"]["slots"]["a"],json!([0.2,0.4]));
+        assert!(!s.to_string().contains("Old label"));
+        let spec = FlowSpec::from_value(s.clone()).unwrap();
+        let (f, _) = render(&spec,&flow.catalogue_arc(),None,&NoMath,spec.frame_rect(),2).unwrap();
+        let p = f.layout.panels[0].rect;
+        assert!(((f.layout.nodes[0].art.cx()-p.x)/p.w-0.2).abs() < 1e-6);
+    }
+
+    #[test]
     fn draft_uses_knowledge_settle_and_bounded_loop_correction() {
         let llm = ScriptedLlm::new(vec![json!({
             "dsl": "fig seg\npanel a \"a. Pipeline\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  y: label \"Mask\" col=2 lane=0\n  x -> u -> y\nend\n",
@@ -2372,13 +2960,14 @@ mod tests {
                 "panels": [{ "id": "a", "title": "a. Seg" }],
                 "nodes": [
                     { "id": "x", "module": "image", "label": "$x$", "panel": "a" },
-                    { "id": "u", "module": "unet", "label": "U-Net", "panel": "a" }
+                    { "id": "u", "module": "unet", "label": "U-Net", "panel": "a" },
+                    { "id": "y", "module": "image", "label": "Mask", "panel": "a" }
                 ],
-                "edges": [{ "from": "x", "to": "u", "kind": "data" }],
+                "edges": [{ "from": "x", "to": "u", "kind": "data" },{ "from": "u", "to": "y", "kind": "data" }],
                 "vars_new": []
             }),
             json!({
-                "dsl": "fig seg\npanel a \"a. Seg\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  x -> u\nend\n",
+                "dsl": "fig seg\npanel a \"a. Seg\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  y: image \"Mask\" col=2 lane=0\n  x -> u -> y\nend\n",
                 "vars_new": []
             }),
         ]);
@@ -2780,5 +3369,61 @@ mod tests {
         assert!(findings.iter().any(|f| f["code"] == "use_registered" && f["node"] == "a"));
         assert!(findings.iter().any(|f| f["code"] == "unregistered_symbol" && f["node"] == "b" && f["severity"] == "info" && f["suggestion"] == "\\theta_{enc}"));
         assert!(!findings.iter().any(|f| f["suggestion"] == "n = 3,423"));
+    }
+
+    #[test]
+    fn contract_violations_guide_indexed_revision_instead_of_immediate_rejection() {
+        let dir = std::env::temp_dir().join(format!("lore-flow-contract-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let priv_flow = dir.join("private").join("shared").join("flow");
+        std::fs::create_dir_all(&priv_flow).unwrap();
+        std::fs::write(priv_flow.join("draft.toml"), "indexed = true\nnarrative = true\n").unwrap();
+        std::fs::write(priv_flow.join("object-types.toml"), "gap = 1.0\ninset = 0.0\nmin_text_pt = 7.0\n").unwrap();
+
+        let crowded = json!({
+            "nodes": [
+                {"role":"input","panel":"Stage One","label":"Very Long Public Medical Chest Radiographs Dataset Cohort One (n=500,000)","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"op","panel":"Stage One","label":"Very Long Stage A Proxy Pretrained Backbone Model Architecture Step","module":"box","inputs":[1],"compare":[]},
+                {"role":"op","panel":"Stage One","label":"Very Long Intermediate Representation Extraction And Normalization Step","module":"box","inputs":[2],"compare":[]},
+                {"role":"data","panel":"Stage Two","label":"Very Long Target Domain Fine-Tuning Cohort Two (n=50,000)","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Method One Proxy Pretrained Plus Domain Fine-Tuning Backbone","module":"box","inputs":[3,4],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Method Two ImageNet Initialized Plus Domain Fine-Tuning Backbone","module":"box","inputs":[4],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Stage C Platt Calibration And Operating Point Freezing Step","module":"box","inputs":[5,6],"compare":[]},
+                {"role":"data","panel":"Stage Three","label":"Very Long Development Validation And External Benchmark Cohorts","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"output","panel":"Stage Three","label":"Very Long Development Validation And External AUROC Evaluation Metrics","module":"box","inputs":[7,8],"compare":[]},
+                {"role":"output","panel":"Stage Three","label":"Very Long Locked Formal Held-Out Test Evaluation Comparison Metrics","module":"box","inputs":[7,8],"compare":[]}
+            ]
+        });
+        let clean = json!({
+            "nodes": [
+                {"role":"input","panel":"Training","label":"Public CXRs","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"data","panel":"Training","label":"Target CXRs","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"op","panel":"Training","label":"Proxy vs ImageNet","module":"box","inputs":[1,2],"compare":[]},
+                {"role":"op","panel":"Training","label":"Calibration","module":"box","inputs":[3],"compare":[]},
+                {"role":"data","panel":"Evaluation","label":"Eval Cohorts","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"output","panel":"Evaluation","label":"AUROC Metrics","module":"box","inputs":[4,5],"compare":[]}
+            ]
+        });
+
+        let llm = ScriptedLlm::new(vec![crowded, clean]);
+        let flow = Flow::bare().with_dir(priv_flow).with_llm(llm.clone());
+        let req = DraftRequest {
+            description: "Proxy pretraining vs ImageNet initialization on radiographs.".into(),
+            doc: "paper".into(),
+            page: Some(crate::figure::PageSpec { width_pt: 372.0, ratio: [2, 1], arrangement: String::new() }),
+            max_height_pt: Some(400.0),
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let out = rt.block_on(draft(&flow, &req)).expect("contract-guided revision should succeed");
+        assert!(out["spec"]["dsl"].as_str().unwrap().contains("Proxy vs ImageNet"));
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "initial draft + 1 contract-guided revision");
+        assert!(seen[0].1.system.contains("7.0 pt"), "upfront prompt must state min_text_pt contract");
+        assert!(
+            seen[1].1.messages.iter().any(|m| m.text().contains("Post-layout contract checks failed")),
+            "revision prompt must feed back contract violations"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

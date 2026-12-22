@@ -410,20 +410,28 @@ async fn knowledge_base_terms_and_cards() {
 }
 
 #[tokio::test]
-async fn translate_and_chat_through_lore_llm() {
+async fn translation_distinguishes_auto_fallback_from_explicit_local() {
     // No engine at all: a clear error.
     let e = setup(&dead_url(), None);
     let (s, v, _) = call(&e.app, "POST", "/api/translate", Some(json!({ "text": "anisotropic" })), None).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(v["llm_unavailable"], true);
 
-    // A local engine: lr-translate runs there first.
+    // With cloud providers isolated, the automatic route reaches the local fallback.
     let e = setup(&dead_url(), Some(fake_engine("各向異性（anisotropic）").await));
     let (s, v, _) = call(&e.app, "POST", "/api/translate", Some(json!({ "text": "anisotropic", "context": "anisotropic diffusion" })), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v["translation"].as_str().unwrap().contains("各向異性"));
-    assert_eq!(v["fallback_used"], false);
+    assert_eq!(v["fallback_used"], true);
+    let auto_engine = v["engine"].clone();
+    assert!(auto_engine.as_str().is_some_and(|name| !name.is_empty()));
 
+    let (s, _, _) = call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-translate", "model": "local" })), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v, _) = call(&e.app, "POST", "/api/translate", Some(json!({ "text": "anisotropic" })), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["engine"], auto_engine);
+    assert_eq!(v["fallback_used"], false);
 }
 
 #[tokio::test]
@@ -456,8 +464,11 @@ async fn classification_is_one_cached_call_and_the_model_menu_picks_the_engine()
     // here, and no fallback to the local engine).
     let (s, v, _) = call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-classify-terms", "model": "haiku" })), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["tasks"][0]["choice"], "haiku");
-    assert_eq!(v["tasks"].as_array().unwrap().len(), 3);
+    let tasks = v["tasks"].as_array().unwrap();
+    let mut ids: Vec<_> = tasks.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["lr-classify-terms", "lr-extract-equations", "lr-paragraph", "lr-translate"]);
+    assert_eq!(tasks.iter().find(|t| t["id"] == "lr-classify-terms").unwrap()["choice"], "haiku");
     let (s, _, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/nouns/classify"), Some(json!({ "again": true })), None).await;
     assert!(s == StatusCode::OK || s == StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(*hits.lock().unwrap(), 1, "the local engine was not used");

@@ -393,12 +393,12 @@ pub fn parse_with(text: &str, extra_modules: &[String]) -> Result<Graph, DslErro
                         Tok::Word(w) if matches!(w.as_str(), "solid" | "dashed" | "dotted" | "none") => p.line = w.clone(),
                         Tok::Word(w) if w == "round" => p.round = true,
                         Tok::Word(w) => match w.split_once('=') {
-                            Some(("dir", v)) if v == "right" || v == "down" => p.dir = v.to_string(),
+                            Some(("dir", v)) if matches!(v, "right" | "down" | "left") => p.dir = v.to_string(),
                             Some(("title", v)) if matches!(v, "top-left" | "top" | "above" | "below" | "left" | "none") => p.title_at = v.to_string(),
                             Some(("title", v)) => p.title = v.trim_start_matches('"').to_string(),
                             Some(("tint", v)) => p.tint = v.trim_start_matches('"').to_string(),
                             Some(("line", v)) => p.line = v.trim_start_matches('"').to_string(),
-                            _ => return Err(err(format!("panel takes a title, dir=right|down, bare, dashed|dotted|solid|none, tint=, round and title= (got {w:?})"))),
+                            _ => return Err(err(format!("panel takes a title, dir=right|left|down, bare, dashed|dotted|solid|none, tint=, round and title= (got {w:?})"))),
                         },
                     }
                 }

@@ -808,7 +808,7 @@ mod tests {
             // (3310, 2704400172088089615, 32650, 10390977670192911575) in bytes
             let instructions = brief_system(&brief_in().seat, &brief_in().meeting).chars().count();
             eprintln!("SIZES (chars) of the sample meeting: system {} (instructions {instructions}, stable material {}), user {}", ask.system.chars().count(), ask.system.chars().count() - instructions, ask.user.chars().count());
-            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (14805, 15598755682208971476, 21612, 7963252525633096982), "the request of a meeting about a paper changed");
+            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (15071, 6370111598724508711, 21612, 7963252525633096982), "the request of a meeting about a paper changed");
         }
 
         /// A request's whole text, to look for a block in either part.

@@ -424,6 +424,32 @@ function makeEnv({ withFocus = true } = {}) {
     assert.deepStrictEqual(closedFocus.clear, { x: 10, y: 60, w: 700, h: 680 });
   }
 
+  // A partly populated row must not acquire zero-valued error bars.
+  {
+    const { win, doc } = makeEnv({ withFocus: false });
+    const LP = win.LorePlot;
+    const tbl = { columns: ["ID", "Value", "Lower", "Upper"], rows: [["A", 2, 1, 3], ["B", 1, 0, 2]] };
+    const spec = LP.starter("bar", tbl, "clean");
+    spec.panels[0].series = [{ y: "Value", err_low: "Lower", err_high: "Upper" }];
+    const styles = [JSON.parse(fs.readFileSync(path.join(__dirname, "..", "styles", "clean.json"), "utf8"))];
+    const result = LP.edit({ spec, styles, api: null, target: "paper", save: async () => true });
+    await new Promise((r) => setTimeout(r, 40));
+    const dlg = doc.querySelector("dialog.lp-editor");
+    dlg.querySelector("button.lp-addrow").click();
+    const row = dlg.querySelectorAll(".lp-grid tbody tr")[2];
+    const cells = row.querySelectorAll("td");
+    for (const [i, value] of ["C", "0"].entries()) {
+      cells[i].textContent = value;
+      cells[i].onblur();
+    }
+    const render = LP.render;
+    LP.render = async () => ({ svg: "<svg/>", w: 120, h: 80, warnings: [] });
+    await dlg.querySelector("header.lp-top button.primary").onclick();
+    LP.render = render;
+    assert.strictEqual(dlg.open, false);
+    assert.deepStrictEqual(Array.from((await result).spec.data.t1.rows[2]), ["C", 0, null, null]);
+  }
+
   // ── 5b. Defensive fallback without LoreFocus / LoreShell ───────────────
   {
     const { win, doc } = makeEnv({ withFocus: false });
@@ -456,6 +482,42 @@ function makeEnv({ withFocus = true } = {}) {
     assert.ok(barSvg.includes('data-part="zebra"'), "horizontal bar emits zebra bands");
     assert.ok(barSvg.includes('stroke-width="1.15"'), "error bar width boosted to 1.15pt");
     assert.ok(barSvg.includes('stroke-linecap="round"'), "error bar has round cap");
+
+    // Value labels must distinguish close observations even on coarse axes.
+    const labels = (opts, values = [0.321, 0.322, 0.33]) => {
+      const plan = LP.CHARTS.bar.prepare({ type: "bar", x: "m", series: [{ y: "v" }], opts: { ...opts, values: true } },
+        { columns: ["m", "v"], rows: values.map((y, k) => [String(k), y]) }, st);
+      const seen = [];
+      const c = { ...mkCtx(), valStep: 0.1, T: (s) => { seen.push(s); return T(s); } };
+      if (!opts.horizontal) [c.sx, c.sy] = [c.sy, c.sx];
+      plan.draw(c);
+      return seen.join("/");
+    };
+    assert.equal(labels({}), "0.321/0.322/0.330");
+    assert.equal(labels({ horizontal: true, sort: "desc" }), "0.330/0.322/0.321");
+    assert.equal(labels({ fmt: ".2f" }), "0.32/0.32/0.33");
+    assert.equal(labels({ fmt: ".1%" }), "32.1%/32.2%/33.0%");
+    assert.equal(labels({}, [-0.001, null, 0.002]), "−0.001/0.002");
+
+    // A missing interval is not a missing observation. Its value still
+    // determines the axis, but no band may interpolate over the gap.
+    const line = (rows) => {
+      const plan = LP.CHARTS.line.prepare({ type: "line", x: "x", series: [{ y: "y", err: "e" }] },
+        { columns: ["x", "y", "e"], rows }, st);
+      const c = { ...mkCtx(), sx: x => x, sy: y => y };
+      plan.draw(c);
+      return { axis: plan.y.values, svg: c.out.join("") };
+    };
+    const gap = line([[0, 5, 1], [1, 6, 1], [2, 50, null], [3, 4, 2], [4, 3, 2]]);
+    assert.ok(gap.axis.includes(50) && gap.axis.every(Number.isFinite));
+    assert.equal((gap.svg.match(/fill-opacity="0.2"/g) || []).length, 2);
+    assert.ok(!gap.svg.includes("NaN") && gap.svg.includes("L2 50"));
+    const single = line([[0, 5, null], [1, 6, 1], [2, 9, null]]);
+    assert.ok(single.svg.includes("M1 5L1 7"), "draw an isolated interval as a whisker");
+    assert.ok(!single.svg.includes('fill-opacity="0.2"'));
+    const none = line([[0, 3, null], [1, 4, "—"]]);
+    assert.equal(none.axis.join(","), "3,4");
+    assert.ok(!none.svg.includes('fill-opacity="0.2"'));
 
     // Dumbbell -> zebra band + thicker link
     const dbTbl = { columns: ["m", "a", "b"], rows: [["A", 0.5, 0.7], ["B", 0.6, 0.8]] };

@@ -529,10 +529,10 @@ mod tests {
     }
 
     #[test]
-    fn the_task_is_opus_then_sonnet_without_a_class() {
+    fn the_task_uses_deep_and_strong_fallback_without_a_class() {
         let t = crate::llm::app_tasks();
         let spec = &t.task[TASK];
-        assert_eq!((spec.default.as_str(), spec.fallback.as_deref(), spec.class), ("claude:opus", Some("claude:sonnet"), None));
+        assert_eq!((spec.default.as_str(), spec.fallback.as_deref(), spec.class), ("tier:deep", Some("tier:fallback-strong"), None));
     }
 
     #[test]

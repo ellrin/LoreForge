@@ -403,6 +403,38 @@ pub fn width(s: &str, size: f64) -> f64 {
     w
 }
 
+/// A break immediately before an escapable symbol would be interpreted as
+/// an escaped character. A separating space is trimmed by the line reader.
+/// Existing, manually authored escapes keep their original meaning.
+pub(crate) fn break_before(left: &str, right: &str) -> String {
+    let guard = if right.starts_with(['%', '_', '&', '#']) { " " } else { "" };
+    format!(r"{left}\\{guard}{right}")
+}
+
+/// Automatic wrapping must not divide an equality, comparison or
+/// confidence interval at an operator. Explicit author breaks are separate.
+pub(crate) fn joined_at_space(left: &str, right: &str) -> bool {
+    let op = ['=', '<', '>', '≤', '≥', '±', '≈', '≠', '×'];
+    let (left, right) = (left.trim_end(), right.trim_start());
+    left.ends_with(op) || right.starts_with(op)
+        || left.ends_with(['(', '[']) || right.starts_with([')', ']', '%', '‰'])
+}
+
+#[cfg(test)]
+mod break_tests {
+    use super::*;
+    #[test]
+    fn automatic_break_is_not_a_tex_escape() {
+        for ch in ['%', '_', '&', '#'] {
+            let end = format!("{ch} next");
+            assert_eq!(lines(&break_before("first", &end)), vec!["first", &end]);
+            assert_eq!(lines(&format!(r"first\\{ch}")), vec![format!("first{ch}")]);
+        }
+        assert_eq!(break_before("left", "right"), r"left\\right");
+        assert_eq!(lines(r"$a\\&b$"), [r"$a\&b$"]);
+    }
+}
+
 /// Lines of a label: a real line break or LaTeX's `\\` (outside `$...$` math) starts a new line.
 /// Never splits inside `$...$` math spans (so double-escaped `\\%` or `\\to` inside math stays
 /// intact as `\%` / `\to` instead of shattering into unclosed `$` fragments).

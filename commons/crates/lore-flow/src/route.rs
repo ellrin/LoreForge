@@ -552,6 +552,33 @@ pub fn route_with(g: &Graph, lay: &Layout, ends: &BTreeMap<String, EdgeEnds>) ->
             None => notes[ei].push(format!("{}: 轉彎的位置無法照辦，已忽略", name(ei))),
         }
     }
+    // A comparison may split from one shared socket. Only use direct
+    // segments when both ports face the gap and the entire corridor is free.
+    // Keep bends, parent lines and hand-selected sites under author control.
+    for (i, e) in g.edges.iter().enumerate() {
+        if e.from_side != "right" || e.to_side != "left" || e.curve || skip[i]
+            || ends.contains_key(&keys[i]) || parent.contains(&Some(i)) || out[i].forced {
+            continue;
+        }
+        let (Some(a), Some(b)) = (g.node_index(&e.from), g.node_index(&e.to)) else { continue };
+        if g.nodes[a].str("fan_out") != Some("direct") || lay.nodes[a].panel != lay.nodes[b].panel {
+            continue;
+        }
+        let p = lay.nodes[a].port(Side::Right);
+        let q = lay.nodes[b].port(Side::Left);
+        if p.0 >= q.0 || lay.nodes.iter().enumerate().any(|(j, n)| {
+            j != a && j != b && segment_hits(p, q, &n.rect.union(&n.reserve))
+        }) || lay.regions.iter().filter_map(|r| r.title_rect).any(|r| segment_hits(p, q, &r)) {
+            continue;
+        }
+        let r = &mut out[i];
+        r.points = vec![p, q];
+        r.from_side = Side::Right;
+        r.from_site = site_of(r.from_side, 2);
+        r.to_side = Side::Left;
+        r.to_site = site_of(r.to_side, 2);
+    }
+
     // the lines that leave the middle of another line, after the final paths of their parents
     route_branches(g, lay, ends, &keys, &parent, &mut out, &mut notes);
     // a line that had to leave or enter through a block's words and bend says so (straight
@@ -949,6 +976,52 @@ fn along_grid(grid: &Grid, pts: &[(f64, f64)], mut h: impl FnMut(usize), mut v: 
     }
 }
 
+/// An explicitly selected target socket can determine the branch point:
+/// travel normally from the parent straight into that socket. Only consider
+/// starts already admitted by the branch margin and obstacle checks.
+fn branch_projection(
+    grid: &Grid,
+    starts: &[Port],
+    goals: &[Port],
+    departure: Option<Side>,
+) -> Option<(usize, usize)> {
+    let mut best = None;
+    let mut shortest = f64::INFINITY;
+    for (gi, &(side, end, (x, y), _)) in goals.iter().enumerate() {
+        if departure.is_some_and(|s| s != side.opposite()) { continue; }
+        let outward = side.normal();
+        for (si, &(start_side, from, (i, j), _)) in starts.iter().enumerate() {
+            if start_side != side.opposite() { continue; }
+            let vertical = outward.0 == 0.;
+            if (vertical && i != x) || (!vertical && j != y) { continue; }
+            let ahead = (from.0 - grid.xs[x]) * outward.0 + (from.1 - grid.ys[y]) * outward.1;
+            if ahead <= 1e-6 || ahead >= shortest { continue; }
+            let clear = if vertical {
+                (j.min(y)..j.max(y)).all(|v| {
+                    let k = grid.vi(i, v);
+                    !grid.v_block[k] && grid.v_use[k].is_empty() && grid.v_cost[k] == 0.
+                })
+            } else {
+                (i.min(x)..i.max(x)).all(|u| {
+                    let k = grid.hi(u, j);
+                    !grid.h_block[k] && grid.h_use[k].is_empty() && grid.h_cost[k] == 0.
+                })
+            };
+            if !clear { continue; }
+            // Unlike the grid, the target's short escape is inside its own
+            // exclusion zone. Check occupancy there separately.
+            let (mut h, mut v) = (false, false);
+            along_grid(grid, &[from,end],
+                |k| h |= !grid.h_use[k].is_empty(),
+                |k| v |= !grid.v_use[k].is_empty());
+            if h || v { continue; }
+            best = Some((si, gi));
+            shortest = ahead;
+        }
+    }
+    best
+}
+
 /// Route the branches, parents first. A branch starts on its parent's final path: at the middle
 /// of the parent's longest run (at least 8 pt, scaled, long on each side) from which there is a
 /// way to its block, else at the point from which the rest of the way is cheapest; it leaves at
@@ -1103,7 +1176,13 @@ fn route_branches(g: &Graph, lay: &Layout, ends: &BTreeMap<String, EdgeEnds>, ke
             stages.extend(mids.iter().map(|m| (m.1.clone(), gs.clone())));
             stages.push((all_starts.clone(), gs.clone()));
         }
-        match search_preferring(&grid, &starts, &goals, (a, b), bend, k, &stages) {
+        let direct = if fixed[ei][1] == End::Free {
+            None
+        } else {
+            branch_projection(&grid, &starts, &goals, side_named(&e.from_side))
+                .map(|(si, gi)| (Vec::new(), si, gi))
+        };
+        match direct.or_else(|| search_preferring(&grid, &starts, &goals, (a, b), bend, k, &stages)) {
             Some((path, si, gi)) => {
                 let (s_side, s_pt, _, _) = starts[si];
                 let (g_side, g_port, _, _) = goals[gi];
@@ -1686,15 +1765,22 @@ fn simplify(pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 
 type Port = (Side, (f64, f64), (usize, usize), f64);
 
-/// A straight line (no bend) between a start and a goal on facing sides, at least one of which
-/// holds words, clear of every other block and of the titles: the indices of the pair, the
-/// shortest when there are several. `None` when no words side is involved (the search finds a
-/// straight line by itself there) or none is straight and clear.
+/// A straight connection past a caption or between two facing ports whose
+/// exit stubs have already passed one another. In the latter case a grid
+/// search would have to double back through its own approach. Leave ample
+/// gaps to normal routing so it can choose sides and avoid other lines.
 fn straight_through(walls:&[Rect], starts: &[Port], goals: &[Port], na: &Placed, nb: &Placed, who: (usize, usize)) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (si, s) in starts.iter().enumerate() {
         for (gi, t) in goals.iter().enumerate() {
-            if t.0 != s.0.opposite() || !(words_side(na, s.0) || words_side(nb, t.0)) {
+            let ((sx, sy), (tx, ty)) = (s.2, t.2);
+            let reversed = match s.0 {
+                Side::Left => sx < tx,
+                Side::Right => sx > tx,
+                Side::Top => sy < ty,
+                Side::Bottom => sy > ty,
+            };
+            if t.0 != s.0.opposite() || !(reversed || words_side(na, s.0) || words_side(nb, t.0)) {
                 continue;
             }
             let (p, q) = (s.1, t.1);
@@ -1854,6 +1940,60 @@ mod tests {
 
     fn draw_plain(src: &str) -> (Graph, Figure) {
         draw_with(src, &[], &[])
+    }
+
+    #[test]
+    fn aligned_ports_remain_straight_around_the_two_stub_threshold() {
+        for (source, target) in [("right", "left"), ("bottom", "top")] {
+            let (g, f) = draw_plain(&format!("fig x\na: box \"A\"\nb: box \"B\"\na -> b from={source} to={target}"));
+            for gap in [10., 13.5, 14., 14.5, 18.] {
+                let mut lay = f.layout.clone();
+                let (a, b) = (&lay.nodes[0], &lay.nodes[1]);
+                let (dx, dy) = if source == "right" {
+                    (a.reserve.right() + gap*lay.scale - b.reserve.x, a.port_y - b.port_y)
+                } else {
+                    (a.rect.cx() - b.rect.cx(), a.reserve.bottom() + gap*lay.scale - b.reserve.y)
+                };
+                lay.nodes[1].shift(dx, dy);
+                let r = &route(&g, &lay)[0];
+                assert_eq!(r.points.len(), 2, "{source} gap {gap}: {:?}", r.points);
+                assert!(!r.forced);
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_stubs_may_join_only_across_clear_facing_ports() {
+        let (_, f) = draw_plain(CHAIN);
+        let (a, b) = (&f.layout.nodes[0], &f.layout.nodes[1]);
+        let p = end_point(a, Side::Right, 2, 1.);
+        let q = end_point(b, Side::Left, 2, 1.);
+        let source = (Side::Right, p, (6, 1), 0.);
+        let target = (Side::Left, q, (5, 1), 0.);
+        let walls = [a.art, b.art];
+        let pick = |goal, obstacles: &[Rect]| straight_through(obstacles, &[source], &[goal], a, b, (0, 1));
+        assert_eq!(pick(target, &walls), Some((0, 0)));
+        assert_eq!(straight_through(&walls, &[target], &[source], b, a, (1, 0)), Some((0, 0)));
+        assert_eq!(pick((Side::Left, q, (8, 1), 0.), &walls), None);
+        assert_eq!(pick((Side::Left, (q.0, q.1 + 1.), (5, 2), 0.), &walls), None);
+        let obstacle = Rect { x: (p.0 + q.0) / 2. - 1., y: p.1 - 1., w: 2., h: 2. };
+        assert_eq!(pick(target, &[a.art, b.art, obstacle]), None);
+    }
+
+    #[test]
+    fn direct_fork_uses_a_shared_socket_but_honours_later_pins_and_obstacles() {
+        let src = "fig x\nq: box \"Model\" col=0 lane=1 fan_out=direct\na: box \"A\" col=2 lane=0\nb: box \"B\" col=2 lane=2\nq -> a from=right to=left\nq -> b from=right to=left";
+        let (g, f) = draw_plain(src);
+        for r in &f.routes {
+            assert_eq!(r.points.len(), 2);
+            assert_eq!(r.from_site, 3);
+            assert_eq!(r.to_site, 1);
+        }
+        assert_eq!(f.routes[0].points[0], f.routes[1].points[0]);
+        let r = route_with(&g, &f.layout, &BTreeMap::from([("q>a".into(), ends(Some(8),None,&[]))]));
+        assert_eq!(r[0].from_site, 8);
+        let (_, blocked) = draw_plain(&format!("{src}\nwall: box \"Obstacle\" col=1 lane=0"));
+        assert_ne!(blocked.routes[0].points.len(), 2);
     }
 
     fn ends(from: Option<u8>, to: Option<u8>, turns: &[f64]) -> EdgeEnds {
@@ -2314,6 +2454,39 @@ mod tests {
     }
 
     const PLACE_D: [(&str, [f64; 2]); 1] = [("d", [40.0, 80.0])];
+
+    #[test]
+    fn projected_branch_tracks_a_named_target_and_detours_around_obstacles() {
+        use crate::figure::{Catalogue, FlowSpec, render};
+        use serde_json::json;
+        for (x, obstructed) in [(0.26,false), (0.68,false), (0.26,true)] {
+            let mut s = FlowSpec {
+                dsl: r#"fig tee
+panel p
+a: box "A"
+b: box "B"
+d: box "D"
+f: box "Frame"
+a -> b : data from=right to=left
+a>b -> d : data to=bottom
+end"#.into(), ..Default::default()
+            };
+            s.other.insert("composition_v1".into(), json!({
+                "panels":{"p":[0,0,520,360]},
+                "slots":{"a":[0.1,0.84],"b":[0.9,0.84],"d":[x,0.18],"f":[if obstructed{x}else{0.8},0.5]}
+            }));
+            let (f,g) = render(&s,&Catalogue::builtin(),None,&crate::NoMath,s.frame_rect(),2).unwrap();
+            assert_eq!(f.composition_applied,Some(true));
+            let branch = branch_of(&g,&f);
+            assert!(!branch.forced);
+            assert_eq!(branch.to_side,Side::Bottom);
+            assert_eq!(branch.points.len()==2,!obstructed,"{:?}",branch.points);
+            assert!(on_path(branch.points[0], &f.routes[0].points));
+            for line in branch.points.windows(2) {
+                assert!(!segment_hits(line[0],line[1],&f.layout.nodes[3].art));
+            }
+        }
+    }
 
     #[test]
     fn a_branch_starts_on_its_parent_line() {

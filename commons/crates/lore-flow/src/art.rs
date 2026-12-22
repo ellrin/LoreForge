@@ -31,6 +31,16 @@ fn lum(h: &str) -> f64 {
     (0..3).map(|i| u8::from_str_radix(h.get(i * 2..i * 2 + 2).unwrap_or("00"), 16).unwrap_or(0) as f64).sum::<f64>() / 765.0
 }
 
+/// Relative luminance at the centre of a part, composited on the theme paper.
+fn luminance(rgb: &str, alpha: f64, paper: &str) -> f64 {
+    let channel = |i| {
+        let byte = |s: &str| u8::from_str_radix(s.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f64;
+        let v = (byte(rgb) * alpha + byte(paper) * (1.0 - alpha)) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+}
+
 /// Draws parts in natural coordinates, painted by the finish.
 pub(crate) struct Pen<'c, 'a> {
     pub cx: &'c Ctx<'a>,
@@ -204,9 +214,25 @@ impl<'c, 'a> Pen<'c, 'a> {
     }
     /// Text inside part `i`.
     pub fn put(&mut self, i: usize, s: &str, ty: &Type, vert: bool) {
-        let mut o = self.objs[i].clone();
-        self.cx.put_text_pub(&mut o, s, ty, vert);
-        self.objs[i] = o;
+        let o = &mut self.objs[i];
+        let mut ty = ty.clone();
+        // In a typed drawing even a pale module can contain a dark output layer.
+        // Only substitute a theme colour when the requested text is hard to read.
+        if let Some(Paint::Solid { color, alpha }) = o.kind.sp().map(|sp| &sp.fill) {
+            let bg = luminance(color, *alpha, &self.f.paper);
+            let contrast = |c: &str| {
+                let fg = luminance(c, 1.0, &self.f.paper);
+                (bg.max(fg) + 0.05) / (bg.min(fg) + 0.05)
+            };
+            if contrast(&ty.color) < 4.5 {
+                for alternative in [&self.f.ink, &self.f.paper] {
+                    if alternative != "none" && contrast(alternative) > contrast(&ty.color) {
+                        ty.color.clone_from(alternative);
+                    }
+                }
+            }
+        }
+        self.cx.put_text_pub(o, s, &ty, vert);
     }
     pub fn core(&mut self, w: f64, h: f64, label: LabelPos) -> Core {
         let k = self.k();
@@ -615,14 +641,16 @@ fn unet_half(n: &Node, p: &mut Pen, dec: bool) -> Core {
         let level = if dec { levels - 1 - j } else { j };
         let (y, h) = (tops[level], hl(level));
         if let Some((px, pl)) = prev {
-            // the next level starts under (or over) the last bar of the previous one
-            x = px;
+            // Bridge the horizontal offset too. A vertical line alone ends in
+            // whitespace, one whole column short of the next feature map.
+            x = px + bw + pair_gap;
+            let from = (px + bw / 2.0, tops[pl] + hl(pl) / 2.0);
+            let to = (x + bw / 2.0, y + h / 2.0);
             if dec {
-                p.line(&format!("l{j}-up"), (x + bw / 2.0, tops[pl]), (x + bw / 2.0, y + h), &step, 1.0, "solid", "triangle");
+                p.path(&format!("l{j}-up"), &[(px + bw, from.1), (to.0, from.1), (to.0, y + h)], &step, 0.85, "solid", "triangle");
             } else {
-                p.line(&format!("l{j}-down"), (x + bw / 2.0, tops[pl] + hl(pl)), (x + bw / 2.0, y), &step, 1.0, "solid", "triangle");
+                p.path(&format!("l{j}-down"), &[(from.0, tops[pl] + hl(pl)), (from.0, to.1), (x, to.1)], &step, 0.85, "solid", "triangle");
             }
-            x += bw + pair_gap;
         }
         p.rect(&format!("l{j}-a"), x, y, bw, h, &c);
         p.line(&format!("l{j}-conv"), (x + bw, y + h / 2.0), (x + bw + pair_gap, y + h / 2.0), &ink, 0.6, "solid", "triangle");
@@ -640,7 +668,7 @@ fn unet_half(n: &Node, p: &mut Pen, dec: bool) -> Core {
 }
 
 /// A transformer block: sub-layers bottom to top, residual arrows, × N.
-fn transformer(_n: &Node, p: &mut Pen, dec: bool) -> Core {
+fn transformer(n: &Node, p: &mut Pen, dec: bool) -> Core {
     let subs: Vec<(&str, &str, f64)> = if dec {
         vec![("attn", "Masked Multi-Head\\\\Attention", 15.0), ("norm", "Add & Norm", 8.0), ("attn", "Multi-Head\\\\Attention", 15.0), ("norm", "Add & Norm", 8.0), ("ffn", "Feed Forward", 10.0), ("norm", "Add & Norm", 8.0)]
     } else {
@@ -650,7 +678,10 @@ fn transformer(_n: &Node, p: &mut Pen, dec: bool) -> Core {
     let widest = subs.iter().flat_map(|s| s.1.split("\\\\")).map(|l| p.tw(l, &ty)).fold(0.0, f64::max);
     let (sw, pad, gap) = ((widest + 8.0).max(50.0), 7.0, 7.0);
     let inner_h: f64 = subs.iter().map(|s| s.2).sum::<f64>() + gap * (subs.len() - 1) as f64;
-    let (fx, fy) = (12.0, 9.0);
+    // A pair measures both outer labels in normalise(). A standalone block
+    // has a fixed frame, so reserve the margin on the side carrying N×.
+    let paired = n.flag("_pair");
+    let (fx, fy) = (if dec && !paired { 0.0 } else { 12.0 }, 9.0);
     let fw = sw + 2.0 * pad;
     let fh = inner_h + 2.0 * pad;
     let frame_col = p.main();
@@ -679,20 +710,26 @@ fn transformer(_n: &Node, p: &mut Pen, dec: bool) -> Core {
     while i + 1 < tops.len() {
         let from_y = if i == 0 { fy + fh - pad * 0.45 } else { tops[i - 1].0 - gap / 2.0 };
         let to_y = tops[i + 1].0 + tops[i + 1].1 / 2.0;
-        p.path(&format!("res{i}"), &[(cxm, from_y), (sx - 3.5, from_y), (sx - 3.5, to_y), (sx, to_y)], &ink, 0.6, "solid", "triangle");
+        // Keep the decoder's memory input clear of the residual connection.
+        let (side, rail) = if dec && i == 2 { (sx + sw, sx + sw + 3.5) } else { (sx, sx - 3.5) };
+        p.path(&format!("res{i}"), &[(cxm, from_y), (rail, from_y), (rail, to_y), (side, to_y)], &ink, 0.6, "solid", "triangle");
         i += 2;
     }
     p.arrow("out", (cxm, tops.last().unwrap().0), (cxm, fy - 8.0));
-    let nty = p.ty_small();
+    let mut nty = p.ty_small();
+    if !paired {
+        nty.size *= (12.0 / (p.tw("N×", &nty) + nty.size * 0.5 / p.k())).min(1.0);
+    }
     // N× outside the block, on the side no line comes in from
-    p.text_at("times", "N×", if dec { fx + fw + 6.5 } else { fx - 6.5 }, fy + fh / 2.0, &nty);
+    let offset = if paired { 6.5 } else { 6.0 };
+    p.text_at("times", "N×", if dec { fx + fw + offset } else { fx - offset }, fy + fh / 2.0, &nty);
     if dec {
         // the encoder's output enters the cross-attention from the left
         let cross = tops[2].0 + tops[2].1 / 2.0;
-        p.anchor("cross", (fx, cross));
+        p.anchor("cross", (sx, cross));
     }
     p.anchor("top", (cxm, fy - 8.0));
-    let (w, h) = (fx + fw, fy + fh + 8.0);
+    let (w, h) = (12.0 + fw, fy + fh + 8.0);
     p.anchor("in", (0.0, h / 2.0));
     p.anchor("out", (w, h / 2.0));
     p.core(w, h, LabelPos::Above)
@@ -725,15 +762,32 @@ fn rnn(n: &Node, p: &mut Pen, dec: bool) -> Core {
         }
     }
     let last = x0 + (cells - 1) as f64 * (cw + gap) + cw;
-    if dec {
-        p.arrow("ctx", (0.0, y + ch / 2.0), (x0, y + ch / 2.0));
-    } else {
-        p.arrow("ctx", (last, y + ch / 2.0), (last + 10.0, y + ch / 2.0));
+    // Reserve the existing lead-in/out for the pair's single context arrow.
+    // Label metrics can move the row during normalisation, so anchor it first.
+    let paired = n.flag("_pair") && matches!(n.str("latent"), None | Some("context" | "vector"));
+    let cy = y + ch / 2.0;
+    if !paired {
+        if dec {
+            p.arrow("ctx", (0.0, cy), (x0, cy));
+        } else {
+            p.arrow("ctx", (last, cy), (last + 10.0, cy));
+        }
     }
-    let (w, h) = normalise(p);
-    let cy = if dec { h - ch / 2.0 - (h - row - ch) } else { ch / 2.0 };
-    p.anchor("in", (0.0, cy));
-    p.anchor("out", (w, cy));
+    p.anchor("in", (if paired { x0 } else { 0.0 }, cy));
+    p.anchor("out", (if dec || paired { last } else { last + 10.0 }, cy));
+    let (mut w, h) = normalise(p);
+    if paired {
+        w += 10.0;
+        if dec {
+            let lead = 10.0 * p.k();
+            for o in &mut p.objs {
+                o.frame.x += crate::modules::emu(lead);
+            }
+            for (_, point) in &mut p.anchors {
+                point.0 += lead;
+            }
+        }
+    }
     p.core(w, h, if dec { LabelPos::Below } else { LabelPos::Above })
 }
 
@@ -894,11 +948,11 @@ fn vae(n: &Node, p: &mut Pen, dec: bool) -> Core {
 /// Graph network: a graph read out to a vector (encoder); a vector decoded to
 /// an adjacency matrix (decoder).
 fn graph_coder(n: &Node, p: &mut Pen, dec: bool) -> Core {
-    let _ = n;
     let c = p.main();
     let z = p.col("latent");
-    let cellc = p.f.tensor.clone();
     let paper = p.f.paper.clone();
+    let pts = [(4.0, 6.0), (17.0, 3.0), (26.0, 14.0), (9.0, 20.0), (20.0, 28.0), (3.0, 29.0)];
+    let edges = [(0, 1), (1, 2), (0, 3), (1, 3), (3, 4), (2, 4), (3, 5)];
     let cells = 4;
     let cs = 6.0;
     let vh = cells as f64 * cs;
@@ -915,22 +969,27 @@ fn graph_coder(n: &Node, p: &mut Pen, dec: bool) -> Core {
             p.arrow("to-adj", (cs + 1.5, h / 2.0), (cs + 11.0, h / 2.0));
             cs + 13.0
         };
-        let ms = 5.4;
-        let my = (h - 5.0 * ms) / 2.0;
-        for r in 0..5 {
-            for q in 0..5 {
-                let on = r == q || (r * 3 + q * 2) % 5 == 1;
-                p.cell(&format!("a{r}{q}"), mx + q as f64 * ms, my + r as f64 * ms, ms, ms, if on { &c } else { &paper });
+        // Same undirected graph as the encoder. Keep the original matrix size
+        // and mark occupied cells even when an outline finish removes fills.
+        let side = 27.0;
+        let ms = side / pts.len() as f64;
+        let my = (h - side) / 2.0;
+        let dot = p.ink_of(&c);
+        for r in 0..pts.len() {
+            for q in 0..pts.len() {
+                let on = edges.contains(&(r.min(q), r.max(q)));
+                let (x, y) = (mx + q as f64 * ms, my + r as f64 * ms);
+                p.cell(&format!("a{r}{q}"), x, y, ms, ms, if on { &c } else { &paper });
+                if on {
+                    p.ellipse(&format!("link{r}{q}"), x + ms * 0.3, y + ms * 0.3, ms * 0.4, ms * 0.4, &dot);
+                }
             }
         }
-        let _ = cellc;
-        let w = mx + 5.0 * ms;
+        let w = mx + side;
         p.anchor("in", (0.0, h / 2.0));
         p.anchor("out", (w, h / 2.0));
         return p.core(w, h, LabelPos::Above);
     }
-    let pts = [(4.0, 6.0), (17.0, 3.0), (26.0, 14.0), (9.0, 20.0), (20.0, 28.0), (3.0, 29.0)];
-    let edges = [(0, 1), (1, 2), (0, 3), (1, 3), (3, 4), (2, 4), (3, 5)];
     let ink = p.f.muted.clone();
     for (a, b) in edges {
         p.line(&format!("e{a}{b}"), pts[a], pts[b], &ink, 0.6, "solid", "none");
@@ -1030,7 +1089,13 @@ pub(crate) fn pair(n: &Node, cx: &Ctx) -> Core {
             let cs = 6.0;
             let vy = mid - cells as f64 * cs / 2.0;
             x += 7.0;
-            p.arrow("to-latent", (ew, ey + e_out.1), (x - 0.5, ey + e_out.1));
+            if which == "rnn" {
+                let y = ey + e_out.1;
+                let rail = (e_out.0 + x) / 2.0;
+                p.path("to-latent", &[(e_out.0, y), (rail, y), (rail, mid), (x, mid)], &ink, 0.75, "solid", "triangle");
+            } else {
+                p.arrow("to-latent", (ew, ey + e_out.1), (x - 0.5, ey + e_out.1));
+            }
             for i in 0..cells {
                 p.cell(&format!("z{i}"), x, vy + i as f64 * cs, cs, cs, &lc);
             }
@@ -1040,7 +1105,13 @@ pub(crate) fn pair(n: &Node, cx: &Ctx) -> Core {
             }
             latent_span = Some((x, x + cs));
             x += cs + 7.0;
-            p.arrow("from-latent", (x - 7.0 + 0.5, mid), (x, mid));
+            if which == "rnn" {
+                let (to, y) = (x + d_in.0, dy + d_in.1);
+                let rail = (x - 7.0 + to) / 2.0;
+                p.path("from-latent", &[(x - 7.0, mid), (rail, mid), (rail, y), (to, y)], &ink, 0.75, "solid", "triangle");
+            } else {
+                p.arrow("from-latent", (x - 7.0 + 0.5, mid), (x, mid));
+            }
         }
         "neurons" => {
             let (dd, vgap) = (7.0, 3.0);
@@ -1130,7 +1201,8 @@ pub(crate) fn pair(n: &Node, cx: &Ctx) -> Core {
         "transformer" => {
             if let (Some(a), Some(b)) = (get(&ea, "top"), get(&da, "cross")) {
                 let up = a.1 - 3.0;
-                p.path("memory", &[a, (a.0, up), ((a.0 + b.0) / 2.0 + 4.0, up), ((a.0 + b.0) / 2.0 + 4.0, b.1), (b.0, b.1)], &ink, 0.75, "solid", "triangle");
+                let rail = (ew + dx) / 2.0;
+                p.path("memory", &[a, (a.0, up), (rail, up), (rail, b.1), b], &ink, 0.75, "solid", "triangle");
             }
         }
         _ => {}
@@ -1305,15 +1377,18 @@ fn nn_neuron(p: &mut Pen) -> Core {
     let paper = p.f.paper.clone();
     let ink = p.f.ink.clone();
     let h = 40.0;
-    let sx = 34.0;
+    let sx: f64 = 34.0;
     let sy = h / 2.0;
     let r = 8.0;
     for i in 0..3 {
         let y = 6.0 + i as f64 * 14.0;
         let id = p.ellipse(&format!("x{i}"), 0.0, y - 5.0, 10.0, 10.0, &paper);
         p.put(id, &format!("$x_{}$", i + 1), &tiny, false);
-        p.line(&format!("w{i}"), (10.0, y), (sx - r * 0.75, sy + (y - sy) * 0.25), &ink, 0.6, "solid", "triangle");
-        p.text_at(&format!("wl{i}"), &format!("$w_{}$", i + 1), 19.0, y + (sy - y) * 0.32 - 4.0, &tiny);
+        let scale = r / (sx - 10.0).hypot(y - sy);
+        let tip = (sx - (sx - 10.0) * scale, sy + (y - sy) * scale);
+        p.line(&format!("w{i}"), (10.0, y), tip, &ink, 0.6, "solid", "triangle");
+        let label_y = if i == 2 { y } else { y + (sy - y) * 0.32 - 4.0 };
+        p.text_at(&format!("wl{i}"), &format!("$w_{}$", i + 1), 19.0, label_y, &tiny);
     }
     let id = p.ellipse("sum", sx - r, sy - r, 2.0 * r, 2.0 * r, &c);
     p.put(id, "Σ", &math, false);
@@ -1536,6 +1611,7 @@ fn nn_lstm(p: &mut Pen) -> Core {
 fn nn_conv(p: &mut Pen) -> Core {
     let c = p.main();
     let hi = p.ink_of(&c);
+    let field = if lum(&c) > 0.85 { shade(&c, -0.15) } else { c };
     let paper = p.f.paper.clone();
     let cs = 6.0;
     let n_in = 5;
@@ -1543,7 +1619,7 @@ fn nn_conv(p: &mut Pen) -> Core {
     for r in 0..n_in {
         for q in 0..n_in {
             let inside = (1..4).contains(&r) && (0..3).contains(&q);
-            p.cell(&format!("in{r}{q}"), ix + q as f64 * cs, iy + r as f64 * cs, cs, cs, if inside { &c } else { &paper });
+            p.cell(&format!("in{r}{q}"), ix + q as f64 * cs, iy + r as f64 * cs, cs, cs, if inside { &field } else { &paper });
         }
     }
     let k = p.k();
@@ -1556,8 +1632,10 @@ fn nn_conv(p: &mut Pen) -> Core {
         }
     }
     let muted = p.f.muted.clone();
-    for (a, b) in [((ix + 3.0 * cs, iy + cs), (ox + cs, oy + cs)), ((ix + 3.0 * cs, iy + 4.0 * cs), (ox + cs, oy + 2.0 * cs)), ((ix, iy + cs), (ox, oy + cs)), ((ix, iy + 4.0 * cs), (ox, oy + 2.0 * cs))] {
-        p.line("proj", a, b, &muted, 0.4, "dash", "none");
+    // Draw only the visible sides of the projection. The far corners used
+    // to run across the window and through the selected output cell.
+    for (name, start, end) in [("proj-top", 1.0, 1.0), ("proj-bottom", 4.0, 2.0)] {
+        p.line(name, (ix + 3.0 * cs, iy + start * cs), (ox, oy + end * cs), &muted, 0.55, "dash", "none");
     }
     let (w, h) = normalise(p);
     p.core(w, h, LabelPos::Above)
@@ -1582,7 +1660,7 @@ fn nn_residual(p: &mut Pen) -> Core {
     p.put(a, "weight\\\\layer", &tiny, false);
     let x2 = x1 + bw + 12.0;
     p.arrow("relu", (x1 + bw, my), (x2, my));
-    p.text_at("relu-l", "relu", (x1 + bw + x2) / 2.0, y + bh + 3.5, &tiny);
+    p.text_at("relu-l", "ReLU", (x1 + bw + x2) / 2.0, y + bh + 3.5, &tiny);
     let b = p.rect("w2", x2, y, bw, bh, &c);
     p.put(b, "weight\\\\layer", &tiny, false);
     let sx = x2 + bw + 8.0;
@@ -1591,7 +1669,7 @@ fn nn_residual(p: &mut Pen) -> Core {
     let mut o = shape("add", "ellipse", sx * k, (my - 4.0) * k, 8.0 * k, 8.0 * k, Paint::solid(&paper), Some(Stroke::new(&line, 0.75 * k)));
     p.cx.put_text_pub(&mut o, "+", &tiny, false);
     p.objs.push(o);
-    p.path("identity", &[(11.0, my), (11.0, 3.0), (sx + 4.0, 3.0), (sx + 4.0, my - 4.0)], &ink, 0.75, "solid", "triangle");
+    p.path("identity", &[(11.0, my), (11.0, 5.0), (sx + 4.0, 5.0), (sx + 4.0, my - 4.0)], &ink, 0.75, "solid", "triangle");
     p.text_at("id", "identity", (x1 + sx) / 2.0, 0.0, &tiny);
     p.arrow("out", (sx + 8.0, my), (sx + 16.0, my));
     let (w, h) = normalise(p);
@@ -1702,4 +1780,75 @@ fn nn_rbm(p: &mut Pen) -> Core {
     p.text_at("vl", "$v$", wv + 6.0, vy, &tiny);
     let (w, h) = normalise(p);
     p.core(w, h, LabelPos::Above)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{modules, sheet, theme::Theme};
+
+    fn drawing(kind: &str, style: &str, finish: &str, k: f64) -> Core {
+        let mut n = sheet::sample(kind, style);
+        n.params.insert("finish".into(), finish.into());
+        let cx = Ctx {
+            theme: &Theme::classic_bw(), vars: &text::Vars::default(), math: &text::NoMath,
+            lib: &modules::Library::default(), k, symmetric: false, image_size: &modules::no_images,
+        };
+        if kind == "autoencoder" { pair(&n, &cx) } else { coder(&n, &cx, kind == "decoder") }
+    }
+
+    fn part<'a>(core: &'a Core, name: &str) -> &'a Object {
+        core.objs.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("missing {name}"))
+    }
+
+    #[test]
+    fn transitions_meet_the_features_and_context_at_print_scale() {
+        for k in [0.55, 1.0, 1.8] {
+            let unet = drawing("autoencoder", "unet", "typed", k);
+            for level in 1..4 {
+                let down = &part(&unet, &format!("enc-l{level}-down")).frame;
+                let up = &part(&unet, &format!("dec-l{level}-up")).frame;
+                let enc = &part(&unet, &format!("enc-l{level}-a")).frame;
+                let dec = &part(&unet, &format!("dec-l{level}-a")).frame;
+                assert!((down.x + down.w - enc.x).abs() <= 1);
+                assert!((down.y + down.h - enc.y - enc.h / 2).abs() <= 2);
+                assert!((up.x + up.w - dec.x - dec.w / 2).abs() <= 2);
+                assert!((up.y - dec.y - dec.h).abs() <= 1);
+            }
+            let rnn = drawing("autoencoder", "rnn", "typed", k);
+            let (a, b) = (&part(&rnn, "to-latent").frame, &part(&rnn, "from-latent").frame);
+            let z = &part(&rnn, "z1").frame;
+            assert!((a.x + a.w - z.x).abs() <= 1 && (b.x - z.x - z.w).abs() <= 1);
+            assert!((a.y + a.h - z.y - z.h / 2).abs() <= 2 && (b.y - z.y - z.h / 2).abs() <= 2);
+            assert!(!rnn.objs.iter().any(|o| o.name.ends_with("-ctx")));
+        }
+    }
+
+    #[test]
+    fn graph_decoder_depicts_the_encoder_edges_in_both_directions() {
+        let g = drawing("autoencoder", "graph", "outline", 1.0);
+        let has = |name: &str| g.objs.iter().any(|o| o.name == name);
+        for r in 0..6 {
+            assert!(has(&format!("enc-v{r}")));
+            for c in 0..6 {
+                assert!(has(&format!("dec-a{r}{c}")));
+                let linked = has(&format!("enc-e{}{}", r.min(c), r.max(c)));
+                assert_eq!(has(&format!("dec-link{r}{c}")), linked);
+            }
+        }
+    }
+
+    #[test]
+    fn repetition_labels_fit_and_text_uses_the_actual_fill() {
+        for kind in ["encoder", "decoder"] {
+            let core = drawing(kind, "transformer", "typed", 1.0);
+            let f = &part(&core, "times").frame;
+            assert!(f.x >= 0 && f.x + f.w <= modules::emu(core.w) + 1);
+        }
+        for (finish, color) in [("typed", "FFFFFF"), ("typed outline", "000000"), ("mono", "000000")] {
+            let core = drawing("decoder", "layers", finish, 1.0);
+            let label = part(&core, "l4").kind.sp().unwrap().text.as_ref().unwrap();
+            assert_eq!(label.paras[0].runs[0].look.color, color);
+        }
+    }
 }

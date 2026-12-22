@@ -329,6 +329,10 @@ impl Llm {
     /// Engines for the current settings.
     fn factory(&self) -> StandardFactory {
         let mut f = StandardFactory::new(self.catalog.clone());
+        // As in Reader, disable host CLI discovery for unit tests. Isolating
+        // keys alone cannot keep automatic routing from opening a login tab.
+        #[cfg(test)]
+        { f.agy_bin = Some(Default::default()); }
         f.prefer_subscription = true;
         f.selected_claude = Some(self.model());
         f.api = self.key().map(|(k, _)| ApiAccess { base_url: self.base_url.clone(), api_key: k, fallbacks: true });
@@ -589,6 +593,12 @@ mod tests {
     use lore_llm::{OpenAiCompat, OpenAiCompatConfig};
     use lore_llm::secrets::KeyStore;
 
+    #[tokio::test]
+    async fn test_factory_never_discovers_google_cli() {
+        let f = llm(None).factory();
+        assert!(f.agy_bin.as_ref().is_some_and(|p| p.as_os_str().is_empty()));
+    }
+
     fn llm(external: Option<String>) -> Arc<Llm> {
         let tasks = Llm::task_table(None).unwrap();
         let home = std::env::temp_dir().join(format!("pc-llm-{}", std::process::id()));
@@ -604,10 +614,16 @@ mod tests {
         for id in ["pc-compose-paragraph", "pc-soft-check", "pc-decompose", "pc-outline", "pc-caption", "pc-thesis-check", "pc-ref-queries", "pc-ref-rank", "pc-ref-notes", "pc-cite-extract", "pc-engine-test", "pc-book-plan", "pc-book-suggest", "pc-book-chapter"] {
             assert!(t.task.contains_key(id), "{id}");
         }
-        // Cloud tasks default to AGY via lore-llm model_tiers (tier:balanced), falling back to Claude.
+        // Keep the aliases until planning so shared tier overrides apply at request time.
         for id in ["pc-outline", "pc-ref-queries", "pc-ref-rank", "pc-cite-extract", "pc-book-plan", "pc-book-suggest", "pc-book-chapter", "pc-compose-paragraph"] {
             assert_eq!(t.task[id].default, "tier:balanced", "{id}");
             assert_eq!(t.task[id].fallback.as_deref(), Some("tier:fallback-balanced"), "{id}");
+            let mut settings = lore_llm::shared::EngineSettings::default();
+            settings.tiers.insert("balanced".into(), "agy:primary-test".into());
+            settings.tiers.insert("fallback-balanced".into(), "claude:sonnet".into());
+            let plan = lore_llm::router::plan(id, &t.task[id], None, &RouteOptions::default(), Some(&settings));
+            assert_eq!(plan.candidates.first().map(String::as_str), Some("agy:primary-test"), "{id}");
+            assert!(plan.candidates.iter().any(|c| c == "claude:sonnet"), "{id}");
         }
     }
 

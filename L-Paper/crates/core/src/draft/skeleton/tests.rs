@@ -422,6 +422,31 @@ fn targets_follow_the_journal() {
     assert_eq!(inventory::targets(&p), Targets { figure: [4, 7], table: [2, 4], equation: [3, 6] });
 }
 
+#[test]
+fn plot_claimed_result_table_does_not_spawn_duplicate_auto_table() {
+    use crate::draft::figures::{FigurePlan, PlannedFloat, Status as FS};
+    use crate::draft::session::{ResultTable, Session};
+    let mut s = Session::default();
+    s.tables = vec![
+        ResultTable { id: "R1".into(), caption: "External evaluation".into(), ..Default::default() },
+        ResultTable { id: "R2".into(), caption: "Unplottable summary".into(), ..Default::default() },
+        ResultTable { id: "R3".into(), caption: "Removed plot data".into(), ..Default::default() },
+    ];
+    s.figures = Some(FigurePlan {
+        items: vec![
+            PlannedFloat { id: "F1".into(), kind: "figure".into(), label: "fig:ext".into(), title: "外部比較圖".into(), evidence: vec!["R1".into()], tool: "plot".into(), status: FS::Proposed, ..Default::default() },
+            PlannedFloat { id: "F2".into(), kind: "figure".into(), label: "fig:bad".into(), title: "退回表".into(), evidence: vec!["R2".into()], tool: "plot".into(), status: FS::Proposed, plot_review: Some("只有 1 個有效類別".into()), ..Default::default() },
+            PlannedFloat { id: "F3".into(), kind: "figure".into(), label: "fig:cut".into(), title: "已刪圖".into(), evidence: vec!["R3".into()], tool: "plot".into(), status: FS::Removed, ..Default::default() },
+        ],
+        ..Default::default()
+    });
+    let fresh = inventory::fresh(&s, &[]);
+    let srcs: Vec<&str> = fresh.iter().map(|(src, _)| src.as_str()).collect();
+    assert!(!srcs.contains(&"tab:R1"), "R1 is claimed by kept plottable figure F1: {srcs:?}");
+    assert!(srcs.contains(&"tab:R2"), "R2's plot failed plot_review so fallback table must stay: {srcs:?}");
+    assert!(srcs.contains(&"tab:R3"), "R3's plot was removed so fallback table must stay: {srcs:?}");
+}
+
 fn known() -> plan::Known {
     let set = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<std::collections::BTreeSet<String>>();
     plan::Known { labels: set(&["tab:main", "fig:size"]), cites: set(&["lee2020"]), sources: set(&["E1", "E2", "R1", "H1"]), pending: set(&["P1"]), groups: set(&["g1"]) }
@@ -444,6 +469,20 @@ const PLAN_REPLY: &str = r#"Here it is:
   {"para":"x77","kind":"choice","question":"沒有這一段","options":[]},
   {"para":"b1","kind":"choice","question":"框不能掛問題","options":[]},
   {"para":"x1","kind":"conflict","question":"記錄寫 A 最好，但外部反轉，你要怎麼說？","options":["如實寫","放到限制"]}]}"#;
+
+#[test]
+fn research_schema_limits_the_local_planner_to_available_material() {
+    let mut ids = known();
+    ids.pending.clear();
+    let schema = plan::research_schema(&ids);
+    let sec = &schema["properties"]["sections"]["items"]["properties"];
+    assert!(sec["role"]["enum"].as_array().unwrap().iter().any(|role| role == "results"));
+    let p = &sec["blocks"]["items"]["properties"]["paras"]["items"]["properties"];
+    assert_eq!(p["floats"]["items"]["enum"], serde_json::json!(["fig:size","tab:main"]));
+    assert_eq!(p["cites"]["items"]["enum"], serde_json::json!(["lee2020"]));
+    assert_eq!(p["pending"]["maxItems"], 0);
+    assert!(plan::schema()["properties"]["sections"]["items"]["properties"]["role"]["enum"].is_null());
+}
 
 #[test]
 fn a_plan_is_checked_by_code() {

@@ -470,8 +470,8 @@ impl FlowSpec {
             if !g.panels.iter().any(|p| &p.id == b) {
                 out.push(format!("沒有 block {b}"));
             }
-            if d != "right" && d != "down" {
-                out.push(format!("block {b} 的方向只能是 right 或 down"));
+            if d != "right" && d != "left" && d != "down" {
+                out.push(format!("block {b} 的方向只能是 right、left 或 down"));
             }
         }
         for (k, l) in &self.lines {
@@ -502,8 +502,13 @@ impl FlowSpec {
             opt.template = l.apply(&mut g);
         }
         for p in &mut g.panels {
-            if let Some(d) = self.dirs.get(&p.id).filter(|d| *d == "right" || *d == "down") {
+            if let Some(d) = self.dirs.get(&p.id).filter(|d| matches!(d.as_str(), "right" | "left" | "down")) {
                 p.dir = d.clone();
+            }
+            // A template may stack panels vertically. Inside a model panel the
+            // local chain still needs left/right ports, including on re-open.
+            if p.dir != "left" && g.nodes.iter().any(|n| n.panel == p.id && crate::contracts::rigid(n)) {
+                p.dir = "right".into();
             }
         }
         // block colours: the panels' fills and outlines in order
@@ -555,6 +560,37 @@ impl FlowSpec {
             }
             _ => None,
         };
+        if let Some(panels) = self.other.get("branch_layout_v1").and_then(Value::as_object) {
+            for (panel, upper) in panels.iter().take(16) {
+                if let Some(side) = upper.as_bool() {
+                    crate::branches::apply(&mut g, panel, side);
+                }
+            }
+        }
+        if let Some(ports) = self.other.get("auto_ports_v1").and_then(Value::as_object) {
+            let keys = crate::route::edge_keys(&g);
+            for (key, edge) in keys.iter().zip(&mut g.edges) {
+                // Manual endpoint edits and moved nodes take precedence on
+                // the affected line, including after a save and reopen.
+                if self.ends.contains_key(key) || self.place.contains_key(&edge.from) || self.place.contains_key(&edge.to)
+                    || !edge.from_side.is_empty() || !edge.to_side.is_empty() || !edge.off.is_empty() || edge.curve {
+                    continue;
+                }
+                if let Some(pair) = ports.get(key).and_then(Value::as_array).filter(|v| v.len() == 2) {
+                    for (value, side) in pair.iter().zip([&mut edge.from_side, &mut edge.to_side]) {
+                        if let Some(name) = value.as_str().filter(|s| crate::route::side_named(s).is_some()) {
+                            *side = name.to_owned();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(typeset) = self.other.get("typeset_v1") {
+            apply_typeset(typeset, &mut g, &mut theme);
+        }
+        if let Some(value) = self.other.get("composition_v1") {
+            opt.composition = Some(crate::layout::composition::Composition::read(value)?);
+        }
         Ok((g, theme, opt))
     }
 
@@ -652,11 +688,9 @@ pub fn linear(g: &Graph) -> Vec<String> {
 pub fn render(spec: &FlowSpec, cat: &Catalogue, notation: Option<&lore_notation::Notation>, math: &dyn MathSource, frame: Rect, first_id: u32) -> Result<(Figure, Graph), String> {
     if let Some(t) = &spec.timeline {
         // a timeline is placed and drawn by its own style; it comes back as the same Figure
-        let mut style = crate::timeline::style::pick(&cat.timelines, &t.style);
-        style.to_mut().colors.palette = crate::timeline::palette_for(t, &style, &cat.timeline_colors);
-        let (plan, built) = crate::timeline::render(t, &style, &cat.theme(&spec.theme).font, frame, first_id)?;
-        let layout = crate::layout::Layout { nodes: vec![], panels: vec![], regions: vec![], legend: vec![], swatches: vec![], edge_labels: BTreeMap::new(), bounds: plan.bounds, scale: plan.scale };
-        return Ok((Figure { layout, routes: vec![], built }, Graph { fig: t.fig_id().to_string(), ..Default::default() }));
+        let (bounds, scale, built) = crate::timeline::tracks::render(t, cat, &cat.theme(&spec.theme).font, frame, first_id)?;
+        let layout = crate::layout::Layout { nodes: vec![], panels: vec![], regions: vec![], legend: vec![], swatches: vec![], edge_labels: BTreeMap::new(), bounds, scale };
+        return Ok((Figure { layout, routes: vec![], built, composition_applied: None }, Graph { fig: t.fig_id().to_string(), ..Default::default() }));
     }
     let (g, theme, options) = spec.prepare(cat, frame)?;
     let d = Drawing { theme, library: cat.library.clone(), notation, math, options, first_id, pictures: None };
@@ -678,10 +712,12 @@ pub fn preview_svg(fig: &Figure, width_px: f64) -> String {
     crate::preview::svg(&objs, b.w, b.h, zoom)
 }
 
+pub(crate) const PRINT_BLEED: f64 = 6.0;
+
 /// Print-size bounding box (pt) used by [`svg_mm`]: the frame's width (never narrower than the
 /// drawing), and the drawing's height with its 6 pt margin.
 pub fn print_bounds(fig: &Figure, frame: Option<Rect>) -> Rect {
-    let c = fig.layout.bounds.inflate(6.0);
+    let c = fig.layout.bounds.inflate(PRINT_BLEED);
     match frame {
         // the frame's width (never narrower than the drawing), the drawing's height
         Some(f) if f.w > 10.0 => {
@@ -760,3 +796,38 @@ pub const PALETTE: &[(&str, &str, &str)] = &[
     ("灰", "EDEDED", "595959"),
     ("白", "FFFFFF", "000000"),
 ];
+
+// Only resolved font sizes and line breaks travel with a drawing. No local
+// preferences are needed to re-open the figure in another editor.
+fn apply_typeset(v: &Value, graph: &mut Graph, theme: &mut Theme) {
+    let sizes = ["body", "note", "title"].map(|key| v[key].as_f64().filter(|n| (1.0..=144.0).contains(n)));
+    let [Some(body), Some(note), Some(title)] = sizes else { return };
+    theme.font.size = body;
+    theme.font.small_size = note;
+    theme.font.title_size = title;
+    if let Some(k) = v["spacing"].as_f64().filter(|x| (0.6..=1.0).contains(x)) {
+        theme.space.gap_x *= k;
+        theme.space.gap_y *= k;
+        theme.space.panel_gap *= k;
+    }
+    theme.compact_rows = v["compact_rows"].as_bool().unwrap_or_default();
+    theme.print_art = v["art_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
+    let chart = v["chart_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
+    for n in &mut graph.nodes {
+        if let Some(scale) = chart
+            && n.module == "chart" && (!n.list("labels").is_empty() || n.flag("show_values"))
+            && n.num("w").is_none() && n.num("h").is_none()
+        {
+            n.params.insert("_print_chart".into(), serde_json::json!(scale));
+        }
+        for (key, text) in [("label", &mut n.label), ("caption", &mut n.caption)] {
+            if let Some(lines) = v["breaks"][&n.id][key].as_str() {
+                // Ignore obsolete breaks after the author changes any text.
+                if lines.split("\\\\").count() <= 4
+                    && lines.replace("\\\\", " ") == text.replace("\\\\", " ") {
+                    *text = lines.to_owned();
+                }
+            }
+        }
+    }
+}

@@ -32,6 +32,24 @@ fn spec_round_trip_keeps_unknown_fields() {
 }
 
 #[test]
+fn unchanged_measurements_survive_repeated_edits() {
+    let mut sample = sample_spec();
+    let values: Vec<_> = (1..=100).map(|i| i as f64 / 137.).collect();
+    sample["data"]["t1"]["rows"] = json!(values.iter().enumerate().map(|(i, y)| {
+        json!([i.to_string(), y, y / 13., 0.])
+    }).collect::<Vec<_>>());
+    let mut spec = Spec::from_value(sample.clone()).unwrap();
+    for _ in 0..4 {
+        spec = Spec::from_json(&spec.to_json()).unwrap();
+        for (row, source) in spec.data["t1"].rows.iter().zip(sample["data"]["t1"]["rows"].as_array().unwrap()) {
+            for col in 1..4 {
+                assert_eq!(row[col].as_f64().unwrap().to_bits(), source[col].as_f64().unwrap().to_bits());
+            }
+        }
+    }
+}
+
+#[test]
 fn spec_problems_name_missing_columns_and_types() {
     let mut v = sample_spec();
     v["panels"][0]["series"][1]["y"] = "C".into();
@@ -372,9 +390,19 @@ fn every_katex_font_is_compiled_in() {
     // the editor opens inside an app page: the page's own .statusbar (L-Paper: margin-top 32px,
     // no side padding, sticky) left an empty band above the editor's status line and its text at the edge
     let css = include_str!("../../../ui/plot/editor.css");
-    assert!(css.contains(".lp-editor .lp-status { position: static; margin: 0; padding: 6px 16px 8px;"), "editor.css resets the host's statusbar");
     let flow = include_str!("../../../ui/flow/editor.css");
-    assert!(flow.contains(".lf-editor .lf-status { position: static; margin: 0; padding: 6px 16px 8px;"), "flow editor.css resets the host's statusbar");
+    for (style, selector) in [(css, ".lp-editor .lp-status {"), (flow, ".lf-editor .lf-status {")] {
+        let block = style.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+        assert!(block.contains("position: static;") && block.contains("margin: 0;"), "{selector}");
+        // Compact and full-size editors can have different insets. The host
+        // must never remove padding on either side of the editor status line.
+        let padding = block.split_once("padding:").unwrap().1.split_once(';').unwrap().0;
+        let sides: Vec<_> = padding.split_whitespace().collect();
+        for idx in [1, 3] {
+            let value = sides.get(idx).or_else(|| sides.get(1)).unwrap_or(&sides[0]);
+            assert!(value.strip_suffix("px").unwrap().parse::<f64>().unwrap() > 0., "{selector}");
+        }
+    }
 }
 
 // ── figures in documents ─────────────────────────────────────────────────
@@ -479,12 +507,13 @@ fn propose_builds_a_valid_spec_and_retries_bad_columns() {
     assert!(spec.problems().is_empty());
     assert_eq!(spec.data["t1"].rows.len(), 2, "the data rides along");
     // a reply whose structure is unusable (a missing table column for its type) is retried once
-    let wrong = json!({ "panels": [{ "type": "scatter", "x": "Dice", "y": null, "group": "method", "series": [] }] });
-    let mut wrong2 = wrong.clone();
-    wrong2["panels"][0]["x"] = Value::Null;
-    let fake = Fake(std::sync::Mutex::new(vec![json!({ "panels": [] }), good]));
-    assert!(rt.block_on(propose::propose(&fake, &ask)).is_ok());
-    let _ = (wrong, wrong2);
+    let missing = json!({ "panels": [{ "type": "bar", "table":"t1","series":[{"y":"Dice"}] }] });
+    for wrong in [json!({ "panels": [] }), missing.clone()] {
+        let fake = Fake(std::sync::Mutex::new(vec![wrong, good.clone()]));
+        assert!(rt.block_on(propose::propose(&fake, &ask)).is_ok());
+    }
+    let fake = Fake(std::sync::Mutex::new(vec![missing.clone(), missing]));
+    assert!(rt.block_on(propose::propose(&fake, &ask)).is_err());
 }
 
 #[test]
@@ -791,4 +820,115 @@ fn gif_frames_in_headless_chrome() {
         assert_eq!(info.frames, f.frames.len());
         assert!(crate::figure::spec_in_gif(&gif).is_some());
     }
+}
+
+#[test]
+fn proposed_bars_leave_uncertainty_and_stack_limits_to_the_renderer() {
+    let table = data::import("data.csv", b"id,mean,sd,part\nA,0.99,0.04,0.93\nB,0.97,0.03,0.91\nC,0.95,,0.92\n").unwrap().remove(0);
+    let tables = BTreeMap::from([("t1".to_string(), table)]);
+    let ask = propose::Ask { tables: &tables, sentence: "compare", styles: &[], style: "clean", target: Some("paper"), examples: &[] };
+    let axis = |mode, series: Value| {
+        let reply = json!({"panels":[{"type":"bar", "table":"t1", "x":"id", "mode":mode, "series":series}]});
+        let spec = propose::to_spec(&reply, &ask).unwrap();
+        serde_json::to_value(spec).unwrap()["panels"][0]["yaxis"].clone()
+    };
+    for a in [
+        axis("grouped", json!([{"y":"mean","err":"sd"}])),
+        axis("stacked", json!([{"y":"mean"},{"y":"part"}])),
+    ] {
+        assert!(a["min"].is_null() && a["max"].is_null(), "{a}");
+    }
+    let normal = axis("grouped", json!([{"y":"mean"}]));
+    assert!(normal["min"].is_number() && normal["max"].is_number());
+}
+
+#[test]
+fn proposals_bind_only_unambiguous_series_to_one_source() {
+    let mut input = tables();
+    input.insert("other".into(), data::import("b.csv", b"method,Dice,empty\nGain,0.3,\nB,0.4,\n").unwrap().remove(0));
+    let ask = propose::Ask { tables: &input, sentence:"compare", styles:&[], style:"clean", target:None, examples:&[] };
+    let make = |panel: Value| propose::to_spec(&json!({"panels":[panel]}), &ask);
+    let spec = make(json!({"type":"bar","x":"method","y":"HD95"})).unwrap();
+    assert_eq!(spec.panels[0].data.as_deref(), Some("t1"));
+    assert_eq!(spec.panels[0].series[0].y.as_deref(), Some("HD95"));
+    assert_eq!(spec.data["other"].rows, input["other"].rows);
+    assert!(make(json!({"type":"bar","x":"method","y":"Dice"})).is_err());
+    assert!(make(json!({"type":"bar","x":"method","table":"other","series":[{"y":"Dice","err":"Dice_sd"}]})).is_err());
+    assert!(make(json!({"type":"bar","x":"method","table":"other","series":[{"y":"Dice"},{"y":"empty"}]})).is_err());
+    assert!(make(json!({"type":"bar","table":"other","series":[{"y":"Dice"}]})).is_err());
+}
+
+#[test]
+fn comparison_retry_selects_only_source_metrics_and_pairs_their_own_sd() {
+    assert_eq!([1,2,3,4,5,6].map(propose::comparison_columns), [1,2,3,2,3,3]);
+    let raw = b"group,A,A_sd,B,B_sd\nx,1,0.1,2,0.2\ny,2,0.2,3,0.3\n";
+    let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let ask = propose::Ask { tables:&tables, sentence:"comparison chart", styles:&[], style:"clean", target:None, examples:&[] };
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let run = |answer: Value| {
+        let fake = Fake(std::sync::Mutex::new(vec![json!({"panels":[]}),answer]));
+        rt.block_on(propose::propose(&fake,&ask))
+    };
+    let (spec,_) = run(json!({"metrics":["B","A","B"]})).unwrap();
+    assert_eq!(spec.panels.len(),2);
+    assert_eq!(spec.panels[0].series[0].err.as_deref(),Some("B_sd"));
+    assert_eq!(spec.panels[1].series[0].err.as_deref(),Some("A_sd"));
+    assert_eq!(spec.data["t"].rows,tables["t"].rows);
+    assert!(run(json!({"metrics":["B_sd"]})).is_err());}
+
+#[test]
+fn numeric_sweep_retry_keeps_spacing_and_separates_units() {
+    let raw = b"dose,A (mm),B\n0,1,0.1\n1,2,0.2\n4,3,0.3\n";
+    let mut tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let ask = propose::Ask { tables:&tables, sentence:"comparison chart", styles:&[], style:"clean", target:None, examples:&[] };
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let run = |answer: Value| {
+        let fake = Fake(std::sync::Mutex::new(vec![json!({"panels":[]}),answer]));
+        rt.block_on(propose::propose(&fake,&ask))
+    };
+    let (spec,_) = run(json!({"x":"dose","metrics":["B","A (mm)"]})).unwrap();
+    assert_eq!(spec.panels.len(),2);
+    assert_eq!(spec.panels[1].x.as_deref(), Some("dose"));
+    assert_eq!(spec.panels[1].series[0].y.as_deref(), Some("A (mm)"));
+    assert_eq!(spec.data["t"].rows, tables["t"].rows);
+    assert!(run(json!({"x":"","metrics":["B"]})).is_err());
+    assert!(run(json!({"x":"dose","metrics":["invented"]})).is_err());
+    tables.get_mut("t").unwrap().rows[1][0] = json!(0);
+    let ask = propose::Ask { tables:&tables, sentence:"comparison chart", styles:&[], style:"clean", target:None, examples:&[] };
+    assert!(propose::sweep(&ask).is_none());
+}
+
+#[test]
+fn valid_comparisons_keep_uncertainty_unless_explicitly_omitted() {
+    let raw = b"group,A,A_sd,B,B_sd\nx,1,0.1,2,0.2\ny,2,0.2,3,0.3\n";
+    let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let build = |sentence:&str, series: Value| {
+        let ask = propose::Ask { tables:&tables, sentence, styles:&[], style:"clean", target:None, examples:&[] };
+        propose::to_spec(&json!({"panels":[{"type":"bar","x":"group","series":[series]}]}), &ask)
+    };
+    let a = build("comparison chart",json!({"y":"A"})).unwrap();
+    assert_eq!(a.panels[0].series[0].err.as_deref(),Some("A_sd"));
+    assert_eq!(a.data["t"].rows,tables["t"].rows);
+    for ask in ["comparison chart without error bars","比較圖，只畫平均值","plot A"] {
+        assert!(build(ask,json!({"y":"A"})).unwrap().panels[0].series[0].err.is_none());
+    }
+    assert!(build("comparison chart",json!({"y":"A","err":"B_sd"})).is_err());
+    assert!(build("comparison chart",json!({"y":"A_sd"})).is_err());
+}
+
+#[test]
+fn explicit_metric_grid_uses_every_measure_once() {
+    let raw = b"group,A,B,C\nx,1,2,3\ny,2,3,4\n";
+    let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let ask = propose::Ask { tables:&tables, sentence:"每個指標一張長條圖", styles:&[], style:"clean", target:None, examples:&[] };
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let run = |order:Value| {
+        let fake = Fake(std::sync::Mutex::new(vec![json!({"metrics":order})]));
+        rt.block_on(propose::propose(&fake,&ask))
+    };
+    let (spec,_) = run(json!(["B","B"])).unwrap();
+    let labels: Vec<_> = spec.panels.iter().map(|p|p.series[0].y.as_deref().unwrap()).collect();
+    assert_eq!(labels,["B","A","C"]);
+    assert_eq!(spec.data["t"].rows,tables["t"].rows);
+    assert!(run(json!(["other"])).is_err());
 }

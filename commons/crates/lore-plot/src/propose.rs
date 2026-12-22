@@ -204,15 +204,36 @@ fn sanitize_table(t: &Table, has_bar: bool) -> Table {
     Table { name: t.name.clone(), columns: t.columns.clone(), rows }
 }
 
+// A panel can only bind to one source. A closed list of names across all
+// tables does not prevent a model from mixing measurements and errors.
+fn source_table(p: &Value, tables: &BTreeMap<String, Table>) -> Result<String, String> {
+    let mut cols: Vec<String> = ["x", "y", "event", "group"].into_iter().filter_map(|k| s(p, k)).collect();
+    for line in p["series"].as_array().into_iter().flatten() {
+        cols.extend(["x", "y", "err", "y2", "score", "truth"].into_iter().filter_map(|k| s(line, k)));
+    }
+    let named = s(p, "table");
+    let mut matches = tables.iter().filter(|(key, t)| {
+        named.as_ref().is_none_or(|id| id == *key)
+            && cols.iter().all(|c| t.columns.iter().filter(|name| *name == c).count() == 1)
+    });
+    let Some((key,_)) = matches.next() else {
+        return Err("無法在同一張表中核對所有指定欄位，請確認資料表與誤差欄。".into());
+    };
+    if matches.next().is_some() {
+        return Err("多張表都有指定欄位，請明確選擇資料表。".into());
+    }
+    Ok(key.clone())
+}
+
 /// The model's reply → a spec (data from the request, everything visual from the style).
 pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
-    let first = a.tables.keys().next().cloned().ok_or("沒有資料")?;
+    if a.tables.is_empty() { return Err("沒有資料".into()); }
     let mut panels: Vec<Value> = reply["panels"]
         .as_array()
         .ok_or("回答沒有 panels")?
         .iter()
         .map(|p| {
-            let table = s(p, "table").filter(|t| a.tables.contains_key(t)).unwrap_or_else(|| first.clone());
+            let table = source_table(p, a.tables)?;
             let series: Vec<Value> = p["series"]
                 .as_array()
                 .map(|v| {
@@ -261,14 +282,48 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
                     out[k] = c.into();
                 }
             }
-            out
+            // A single y placed at panel level is an unambiguous series.
+            // Preserve explicit series and never substitute another metric.
+            if matches!(out["type"].as_str(), Some("bar" | "area" | "line" | "radar" | "pie"))
+                && out["series"].as_array().is_some_and(Vec::is_empty)
+                && let Some(y) = s(&out, "y")
+            {
+                out["series"] = json!([{ "y": y }]);
+                out.as_object_mut().unwrap().remove("y");
+            }
+            Ok(out)
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     if panels.is_empty() {
         return Err("模型沒有給任何一格".into());
     }
-    let has_bar = panels.iter().any(|p| p["type"].as_str() == Some("bar"));
-    let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| (k.clone(), sanitize_table(t, has_bar))).collect();
+    // The importer preserves ± as two columns. A fluent first response can
+    // omit the second one and still validate, silently losing uncertainty.
+    if let Some((_, metrics)) = paired_comparison(a) {
+        let (_, table) = a.tables.first_key_value().ok_or("沒有資料")?;
+        for p in &mut panels {
+            if !matches!(p["type"].as_str(), Some("bar" | "line"))
+                || p["x"].as_str() != Some(table.columns[0].as_str()) || p["opts"]["mode"] == "stacked" {
+                continue;
+            }
+            for series in p["series"].as_array_mut().into_iter().flatten() {
+                let Some(y) = series["y"].as_str() else { continue };
+                if !metrics.iter().any(|name| name == y) {
+                    return Err("比較圖必須選擇量測欄，不能單獨使用誤差欄".into());
+                }
+                let err = format!("{y}_sd");
+                if series["err"].as_str().is_some_and(|e| e != err) {
+                    return Err(format!("量測欄 {y} 的誤差欄應為 {err}"));
+                }
+                series["err"] = err.into();
+            }
+        }
+    }
+    let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| {
+        let mut used = panels.iter().filter(|p| p["data"].as_str() == Some(k.as_str())).peekable();
+        let bar_only = used.peek().is_some() && used.all(|p| p["type"] == "bar" && p["x"].as_str() == t.columns.first().map(String::as_str));
+        (k.clone(), sanitize_table(t, bar_only))
+    }).collect();
 
     // Verify every plotted y-column actually contains numeric data (prevents blank/empty charts),
     // and zoom bar charts whose values sit tightly clustered near the top of [0, 1] or [0, 100].
@@ -291,6 +346,7 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
         }
         let mut vals: Vec<f64> = Vec::new();
         for yc in &y_cols {
+            let start = vals.len();
             if let Some(ci) = tbl.columns.iter().position(|c| c == yc) {
                 for r in &tbl.rows {
                     if let Some(v) = r.get(ci).and_then(Value::as_f64).filter(|v| v.is_finite()) {
@@ -298,13 +354,17 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
                     }
                 }
             }
-        }
-        if !y_cols.is_empty() && vals.is_empty() {
-            return Err(format!("圖表欄位 {} 沒有任何數值資料", y_cols.join(", ")));
+            if vals.len() == start {
+                return Err(format!("圖表欄位 {yc} 沒有任何數值資料"));
+            }
         }
         // For tightly clustered positive bar metrics (e.g. F1 0.79..0.87 or Dice 73..88), start
         // the y-axis cleanly below the minimum so small experimental gains stay visually legible.
-        if ptype == "bar" && vals.len() >= 3 && p["yaxis"]["log"].as_bool() != Some(true) {
+        // The renderer includes uncertainty and stack totals in its domain.
+        // A fixed range derived from the means alone would clip both.
+        let needs_extent = p["opts"]["mode"] == "stacked"
+            || p["series"].as_array().is_some_and(|series| series.iter().any(|s| s["err"].is_string()));
+        if ptype == "bar" && !needs_extent && vals.len() >= 3 && p["yaxis"]["log"].as_bool() != Some(true) {
             let vmin = vals.iter().copied().fold(f64::INFINITY, f64::min);
             let vmax = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             if vmin > 0.0 && vmax > vmin && vmin / vmax >= 0.72 {
@@ -357,7 +417,7 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
             }
         }
     }
-    let rotated = has_bar && (max_cats > 5 || max_label_len > 10);
+    let rotated = max_cats > 5 || max_label_len > 10;
     let width_mm: f64 = if cols >= 3 {
         178.0
     } else if cols == 2 {
@@ -387,16 +447,178 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     Ok(spec)
 }
 
+// Keep comparison plots balanced within the existing three-column limit.
+pub(crate) fn comparison_columns(n: usize) -> usize {
+    match n { 0 | 1 => 1, 2 | 4 => 2, _ => 3 }
+}
+
+// A bounded retry for a categorical comparison of *paired* means and SDs.
+// Only an unambiguous rectangular table qualifies. One axis per metric
+// avoids silently comparing different units. The model chooses metric names,
+// never values, error bars or a synthetic category.
+fn paired_comparison(a: &Ask) -> Option<(LlmRequest, Vec<String>)> {
+    let request = a.sentence.to_lowercase();
+    if ["no error", "without error", "omit error", "hide error", "means only", "mean only",
+        "no sd", "without sd", "不顯示誤差", "不要誤差", "不畫誤差", "僅平均", "只畫平均"]
+        .iter().any(|term| request.contains(term)) {
+        return None;
+    }
+    if a.tables.len() != 1 || !(request.contains("comparison chart") || request.contains("比較圖")) {
+        return None;
+    }
+    let t = a.tables.values().next()?;
+    let x = t.columns.first()?;
+    let mut names = std::collections::BTreeSet::new();
+    if t.rows.len() < 2 || t.rows.iter().any(|r| {
+        r.len() != t.columns.len() || is_summary_row(r) ||
+            r.first().and_then(Value::as_str).is_none_or(|s| s.trim().is_empty() || !names.insert(clean_tick_label(s)))
+    }) { return None; }
+    let mut metrics = vec![];
+    for (i, name) in t.columns.iter().enumerate().skip(1) {
+        if t.columns.iter().filter(|c| *c == name).count() != 1 ||
+            !t.rows.iter().all(|r| r[i].as_f64().is_some_and(|n| n.is_finite() && (!name.ends_with("_sd") || n >= 0.))) {
+            return None;
+        }
+        if let Some(base) = name.strip_suffix("_sd") {
+            if !t.columns[1..].iter().any(|c| c == base && !base.ends_with("_sd")) { return None; }
+        } else {
+            if !t.columns.contains(&format!("{name}_sd")) { return None; }
+            metrics.push(name.clone());
+        }
+    }
+    if metrics.is_empty() { return None; }
+    let schema = json!({"type":"object","required":["metrics"],"additionalProperties":false,
+        "properties":{"metrics":{"type":"array","items":{"type":"string","enum":metrics},"minItems":1,"maxItems":6}}});
+    let message = format!("Category: {x}. Available metrics: {}. Request: {}", metrics.join(", "), a.sentence);
+    Some((LlmRequest::chat("Select the requested metrics in display order.".to_string(),
+        vec![Message::user(message)]).json(schema).max_tokens(300), metrics))
+}
+
+// For a numeric sweep, never treat the independent variable as equally
+// spaced categories, or mix incompatible units on one y-axis.
+pub(crate) fn sweep(a: &Ask) -> Option<LlmRequest> {
+    let r = a.sentence.to_lowercase();
+    if a.tables.len() != 1 || !(r.contains("comparison chart") || r.contains("比較圖"))
+        || ["bar chart", "scatter", "boxplot", "長條", "散點", "箱形"].iter().any(|v| r.contains(v)) {
+        return None;
+    }
+    let t = a.tables.values().next()?;
+    let c = &t.columns;
+    if !(2..=7).contains(&c.len()) || t.rows.len() < 3
+        || c.iter().any(|name| {
+            let key = name.trim().to_lowercase();
+            key.is_empty() || key.ends_with("_sd") || key.ends_with("_se") || key.ends_with("_err")
+                || matches!(key.as_str(), "id" | "index" | "no." | "rank")
+        })
+        || c.iter().collect::<std::collections::BTreeSet<_>>().len() != c.len()
+        || t.rows.iter().any(|row| row.len() != c.len() || row.iter().any(|v| v.as_f64().is_none_or(|n| !n.is_finite())))
+        || t.rows.windows(2).any(|w| w[0][0].as_f64() >= w[1][0].as_f64()) {
+        return None;
+    }
+    let schema = json!({"type":"object","required":["x","metrics"],"additionalProperties":false,
+        "properties":{"x":{"type":"string","enum":[c[0],""]},"metrics":{"type":"array",
+         "items":{"type":"string","enum":&c[1..]},"minItems":1,"maxItems":c.len()-1}}});
+    let msg = json!({"columns":c,"request":a.sentence});
+    Some(LlmRequest::chat("Select the swept independent variable and requested measurements in display order. Use empty x if uncertain or if uncertainty columns are present.".to_string(),
+        vec![Message::user(msg.to_string())]).json(schema).max_tokens(300))
+}
+
+// A fully specified categorical grid. Keep the model out of row
+// selection, units and panel count even when its proposal parses.
+fn metric_grid(a: &Ask) -> Option<Vec<String>> {
+    let r = a.sentence.to_lowercase();
+    if a.tables.len() != 1 || !(r.contains("one bar chart per metric") || r.contains("每個指標一張長條圖")) {
+        return None;
+    }
+    let t = a.tables.values().next()?;
+    let mut used = std::collections::BTreeSet::new();
+    if !(2..=7).contains(&t.columns.len()) || t.rows.len() < 2
+        || t.columns.iter().any(|s| s.trim().is_empty() || s.ends_with("_sd") || !used.insert(s))
+        || t.rows.iter().any(|row| row.len()!=t.columns.len() || is_summary_row(row)
+            || row[1..].iter().any(|v| v.as_f64().is_none_or(|x| !x.is_finite()))) {
+        return None;
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for row in &t.rows {
+        let label = clean_tick_label(row[0].as_str()?);
+        if label.trim().is_empty() || !names.insert(label) { return None; }
+    }
+    Some(t.columns[1..].to_vec())
+}
+
 /// Ask the model; returns the spec and the engine that answered. One retry when the first
 /// reply names columns that are not there.
 pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), String> {
+    if let Some(metrics) = metric_grid(a) {
+        let (id,t) = a.tables.first_key_value().ok_or("沒有資料")?;
+        let schema = json!({"type":"object","required":["metrics"],"additionalProperties":false,
+            "properties":{"metrics":{"type":"array","items":{"type":"string","enum":metrics},
+                           "minItems":1,"maxItems":metrics.len()}}});
+        let req = LlmRequest::chat("Order all metrics for a comparison figure. Keep paired outcomes adjacent.".to_string(),
+            vec![Message::user(json!({"metrics":metrics,"request":a.sentence}).to_string())]).json(schema).max_tokens(320);
+        let (order, engine) = llm.complete_json(TASK,req).await?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut panels = Vec::new();
+        for name in order["metrics"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .chain(metrics.iter().map(String::as_str)) {
+            if !metrics.iter().any(|v| v==name) { return Err("指標不存在".into()); }
+            if seen.insert(name) {
+                panels.push(json!({"type":"bar","table":id,"x":t.columns[0],"ylabel":name,
+                    "series":[{"y":name,"label":name}]}));
+            }
+        }
+        let cols = comparison_columns(panels.len());
+        return to_spec(&json!({"panels":panels,"grid_cols":cols}),a).map(|s|(s,engine));
+    }
     let req = request(a);
     let (v, engine) = llm.complete_json(TASK, req.clone()).await?;
     match to_spec(&v, a) {
         Ok(s) => Ok((s, engine)),
         Err(why) => {
+            if let Some((select, allowed)) = paired_comparison(a) {
+                let (selection, engine) = llm.complete_json(TASK, select).await?;
+                let mut panels = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                let (id,t) = a.tables.first_key_value().ok_or("沒有資料")?;
+                for metric in selection["metrics"].as_array().into_iter().flatten() {
+                    let name = metric.as_str().ok_or("指標必須是欄名")?;
+                    if !allowed.iter().any(|s| s == name) { return Err("指標不存在".into()); }
+                    if seen.insert(name) {
+                        panels.push(json!({"type":"bar","table":id,"x":t.columns[0],"ylabel":name,
+                            "series":[{"y":name,"err":format!("{name}_sd"),"label":name}]}));
+                    }
+                }
+                let cols = comparison_columns(panels.len());
+                return to_spec(&json!({"panels":panels, "grid_cols":cols}),a).map(|s|(s,engine));
+            }
+            if let Some(select) = sweep(a) {
+                let (choice, engine) = llm.complete_json(TASK,select).await?;
+                let (id,t) = a.tables.first_key_value().ok_or("沒有資料")?;
+                let x = &t.columns[0];
+                if choice["x"].as_str() != Some(x.as_str()) {
+                    return Err("請指定連續的自變數欄位".into());
+                }
+                let mut panels = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                for metric in choice["metrics"].as_array().into_iter().flatten() {
+                    let name = metric.as_str().ok_or("指標必須是欄名")?;
+                    if !t.columns[1..].iter().any(|s| s == name) { return Err("指標不存在".into()); }
+                    if seen.insert(name) {
+                        panels.push(json!({"type":"line","table":id,"x":x,"xlabel":x,"ylabel":name,
+                            "series":[{"y":name,"label":name}]}));
+                    }
+                }
+                let cols = comparison_columns(panels.len());
+                return to_spec(&json!({"panels":panels,"grid_cols":cols}),a).map(|s|(s,engine));
+            }
             let mut again = req;
-            again.system.push_str(&format!("\n\nYour previous answer was not usable: {why}. Use only the listed column names."));
+            let prior = v.to_string();
+            if prior.len() <= 8000 {
+                again.messages.push(Message::assistant(prior));
+            }
+            again.messages.push(Message::user(format!(
+                "Correct this validation error: {why}. Return the complete figure. In each comparison panel set table, x and a nonempty series list. Set y on each series. Use only actual column names from that table."
+            )));
             let (v, engine) = llm.complete_json(TASK, again).await?;
             to_spec(&v, a).map(|s| (s, engine))
         }

@@ -135,6 +135,13 @@ body.dragging, body.dragging * { user-select: none !important; -webkit-user-sele
 .handle.end.attached { background: var(--ok); }
 .handle.crop { background: #111; border-color: #fff; width: 12px; height: 12px; }
 .marquee { position: absolute; border: 1px dashed var(--sel); background: #3b82f61a; pointer-events: none; }
+.gap-mark { position: absolute; color: var(--guide); pointer-events: none; background: currentColor; }
+.gap-mark.h { height: 1px; }
+.gap-mark.v { width: 1px; }
+.gap-mark::before, .gap-mark::after { content: ""; position: absolute; background: currentColor; }
+.gap-mark.h::before, .gap-mark.h::after { height: 9px; width: 1px; top: -4px; }
+.gap-mark.v::before, .gap-mark.v::after { width: 9px; height: 1px; left: -4px; }
+.gap-mark::after { right: 0; bottom: 0; }
 .guide { position: absolute; background: var(--guide); pointer-events: none; }
 .guide.v { width: 1px; top: 0; bottom: 0; }
 .guide.h { height: 1px; left: 0; right: 0; }

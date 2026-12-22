@@ -31,6 +31,9 @@
   const DEFAULTS = { k: 12, layer2: true, fps: 60, echo: false };
   const ECHO_W = 540;   // L-Echo's window when it is seated next to the shelf (shelf-server ECHO_W)
   const prefs = { ...DEFAULTS };
+  // Match the seat offered to Echo with the space used by the globe and
+  // filing panel. Echo can shrink as far as 300 screen points.
+  const echoWidth = () => clamp(innerWidth - 820, 300, ECHO_W);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch {}
   for (const k of Object.keys(prefs)) if (!(k in DEFAULTS)) delete prefs[k];
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch {} };
@@ -141,7 +144,7 @@
     // the globe sits in the middle of the window — with L-Echo seated at the right, in the middle of
     // what is left between the filters and it; it shrinks before it would meet either
     const left = narrow ? 0 : $("filters").getBoundingClientRect().right;
-    const echo = prefs.echo && !narrow ? ECHO_W - 16 : 0;   // its figure's own margin may overlap the callouts' edge
+    const echo = prefs.echo && !narrow ? echoWidth() - 16 : 0;   // its figure's own margin may overlap the callouts' edge
     const cx = echo ? (left + w - echo) / 2 : w / 2;
     const rv0 = narrow ? Math.min(w * 0.44, avail * 0.3) : Math.max(150, Math.min(avail * 0.42, cx - left - (echo ? 110 : 120)));
     const sc = (0.72 + 0.28 * Math.min(S.zoom, 1)) * magOf(S.zoom), rv = rv0 * sc;
@@ -912,7 +915,7 @@
     groups = groups.sort((a, b) => b.es.length - a.es.length).slice(0, 6);
     const taken = [$("filters"), $("card")].map((p) => p.getBoundingClientRect()).map((P) => [P.left - 6, P.top - 6, P.right + 6, P.bottom + 6]);
     const hits = (x, y, w, hh) => taken.some(([x0, y0, x1, y1]) => x < x1 && x + w > x0 && y < y1 && y + hh > y0);
-    const echoBox = prefs.echo ? [L.w - ECHO_W - 12, L.h - clamp(L.h * 0.62, 420, 640) - 12] : null;   // where L-Echo is seated (openEcho)
+    const echoBox = prefs.echo ? [L.w - echoWidth() - 12, L.h - clamp(L.h * 0.62, 420, 640) - 12] : null;   // where L-Echo is seated (openEcho)
     if (echoBox) taken.push([echoBox[0], echoBox[1], L.w, L.h]);
     for (const g of groups) {
       const main = describe(g.key, g.es, f); if (!main) continue;
@@ -1024,7 +1027,9 @@
 
   // ── info card ──
   const fmt = (s) => { const d = ms(s); return Number.isNaN(d) ? null : new Date(d).toISOString().slice(0, 10); };
+  let cardRequest = 0;
   async function updateCard(id = S.hover ?? S.focus) {
+    const request = ++cardRequest;
     const it = S.items.get(id);
     if (!it) return;
     $("cKind").textContent = KIND_LABEL[it.kind] ?? (it.ext || it.kind).toUpperCase();
@@ -1045,10 +1050,19 @@
     paintUses(it);
     try {
       const d = await detail(id);
-      if ((S.hover ?? S.focus) !== id) return;
+      if ((S.hover ?? S.focus) !== id || request !== cardRequest) return;
       $("cDesc").textContent = d.description ?? "";
-      const p = (d.paths ?? [])[0];
-      if (p) { const parts = p.split("/").filter(Boolean); $("cTimes").append(h("dt", {}, "位置"), h("dd", { title: p }, parts.length > 1 ? `…/${parts[parts.length - 2]}` : "/")); }   // full path on hover
+      const paths = it.sensitive ? [] : d.paths ?? [];
+      if (paths.length) {
+        const parts = paths[0].split("/").filter(Boolean);
+        const label = parts.length > 1 ? parts.slice(-3, -1).join(" / ") : "/";
+        const locations = h("details", { class: "file-locations" },
+          h("summary", { title: "展開完整路徑" }, label + (paths.length > 1 ? `　+${paths.length - 1}` : "")),
+          h("div", {}, paths.map((path, pos) => h("button", {
+            type: "button", title: "瀏覽同層檔案", onclick: () => enterFolder(id, pos, path),
+          }, path))));
+        $("cTimes").append(h("dt", {}, "位置"), h("dd", {}, locations));
+      }
     } catch {}
   }
   async function act(kind, id = S.focus) {
@@ -1533,7 +1547,7 @@
     const sec = (title, ...rows) => el.append(h("div", { class: "set-sec" }, h("div", { class: "set-label" }, title), ...rows));
     sec("鄰居", segRow("數量", "k", [[8, "8"], [12, "12"], [16, "16"]], rebuild), checkRow("第二層", "layer2", rebuild));
     sec("畫面", segRow("最高幀率", "fps", [[60, "60"], [30, "30"]]));
-    sec("L-Echo", checkRow("開啟時同步開啟 L-Echo", "echo", () => { if (prefs.echo) openEcho(); rebuild(); }));
+    sec("L-Echo", checkRow("開啟時同步開啟 L-Echo", "echo", () => { syncEchoSeat(); if (prefs.echo) openEcho(); rebuild(); }));
   }
   const shell = LoreShell.mount({
     app: "ls", brand: "L/SHELF", host: "#top",
@@ -1543,12 +1557,27 @@
   });
   document.querySelector("#top .brand").setAttribute("aria-label", "時間 0");
 
+  function syncEchoSeat() {
+    shelfEl.classList.toggle("has-echo", !!prefs.echo);
+    window.LoreShell?.focus?.now?.();
+  }
+  window.LoreShell?.focus?.({ area: () => {
+    if (!prefs.echo || innerWidth <= 760 || innerHeight < 370) return null;
+    const width = echoWidth(), height = Math.min(innerHeight - 66, Math.round(clamp(innerHeight * 0.62, 420, 640)));
+    const left = innerWidth - width - 12;
+    return {
+      clear: { left: 0, top: 0, width: left, height: innerHeight },
+      room: { left, top: innerHeight - height - 12, width, height },
+    };
+  } });
+  syncEchoSeat();
   // ── filing confirmation drawer (in-app 歸位 button) ──
   const filingCtl = window.LoreFiling?.mount({
     slot: shell.slots.right,
     host: shelfEl,
     isDemo: () => S.demo || CFG.demo,
     onOpenChange: (on) => {
+      window.LoreShell?.focus?.now?.();
       if (on) { hidePreview(true); frames.pause(true); }
       else if (S.open && S.tier === 1) { frames.pause(false); frames.invalidate(); }
     },
@@ -1607,11 +1636,60 @@
   shell.slots.lead.append(searchEl);
   shelfEl.append(findEl);
   const catLabel = (id) => [...(S.cats?.kind ?? []), ...(S.cats?.use ?? [])].find((c) => c.id === id)?.label ?? useLabel(id);
+  const globalHint = qEl.placeholder;
+  function enterFolder(id, pos, path) {
+    const parent = path.slice(0, path.lastIndexOf("/")) || "/";
+    openLocation(id, pos, parent, 0);
+  }
+  function openLocation(id, pos, parent, up) {
+    clearTimeout(find.t);
+    find.seq++;
+    const previous = find.folder?.previous ?? { q: find.q, cats: find.cats };
+    find.folder = { id, pos, parent, previous, up };
+    find.q = qEl.value = "";
+    find.cats = new Set();
+    qEl.placeholder = "搜尋此資料夾 · " + (parent.split("/").pop() || "/");
+    find.open = true;
+    find.res = null;
+    findEl.hidden = true;
+    if (document.activeElement === qEl) runFind();
+    else qEl.focus();
+  }
+  function folderTrail(folder) {
+    const parts = folder.parent.split("/").filter(Boolean);
+    const trail = h("div", { class: "folder-trail" });
+    parts.forEach((part, i) => {
+      const up = parts.length - i - 1;
+      const parent = (folder.parent.startsWith("/") ? "/" : "") + parts.slice(0,i+1).join("/");
+      if (i) trail.append(h("span", {}, "›"));
+      trail.append(up ? h("button", { type: "button", title: parent,
+        onclick: () => openLocation(folder.id, folder.pos, parent, folder.up + up) }, part)
+        : h("strong", { title: folder.parent }, part));
+    });
+    if (!parts.length) trail.append("/");
+    return h("div", { class: "folder-scope" },
+      h("button", { type: "button", class: "folder-back", onclick: leaveFolder }, "← 返回搜尋"), trail);
+  }
+  function leaveFolder() {
+    const { q, cats } = find.folder.previous;
+    find.folder = null;
+    find.q = qEl.value = q;
+    find.cats = cats;
+    find.res = null;
+    qEl.placeholder = globalHint;
+    if (document.activeElement === qEl) runFind();
+    else qEl.focus();
+  }
   async function runFind() {
     const seq = ++find.seq, cat = [...find.cats].join(",");
+    const folder = find.folder;
+    const scope = folder ? `&folder_of=${encodeURIComponent(folder.id)}&location=${folder.pos}&folder_up=${folder.up}` : "";
     let r;
-    try { r = await api("GET", `/api/search?q=${encodeURIComponent(find.q)}&limit=24${cat ? `&cat=${encodeURIComponent(cat)}` : ""}`); if (!r?.items) throw 0; }
-    catch { const t = find.q.toLowerCase().split(/\s+/).filter(Boolean), m = t.length ? S.list.filter((it) => t.every((w) => it.name.toLowerCase().includes(w))) : []; r = { total: m.length, items: m.slice(0, 24).map((it) => ({ item: it, via: ["name"], snippet: null })), facets: [] }; }
+    try { r = await api("GET", `/api/search?q=${encodeURIComponent(find.q)}&limit=24${scope}${cat ? `&cat=${encodeURIComponent(cat)}` : ""}`); if (!r?.items) throw 0; }
+    catch {
+      if (folder) r = { items: [], total: 0, error: "無法載入同層檔案" };
+      else { const t = find.q.toLowerCase().split(/\s+/).filter(Boolean), m = t.length ? S.list.filter((it) => t.every((w) => it.name.toLowerCase().includes(w))) : []; r = { total: m.length, items: m.slice(0, 24).map((it) => ({ item: it, via: ["name"], snippet: null })), facets: [] }; }
+    }
     if (seq !== find.seq) return;
     find.res = r; find.sel = 0;
     paintFind();
@@ -1622,32 +1700,47 @@
     const narrow = (f) => { if (f.kind === "cat") find.cats.add(f.value); else { find.q = `${find.q} ${f.value}`.trim(); qEl.value = find.q; } runFind(); qEl.focus(); };
     const chosen = [...find.cats].map((id) => h("button", { type: "button", class: "chip on", "aria-pressed": "true", onclick: () => { find.cats.delete(id); runFind(); qEl.focus(); } }, catLabel(id), icon("x")));
     const chips = (r.facets ?? []).map((f) => h("button", { type: "button", class: "chip", onclick: () => narrow(f) }, f.label, h("span", { class: "f-n" }, `${f.count}`)));
-    const rows = (r.items ?? []).map((x, i) => h("button", { type: "button", class: "frow" + (i === find.sel ? " sel" : ""), onclick: () => goFind(x.item.id) },
+    const offset = find.folder ? r.folders?.length ?? 0 : 0;
+    const rows = (r.items ?? []).map((x, i) => h("button", { type: "button", class: "frow" + (i + offset === find.sel ? " sel" : ""), onclick: () => goFind(x.item.id) },
       h("span", { class: "kind" }, KIND_LABEL[x.item.kind] ?? (x.item.ext || "").toUpperCase()),
       h("span", { class: "fmain" }, h("span", { class: "fname" }, x.item.name), x.snippet ? h("span", { class: "fsnip" }, x.snippet) : null),
       h("span", { class: "fvia" }, [x.at, ...(x.via ?? []).map((v) => VIA[v])].filter(Boolean).join("・"))));
-    const asked = find.q.trim() || find.cats.size;
+    const folders = find.folder ? (r.folders ?? []).map((d, i) => h("button", {
+      type: "button", class: "frow folder-child" + (i === find.sel ? " sel" : ""),
+      onclick: () => openLocation(d.id, d.location, find.folder.parent.replace(/\/$/, "") + "/" + d.name, d.up),
+    }, h("span", { class: "fvia" }, "資料夾"), h("span", { class: "fname" }, d.name), "›")) : [];
+    const asked = find.folder || find.q.trim() || find.cats.size;
     findEl.replaceChildren(...[
+      find.folder ? folderTrail(find.folder) : null,
       chosen.length + chips.length ? h("div", { class: "fchips" }, ...chosen, ...chips) : null,
-      rows.length ? h("div", { class: "frows" }, ...rows) : null,
-      asked ? h("div", { class: "fcount" }, r.total ? (r.total > rows.length ? `${rows.length} / ${r.total}` : `${r.total}`) : "沒有符合的檔案") : null,
+      folders.length || rows.length ? h("div", { class: "frows" }, ...folders, ...rows) : null,
+      asked ? h("div", { class: "fcount" }, r.total ? (r.total > rows.length ? `${rows.length} / ${r.total}` : `${r.total}`) : r.error || (folders.length ? folders.length + " 個資料夾" : "沒有符合的檔案")) : null,
     ].filter(Boolean));
     const b = searchEl.getBoundingClientRect();
     findEl.style.left = `${Math.max(12, b.left)}px`; findEl.style.top = `${b.bottom + 8}px`;
     findEl.hidden = false;
+    const trail = findEl.querySelector(".folder-trail");
+    if (trail) trail.scrollLeft = trail.scrollWidth;
     findEl.querySelector(".frow.sel")?.scrollIntoView({ block: "nearest" });
   }
-  function closeFind() { find.open = false; findEl.hidden = true; }
+  function closeFind() { clearTimeout(find.t); find.seq++; find.open = false; findEl.hidden = true; }
   function goFind(id) { closeFind(); qEl.blur(); if (S.items.has(id)) { zoomTo(1); setFocus(id); } }
   qEl.addEventListener("focus", () => { find.open = true; anyInput(); runFind(); });
-  qEl.addEventListener("input", () => { find.q = qEl.value; find.open = true; clearTimeout(find.t); find.t = setTimeout(runFind, 120); });
+  qEl.addEventListener("input", () => { find.seq++; find.res = null; find.q = qEl.value; find.open = true; clearTimeout(find.t); find.t = setTimeout(runFind, 120); });
   qEl.addEventListener("compositionend", () => { find.q = qEl.value; runFind(); });
   qEl.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // Enter that confirms an input-method candidate is not ours
-    const n = find.res?.items?.length ?? 0;
+    if (e.altKey && e.key === "ArrowUp" && find.folder) {
+      e.preventDefault(); e.stopPropagation();
+      const { id, pos, parent, up } = find.folder;
+      const cut = parent.lastIndexOf("/");
+      if (cut > 0) openLocation(id, pos, parent.slice(0, cut), up + 1);
+      return;
+    }
+    const n = (find.res?.items?.length ?? 0) + (find.folder ? find.res?.folders?.length ?? 0 : 0);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (n) { find.sel = (find.sel + (e.key === "ArrowDown" ? 1 : n - 1)) % n; paintFind(); } }
-    else if (e.key === "Enter") { const x = find.res?.items?.[find.sel]; if (x) goFind(x.item.id); }
-    else if (e.key === "Escape") { e.stopPropagation(); closeFind(); qEl.blur(); }
+    else if (e.key === "Enter" && n) { e.preventDefault(); findEl.querySelector(".frow.sel")?.click(); }
+    else if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); if (find.folder) leaveFolder(); else { closeFind(); qEl.blur(); } }
   });
   document.addEventListener("pointerdown", (e) => { if (find.open && !findEl.contains(e.target) && !searchEl.contains(e.target)) closeFind(); }, true);
   paintIcons();

@@ -8,6 +8,10 @@
 //! document's own hyphenated terms (its references' titles and keys, its notation, its
 //! experiment record) are allowed; the workspace guard (no paper) has only the whitelist.
 
+pub(crate) mod capacity;
+pub(crate) mod recap;
+pub(crate) mod reviewer;
+
 use lore_notation::punct::{self, Guard, ParagraphRange};
 use pc_core::profile::Rule;
 use std::collections::BTreeMap;
@@ -22,7 +26,7 @@ fn checks_raw(ws: &Path) -> String {
 /// the author's spellings and hyphen whitelist for every app. None when it gives nothing.
 #[cfg(not(test))]
 pub fn shared_rule() -> Option<punct::Rule> {
-    let home = lore_home::Home::discover(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let home = crate::loreforge_home();
     punct::Rule::from_toml(&std::fs::read_to_string(home.shared_file("style/wording.toml")?).ok()?)
 }
 

@@ -646,6 +646,8 @@ function renderOverlay(guides = [], overrideObjs = null) {
     d.style.cssText = `left:${sx(b.x) - 3}px;top:${sx(b.y) - 3}px;width:${sx(b.w) + 6}px;height:${sx(b.h) + 6}px;border-style:dashed`;
     ov.append(d);
   }
+  for (const g of guides) if (g.bars) gapMarks(ov, g);
+  guides = guides.filter(g => !g.bars);
   for (const g of guides) {
     if (g.spacing) {
       const d = document.createElement("div");
@@ -667,8 +669,8 @@ function renderOverlay(guides = [], overrideObjs = null) {
       continue;
     }
     const d = document.createElement("div");
-    d.className = `guide ${g.v ? "v" : "h"}`;
-    if (g.v) d.style.left = `${sx(g.v)}px`; else d.style.top = `${sx(g.h)}px`;
+    d.className = `guide ${g.v != null ? "v" : "h"}`;
+    if (g.v != null) d.style.left = `${sx(g.v)}px`; else d.style.top = `${sx(g.h)}px`;
     ov.append(d);
   }
 }
@@ -968,6 +970,41 @@ function snapLines(skip) {
   }
   return { xs, ys };
 }
+// Match the free space between the two closest neighbours of a selection.
+// Require a common row/column, not just a pair of similar coordinates.
+function betweenGap(m, frames, axis, tol) {
+  const [x, y, w, h] = axis === "h" ? ["x", "y", "w", "h"] : ["y", "x", "h", "w"];
+  let l = null, r = null;
+  for (const f of frames) {
+    if (f[y] >= m[y] + m[h] || f[y] + f[h] <= m[y]) continue;
+    if (f[x] + f[w] <= m[x]) {
+      if (!l || f[x] + f[w] > l[x] + l[w]) l = f;
+    } else if (f[x] >= m[x] + m[w]) {
+      if (!r || f[x] < r[x]) r = f;
+    } else return null;
+  }
+  if (!l || !r || l.rot || r.rot) return null;
+  const low = Math.max(l[y], r[y], m[y]);
+  const high = Math.min(l[y] + l[h], r[y] + r[h], m[y] + m[h]);
+  const start = l[x] + l[w];
+  const gap = (r[x] - start - m[w]) / 2;
+  const d = Math.round(start + gap - m[x]);
+  if (low >= high || gap <= 0 || Math.abs(d) > tol) return null;
+  return { spacing: true, axis, d, gap, bars: [start, r[x] - gap], center: (low + high) / 2 };
+}
+
+function gapMarks(ov, g) {
+  for (const a of g.bars) {
+    const el = document.createElement("div");
+    el.className = "gap-mark " + g.axis;
+    const style = g.axis === "h"
+      ? { left: sx(a), top: sx(g.center), width: sx(g.gap) }
+      : { left: sx(g.center), top: sx(a), height: sx(g.gap) };
+    for (const [k, v] of Object.entries(style)) el.style[k] = v + "px";
+    ov.append(el);
+  }
+}
+
 function snap1(vals, cands, tol) {
   let best = null;
   for (const v of vals) for (const c of cands) {
@@ -981,7 +1018,7 @@ const gridStep = IN / 8;
 let drag = null;
 
 function onPointerDown(ev) {
-  if (ev.button !== 0 || !slide()) return;
+  if (drag || ev.button !== 0 || !slide()) return;
   const vp = $("#viewport");
   const onPaper = $("#paperWrap").contains(ev.target);
   if (!onPaper && ev.target !== vp) return;
@@ -1050,13 +1087,19 @@ function onPointerDown(ev) {
 function startMarquee(ev, p) {
   ev.preventDefault();
   window.getSelection?.()?.removeAllRanges();
+  const previous = [...S.sel];
   if (!ev.shiftKey) S.sel = [];
-  drag = { kind: "marquee", p0: p, p, add: ev.shiftKey ? [...S.sel] : [], live: true };
+  drag = { kind: "marquee", previous, p0: p, p, add: ev.shiftKey ? [...S.sel] : [], live: true };
   renderOverlay();
   renderSide();
   capture(ev);
 }
 function capture(ev) {
+  drag.pointer = ev.pointerId;
+  if (drag.kind === "adj" || drag.kind === "crop") {
+    drag.hadValue = Object.hasOwn(drag.o, drag.kind);
+    drag.oldValue = drag.o[drag.kind];
+  }
   document.body.classList.add("dragging");
   window.getSelection?.()?.removeAllRanges();
   try { $("#viewport").setPointerCapture(ev.pointerId); } catch {}
@@ -1100,6 +1143,7 @@ function liveConnectors(d) {
 }
 
 function onPointerMove(ev) {
+  if (drag?.pointer != null && drag.pointer !== ev.pointerId) return;
   if (!drag) {
     if (S.tool === "polygon" && poly?.length && slide() && $("#paperWrap").contains(ev.target)) {
       drawPolyDraft(toEmu(ev));
@@ -1130,9 +1174,13 @@ function onPointerMove(ev) {
         return { o, f: { ...drag.starts[i].f }, el };
       });
     }
-    if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+    const lockY = ev.shiftKey && Math.abs(dx) > Math.abs(dy);
+    const lockX = ev.shiftKey && !lockY;
+    if (lockY) dy = 0;
+    if (lockX) dx = 0;
     const b = bbox(drag.starts.map((s) => s.f));
     const guides = [];
+    const rawX = dx, rawY = dy;
     const skipSnap = drag.duped ? !S.snap : noSnap;
     if (!skipSnap) {
       const skipIds = drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id));
@@ -1154,6 +1202,35 @@ function onPointerMove(ev) {
       }
       if (!sxv && S.grid && !guides.some((g) => g.spacing && g.axis === "h")) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
       if (!syv && S.grid && !guides.some((g) => g.spacing && g.axis === "v")) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
+    }
+    // Snap to the closest target. Existing edges win ties, grid comes last.
+    // An optional single-object spacing tool already handles that case.
+    if (!skipSnap && (drag.starts.length > 1 || typeof computeSpacingGuides !== "function")
+        && drag.starts.every(s => !s.f.rot && s.o.type !== "connector")) {
+      const ids = new Set(drag.duped ? [] : drag.starts.map(s => s.o.id));
+      const others = slide().objects.filter(o => !ids.has(o.id) && !o.hidden && o.type !== "connector").map(o => o.frame);
+      const prefer = (gap, key, correction) => {
+        if (!gap) return false;
+        const i = guides.findIndex(g => g[key] != null);
+        if (i !== -1 && Math.abs(correction) <= Math.abs(gap.d)) return false;
+        if (i !== -1) guides.splice(i, 1);
+        guides.push(gap);
+        return true;
+      };
+      const x = !lockX && betweenGap({ ...b, x: b.x + rawX, y: b.y + dy }, others, "h", tol);
+      if (prefer(x, "v", dx - rawX)) dx = rawX + x.d;
+      const y = !lockY && betweenGap({ ...b, x: b.x + dx, y: b.y + rawY }, others, "v", tol);
+      if (prefer(y, "h", dy - rawY)) dy = rawY + y.d;
+    }
+    // Shift constrains the final position, even after snapping a copy or group.
+    if (lockX || lockY) {
+      if (lockX) dx = 0;
+      if (lockY) dy = 0;
+      for (let i = guides.length - 1; i >= 0; --i) {
+        const g = guides[i];
+        const adjustsX = g.spacing ? g.axis === "h" : g.v != null;
+        if (adjustsX ? lockX : lockY) guides.splice(i, 1);
+      }
     }
     if (drag.duped) {
       for (const s of drag.cloneStarts) {
@@ -1313,16 +1390,34 @@ function cropTo(d, p) {
   $("#overlay").prepend(g);
 }
 
+// Cancel live edits locally. Committing an interrupted gesture would also
+// destroy the redo stack and can create a stray shape on a touch device.
+function cancelDrag(d) {
+  d.cloneEls?.forEach(el => el.remove());
+  if (d.kind === "move" && !d.duped) {
+    for (const s of d.starts) s.o.frame = s.f;
+  }
+  if (d.f0) d.o.frame = d.f0;
+  if (d.kind === "adj" || d.kind === "crop") {
+    if (d.hadValue) d.o[d.kind] = d.oldValue;
+    else delete d.o[d.kind];
+  }
+  if (d.kind === "marquee") S.sel = d.previous ?? d.add;
+  renderCanvas();
+  renderSide();
+}
 async function onPointerUp(ev) {
+  if (drag?.pointer != null && drag.pointer !== ev?.pointerId) return;
   document.body.classList.remove("dragging");
   if (!drag) return;
   const d = drag;
   drag = null;
   clearTimeout(d.connTimer);
   $$(".site").forEach((s) => s.remove());
+  if (ev?.type === "pointercancel" || ev?.type === "lostpointercapture") return cancelDrag(d);
   if (d.kind === "move" && d.duped) {
     d.cloneEls?.forEach((el) => el.remove());
-    if (ev?.type === "pointercancel" || !d.moved) { renderOverlay(); return; }
+    if (!d.moved) { renderOverlay(); return; }
     const ops = d.cloneObjs.map((o) => ({ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o }));
     const ok = await commit(ops, "拖曳再製");
     if (ok === true) {
@@ -2402,6 +2497,13 @@ async function ungroup() {
 }
 
 function onKey(ev) {
+  if (drag && ev.key === "Escape") {
+    ev.preventDefault();
+    const pointerId = drag.pointer;
+    onPointerUp({ type: "pointercancel", pointerId });
+    try { $("#viewport").releasePointerCapture(pointerId); } catch {}
+    return;
+  }
   const t = ev.target;
   if (S.editing || S.editingCell) return;
   if (t.closest?.("input, textarea, select, [contenteditable='true'], dialog")) return;
@@ -3077,6 +3179,9 @@ function wire() {
   vp.addEventListener("pointermove", onPointerMove);
   vp.addEventListener("pointerup", onPointerUp);
   vp.addEventListener("pointercancel", onPointerUp);
+  vp.addEventListener("lostpointercapture", e => {
+    if (e.target === vp && drag) onPointerUp(e);
+  });
   vp.addEventListener("dblclick", onDblClick);
   // Full canvas right-click menu (DeckCraft context_click semantics)
   vp.addEventListener("contextmenu", (e) => {

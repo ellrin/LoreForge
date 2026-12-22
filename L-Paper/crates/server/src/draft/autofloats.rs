@@ -170,6 +170,42 @@ fn match_result_table<'a>(
         }
     }
 
+    // Never fuzzy-borrow another split's ResultTable into a planned table that is still
+    // awaiting locked/pending data and did not explicitly cite any R* table.
+    let has_waiting_pending = plan_item.is_some_and(|pf| {
+        pf.pending.iter().any(|pid| {
+            sess.pending
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(pid.trim()) && p.status == PendingStatus::Waiting)
+        })
+    }) || ev_ids.iter().any(|ev| {
+        sess.pending
+            .iter()
+            .any(|p| p.id.eq_ignore_ascii_case(ev) && p.status == PendingStatus::Waiting)
+    });
+    if has_waiting_pending {
+        return None;
+    }
+
+    // Do not let fuzzy token overlap steal a ResultTable already explicitly claimed by another
+    // kept planned table.
+    let claimed_by_other: BTreeSet<String> = sess
+        .figures
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .filter(|i| i.label != label && i.kind == "table" && i.kept())
+        .flat_map(|i| i.evidence.iter())
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.starts_with('r'))
+        .collect();
+    let fuzzy_candidates: Vec<&ResultTable> = candidates
+        .into_iter()
+        .filter(|t| t.id.is_empty() || !claimed_by_other.contains(&t.id.to_ascii_lowercase()))
+        .collect();
+    if fuzzy_candidates.is_empty() {
+        return None;
+    }
+
     // 2. Token overlap between caption + label slug (+ FigurePlan caption) and t.caption (+ headers).
     let label_slug = label.split_once(':').map(|(_, n)| n).unwrap_or(label).replace('-', " ");
     let mut query_text = format!("{caption} {label_slug}");
@@ -182,7 +218,7 @@ fn match_result_table<'a>(
         return None;
     }
 
-    let mut scored: Vec<(usize, f64, &ResultTable)> = candidates
+    let mut scored: Vec<(usize, f64, &ResultTable)> = fuzzy_candidates
         .iter()
         .map(|&t| {
             let mut cand_tokens = tokenize(&t.caption);
@@ -214,7 +250,7 @@ fn match_result_table<'a>(
     None
 }
 
-fn has_cjk(s: &str) -> bool {
+pub(super) fn has_cjk(s: &str) -> bool {
     s.chars().any(|c| {
         ('\u{4E00}'..='\u{9FFF}').contains(&c)
             || ('\u{3400}'..='\u{4DBF}').contains(&c)
@@ -453,6 +489,9 @@ fn choose_table_style(dir: &Path, journal: Option<&str>) -> (&'static str, pc_co
     (style_id, style)
 }
 
+#[path = "table_headings.rs"]
+mod table_headings;
+
 /// Deterministically render a planned table from matching structured [`ResultTable`] data in
 /// `sess.tables`. Returns `None` when no matching `ResultTable` exists so the caller can fall back
 /// to [`pc_core::draft::figures::placeholder`].
@@ -465,7 +504,7 @@ pub(crate) fn render_planned_table(
     evidence: &[String],
 ) -> Option<String> {
     let rt = match_result_table(sess, label, caption, evidence)?;
-    let tsv = table_to_tsv_999(rt, &sess.pending);
+    let tsv = metrics::project(rt, &table_to_tsv_999(rt, &sess.pending));
     let mut grid = pc_core::textable::parse_grid(&tsv);
     if grid.is_empty() {
         return None;
@@ -478,6 +517,18 @@ pub(crate) fn render_planned_table(
     }
 
     let (style_id, style) = choose_table_style(dir, journal);
+
+    if let Some(layout) = table_layouts::lookup(rt) {
+        layout.terms(&mut grid);
+        if style_id == "springer-nature" && !layout.panels.is_empty() {
+            if let Some(rendered) = layout.render(&grid, label, &style) {
+                if dir.join("main.tex").is_file() {
+                    let _ = pc_core::paper::ensure_packages(dir, &style.packages);
+                }
+                return Some(rendered);
+            }
+        }
+    }
 
     // Prefer the richer English caption between the FigurePlan/caller caption and rt.caption.
     let plan_cap = clean_english_latex(caption);
@@ -500,7 +551,10 @@ pub(crate) fn render_planned_table(
         table.caption_below = false;
         table.placement = Some("t".into());
     }
-    configure_columns(&mut table, dir);
+    let headings = table_headings::for_print(&grid[0], &chosen_caption, &rt.note);
+    if headings.is_none() {
+        configure_columns(&mut table, dir);
+    }
 
     // Protect "999" pending cells and reference-only/excluded rows (e.g. "not external validation")
     // so bold_best_metric_cells never highlights a placeholder or excluded comparator.
@@ -527,6 +581,13 @@ pub(crate) fn render_planned_table(
         if let Some(cell) = table.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
             cell.text = orig;
         }
+    }
+
+    // Resolve metrics on the original labels, then size the actual printed words.
+    if let Some(headings) = headings {
+        let display = pc_core::textable::from_grid(&[headings], "", "", &style);
+        table.rows[0] = display.rows.into_iter().next()?;
+        configure_columns(&mut table, dir);
     }
 
     // Append concise left-aligned English note (skip CJK-only notes so pdflatex never fails).
@@ -681,6 +742,12 @@ pub(crate) fn upgrade_existing_captions(dir: &Path, sess: &Session) -> Vec<Strin
             let Some(rich) = rich_map.get(&label) else { continue };
             let Some((a, b)) = last_caption_span(para) else { continue };
             let cur = para[a..b].trim();
+            // A compact data-driven caption can be only three words. Never
+            // re-expand it, or a directly edited plot, on subsequent passes.
+            let stem = lore_plot::figure::stem_of(label.split_once(':').map_or(&label[..], |(_, name)| name));
+            if dir.join("figures").join(format!("{stem}.plot.json")).is_file() {
+                continue;
+            }
             let cur_words = cur.split_whitespace().count();
             let rich_words = rich.split_whitespace().count();
             if cur_words <= 3 && cur != rich.as_str() && rich_words > cur_words {
@@ -845,11 +912,12 @@ fn result_table_to_plot_table(t: &ResultTable, pending: &[PendingItem]) -> Optio
     let mut col_has_err = vec![false; ncols];
     let mut numeric_count = 0usize;
 
+    let omitted = metrics::omit(t);
     let mut col_numeric_counts = vec![0usize; ncols];
     for (r, row) in t.rows.iter().enumerate() {
         let mut parsed_row = vec![None; ncols];
         for c in 0..ncols {
-            if pd::cell_item(t, pending, r, c).is_some() {
+            if omitted.contains(&c) || pd::cell_item(t, pending, r, c).is_some() {
                 continue;
             }
             let raw = row.get(c).map(String::as_str).unwrap_or("");
@@ -1013,6 +1081,37 @@ fn result_table_to_plot_table(t: &ResultTable, pending: &[PendingItem]) -> Optio
     })
 }
 
+// Review the values that survived conversion, not the number of source rows,
+// the venue quota, or the number of options a model proposed.
+fn review_tables(tables: &BTreeMap<String, lore_plot::Table>) -> Option<String> {
+    if tables.is_empty() {
+        return Some("缺少可繪製的實測資料，暫留在素材清單".into());
+    }
+    tables.iter().find_map(|(key,t)| lore_plot::publication::comparison(t).err().map(|e|format!("{key} · {e}")))
+}
+
+pub(super) fn review_plots(sess: &mut Session) {
+    let Some(plan)=sess.figures.as_ref() else {return};
+    let decisions:Vec<_>=plan.items.iter().map(|item|{
+        if item.tool!="plot" || !item.existing.is_empty() || item.status==dfig::Status::Removed {return None}
+        let tables=plot_tables_for(sess,item);
+        let reason=review_tables(&tables);
+        let raw=sess.tables.iter().filter(|t|tables.contains_key(&t.id)).any(|t|
+            t.columns.iter().enumerate().any(|(i,name)|{
+                let v:Vec<_>=t.rows.iter().filter_map(|r|r.get(i).map(String::as_str)).collect();
+                is_internal_seed_column(name,&v) && v.iter().any(|s|s.chars().any(|c|c.is_ascii_digit()))
+            }));
+        if raw && (reason.is_some() || ["seed","replicate","種子","逐次"].iter().any(|w|
+            format!("{} {} {}",item.supports,item.caption,item.rendering()).to_lowercase().contains(w))){
+            return Some("逐次結果未進入繪圖資料，平均值無法呈現方向是否一致。請改用配對點圖保留各次量測，或在正文報告差值和區間".into())
+        }
+        reason
+    }).collect();
+    for (it,reason) in sess.figures.iter_mut().flat_map(|p|&mut p.items).zip(decisions){
+        it.plot_review=reason;
+    }
+}
+
 fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_plot::Table> {
     let mut map = BTreeMap::new();
     let mut picked_ids: Vec<String> = Vec::new();
@@ -1028,6 +1127,12 @@ fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_p
         }
     }
 
+    // A cited table with no usable observations is not an invitation to
+    // substitute a different experiment with similar caption words.
+    if map.is_empty() && it.evidence.iter().any(|ev|sess.tables.iter().any(|t|
+        !t.id.is_empty() && t.id.eq_ignore_ascii_case(ev.trim()))) {
+        return map;
+    }
     // 2. If none explicitly matched (or evidence pointed to experiments E1..), match by caption/label or t.from.
     if map.is_empty() {
         if let Some(t) = match_result_table(sess, &it.label, &it.caption, &it.evidence) {
@@ -1250,6 +1355,15 @@ fn paper_has_real_float(dir: &Path, label: &str) -> bool {
         .any(|s| s.paragraphs.iter().any(|p| p.contains(&needle) && included_graphic_exists(dir, p)))
 }
 
+// A kept item explicitly assigned to a written paragraph can be lost
+// when a small model omits its reference. Never invent a link in the prose.
+fn missing_float_ref(report: &mut MaterializeReport, sess: &Session, label: &str) {
+    let Some(sk) = &sess.skeleton else { return };
+    if let Some(p) = sk.paras().find(|p| !p.text.trim().is_empty() && p.floats.iter().any(|l| l == label)) {
+        report.warnings.push(format!("{label} · 骨架已指定於段落 {}，稿中找不到引用位置，請核對後插入。", p.id));
+    }
+}
+
 fn paper_references_label(dir: &Path, label: &str) -> bool {
     let needle = format!("{{{label}}}");
     pc_core::open::sections(dir)
@@ -1288,6 +1402,7 @@ fn collect_planned_floats(sess: &Session) -> Vec<PlannedFloat> {
 
     if let Some(plan) = sess.figures.as_ref() {
         for it in plan.kept() {
+            if sess.skeleton.as_ref().is_some_and(|s|s.inventory_set && s.inventory.iter().any(|i|i.label==it.label && !i.keep)){continue}
             if seen.insert(it.label.clone()) {
                 items.push(it.clone());
             }
@@ -1332,6 +1447,94 @@ fn collect_planned_floats(sess: &Session) -> Vec<PlannedFloat> {
 
 // ── Headless generators (flow & plot) ───────────────────────────────────────
 
+// Automatic figures use \linewidth in a regular figure. A two-column
+// template's full text width would silently shrink labels on inclusion.
+async fn figure_page(dir: &Path) -> crate::texmeasure::Page {
+    if let Ok(page) = crate::texmeasure::page(dir).await {
+        return page;
+    }
+    let main = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
+    let geom = pc_core::table_layout::DocGeometry::from_main_tex(&main);
+    crate::texmeasure::Page {
+        column_mm: geom.single_pt * crate::texmeasure::PT_MM,
+        text_mm: geom.wide_pt * crate::texmeasure::PT_MM,
+        height_mm: 0.0, // unknown, use the proposal's normal height limit
+    }
+}
+
+fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, page: crate::texmeasure::Page) {
+    let (Some(w), Some(h)) = (size.w, size.h) else { return };
+    let target = page.column_mm;
+    if count == 0 || !target.is_finite() || target < 60.0 || target >= w {
+        return;
+    }
+    let cols = grid["cols"].as_u64().unwrap_or(1).clamp(1, count as u64) as usize;
+    let gap = grid["gap"].as_f64().unwrap_or(8.0).max(0.0);
+    let old_rows = count.div_ceil(cols);
+    // Keep long ticks' vertical allowance. Reflow narrow panels only when
+    // the additional rows still leave space for the caption on the page.
+    let limit = if page.height_mm > 0.0 { page.height_mm * 0.8 } else { 225.0 };
+    let row = (h + gap) / old_rows as f64 - gap;
+    let preferred = ((target + gap) / (54.0 + gap)).floor().max(1.0) as usize;
+    for n in preferred.min(cols)..cols {
+        let rows = count.div_ceil(n);
+        let height = (row + gap) * rows as f64 - gap;
+        if height <= limit && grid.is_object() {
+            grid["cols"] = serde_json::json!(n);
+            grid["rows"] = serde_json::json!(rows);
+            size.h = Some(height);
+            break;
+        }
+    }
+    size.w = Some(target);
+}
+
+// Only for a newly generated diagram. Keep the same units through the
+// shared renderer and the journal's actual column and height constraints.
+fn flow_height_pt(page: crate::texmeasure::Page) -> f64 {
+    let mm = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
+    mm / crate::texmeasure::PT_MM
+}
+
+fn fit_flow_column(
+    spec: lore_flow::figure::FlowSpec,
+    cat: &lore_flow::figure::Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    page: crate::texmeasure::Page,
+    wide: bool,
+    policy: &lore_flow::fit::Policy,
+) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
+    let mm = crate::texmeasure::PT_MM;
+    let width_mm = if wide && page.text_mm > page.column_mm { page.text_mm } else { page.column_mm };
+    lore_flow::fit::column(spec, cat, notation, width_mm / mm, flow_height_pt(page), policy)
+}
+
+fn flow_notice(info: &Value) -> Option<String> {
+    let mut notes = Vec::new();
+    if let Some(flags) = info["story"]["findings"].as_array().filter(|f| !f.is_empty()) {
+        notes.push(format!("流程圖有 {} 項敘事疑點，請在編輯器核對連線與輸入輸出。", flags.len()));
+    }
+    notes.extend(review_notice(&info["review"]));
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+fn review_notice(review: &Value) -> Option<String> {
+    let issues = review["issues"].as_array()?;
+    let count = issues.len();
+    if let Some(ids) = issues.iter().find(|i| i["kind"] == "fork")
+        .and_then(|i| i["claim"].as_str())
+        .filter(|s| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || " →,_-".contains(c)))
+    {
+        return Some(format!("本機核對有 {count} 項疑點。{ids} 單獨連到多個輸出，請核對其他分支是否也應參與。"));
+    }
+    let missing = review["incomplete"] == true;
+    match (count, missing) {
+        (0, false) => None,
+        (0, true) => Some("本機核對的證據不足，請對照原文。".into()),
+        (n, _) => Some(format!("本機查證模型提出 {n} 項疑點，請核對資料流與量測值。")),
+    }
+}
+
 async fn generate_flow_pdf(
     s: &Shared,
     dir: &Path,
@@ -1340,10 +1543,10 @@ async fn generate_flow_pdf(
     it: &PlannedFloat,
     caption: &str,
     stem: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>, bool), String> {
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
     if is_valid_pdf(&existing) {
-        return Ok(format!("figures/{stem}.pdf"));
+        return Ok((format!("figures/{stem}.pdf"), None, false));
     }
 
     let dir_for_mat = dir.to_path_buf();
@@ -1380,52 +1583,100 @@ async fn generate_flow_pdf(
             ws_owned.as_ref().map(|w| crate::notation::load(w, &dir_owned))
         }));
 
-    let req = lore_flow::web::DraftRequest {
-        description: desc,
-        doc: paper_name,
+    let page = figure_page(dir).await;
+    let can_widen = page.text_mm > page.column_mm * 1.25;
+    let make_req = |width_mm: f64| lore_flow::web::DraftRequest {
+        max_height_pt: Some(flow_height_pt(page)),
+        description: desc.clone(),
+        doc: paper_name.clone(),
         page: Some(lore_flow::figure::PageSpec {
-            // Match single-column journal textwidth (~372pt in JIIM/Springer) with a compact 2:1
-            // aspect ratio so text stays legible after LaTeX scaling without excess vertical sky.
-            width_pt: 372.0,
+            width_pt: width_mm / crate::texmeasure::PT_MM,
             ratio: [2, 1],
             arrangement: String::new(),
         }),
         ..Default::default()
     };
 
-    let drafted = lore_flow::web::draft(&flow, &req)
-        .await
-        .map_err(|(_, msg)| format!("lore-flow draft 失敗：{msg}"))?;
+    let mut wide = false;
+    let drafted = match lore_flow::web::draft_with_sequence(&flow, &make_req(page.column_mm), &it.supports).await {
+        Ok(v) => v,
+        Err((_, msg)) if can_widen => {
+            wide = true;
+            lore_flow::web::draft_with_sequence(&flow, &make_req(page.text_mm), &it.supports)
+                .await
+                .map_err(|(_, msg2)| format!("lore-flow draft 失敗：{msg2}（單欄原錯誤：{msg}）"))?
+        }
+        Err((_, msg)) => return Err(format!("lore-flow draft 失敗：{msg}")),
+    };
     let spec = lore_flow::figure::FlowSpec::from_value(drafted["spec"].clone())
         .map_err(|e| format!("FlowSpec 無法解析：{e}"))?;
 
+    let policy = lore_flow::fit::Policy::read(flow.private_dir().as_deref())?;
     let cat = flow.catalogue_arc();
     let dir_save = dir.to_path_buf();
     let ws_save = ws.map(Path::to_path_buf);
     let stem_save = stem.to_string();
     let saved = tokio::task::spawn_blocking(move || -> Result<crate::flow::Saved, String> {
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
-        let (fig, _) = lore_flow::figure::render(&spec, &cat, notation.as_ref(), &lore_flow::text::NoMath, spec.frame_rect(), 2)?;
+        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, wide, &policy)?;
         let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
-        crate::flow::save_figure(&dir_save, &stem_save, None, &spec, &svg)
+        crate::flow::save_figure_with_notation(&dir_save, &stem_save, None, &spec, &svg, notation.as_ref())
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    Ok(saved.file)
+    Ok((saved.file, flow_notice(&drafted["info"]), wide))
+}
+
+#[path = "limits.rs"]
+mod limits;
+#[path = "plot_caption.rs"]
+mod plot_caption;
+
+// Two panels can share the first measure yet draw different comparisons,
+// intervals or chart types. Drop exact repeats only, keeping display order.
+fn distinct_panels(spec: &mut lore_plot::Spec) {
+    let count = spec.panels.len();
+    if count < 2 {
+        return;
+    }
+    let mut kept = Vec::new();
+    for p in std::mem::take(&mut spec.panels) {
+        if !kept.contains(&p) {
+            kept.push(p);
+        }
+    }
+    spec.panels = kept;
+    let n = spec.panels.len();
+    if n == count {
+        return;
+    }
+    if n == 1 {
+        spec.rest.insert("grid".into(), serde_json::json!({ "cols": 1, "rows": 1, "gap": 14.0, "labels": "none" }));
+    } else if let Some(grid) = spec.rest.get_mut("grid").filter(|v| v.is_object()) {
+        let cols = (grid["cols"].as_u64().unwrap_or(1) as usize).clamp(1, n);
+        grid["cols"] = cols.into();
+        grid["rows"] = n.div_ceil(cols).into();
+    }
 }
 
 async fn generate_plot_pdf(
     s: &Shared,
+    sess: &Session,
     dir: &Path,
     tables: &BTreeMap<String, lore_plot::Table>,
     it: &PlannedFloat,
     caption: &str,
     stem: &str,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
     if is_valid_pdf(&existing) {
-        return Ok(format!("figures/{stem}.pdf"));
+        let side = existing.with_extension("plot.json");
+        let raw = std::fs::read_to_string(&side).map_err(|_| "已有 PDF 缺少可驗證的圖表規格，已保留原檔")?;
+        let spec = lore_plot::Spec::from_json(&raw).map_err(|e| e.to_string())?;
+        lore_plot::publication::check(&spec)?;
+        let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
+        return Ok((format!("figures/{stem}.pdf"), bound));
     }
 
     let home = crate::loreforge_home();
@@ -1451,9 +1702,10 @@ async fn generate_plot_pdf(
         } else {
             format!("{caption} (preferred rendering: {})", it.rendering())
         };
-        format!(
-            "{base}. Align visual styling with published JIIM/Springer radiology figures and Lore palettes: use a cohesive colorblind-safe multi-color palette (`tol-muted` / `okabe-ito`) distinguishing model families or training regimes (medical foundation models, proxy-pretrained, ImageNet-pretrained, zero-shot), clean white background with subtle horizontal gridlines, crisp 3-decimal value labels (e.g. 0.911, 0.890, 0.620), and concise pure-methodology axis labels (never clinical-trial 'arm (i)' labels and never hospital names or acronyms). CRITICAL: If there are multiple panels, each panel MUST plot a distinct data table ID (never plot the exact same table in multiple panels); if only one data table is provided, output a single clean panel."
-        )
+        match crate::plot::venue_for_paper(s, &home, dir) {
+            Some(venue) => format!("{base}\n{venue}"),
+            None => base,
+        }
     };
 
     let ask = lore_plot::propose::Ask {
@@ -1466,28 +1718,16 @@ async fn generate_plot_pdf(
     };
 
     let (mut spec, _engine) = lore_plot::propose::propose(&AutoPlotLlm(s.clone()), &ask).await?;
-    // Ensure a cohesive colorblind-safe publication palette (aligned with JIIM / Lore aesthetics)
-    // when the style doesn't already specify an explicit palette override.
-    if spec.set.get("colors.palette").is_none() {
-        spec.set.insert(
-            "colors.palette".into(),
-            serde_json::json!(["#332288", "#44AA99", "#0072B2", "#E69F00", "#CC6677", "#88CCEE", "#117733", "#882255"]),
-        );
+    // Honour the selected paper style. A proposal cannot lift the physical
+    // width limit of the author's style or silently switch to the slide preset.
+    spec.style = Some(current.clone());
+    if let Some(limit) = styles_val["styles"].as_array().into_iter().flatten()
+        .find(|s| s["id"] == current).and_then(|s| s["bars"]["max_mm"].as_f64())
+        .filter(|x| *x > 0.)
+    {
+        spec.set.insert("bars.max_mm".into(), serde_json::json!(limit));
     }
-    // Deduplicate panels that accidentally reference the exact same table & x/y columns, and
-    // enable distinct category palette coloring on single-series model comparison bar charts.
-    if spec.panels.len() > 1 {
-        let mut seen_sigs: BTreeSet<(String, String, String)> = BTreeSet::new();
-        spec.panels.retain(|p| {
-            let d_key = p.data.clone().unwrap_or_default();
-            let x_key = p.x.clone().unwrap_or_default();
-            let y_key = p.series.first().and_then(|s| s.y.clone()).or_else(|| p.y.clone()).unwrap_or_default();
-            seen_sigs.insert((d_key, x_key, y_key))
-        });
-        if spec.panels.len() == 1 {
-            spec.rest.insert("grid".into(), serde_json::json!({ "cols": 1, "rows": 1, "gap": 14.0, "labels": "none" }));
-        }
-    }
+    distinct_panels(&mut spec);
     for p in &mut spec.panels {
         if p.kind == "bar" && p.series.len() <= 1 {
             let opts = p.rest.entry("opts").or_insert_with(|| serde_json::json!({}));
@@ -1497,19 +1737,27 @@ async fn generate_plot_pdf(
         }
     }
 
+    if let (Some(size), Some(grid)) = (spec.size.as_mut(), spec.rest.get_mut("grid")) {
+        fit_plot_column(size, grid, spec.panels.len(), figure_page(dir).await);
+    }
+
+    limits::bind(&mut spec, sess)?;
+    lore_plot::publication::check(&spec)?;
+    let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
+    spec.caption = bound.clone();
     let figs = dir.join("figures");
     let stem_save = stem.to_string();
     let styles_arr = styles_val["styles"].clone();
     let saved = tokio::task::spawn_blocking(move || -> Result<lore_plot::figure::Saved, String> {
         let tools = lore_plot::Tools::find();
         let spec_json = spec.to_json();
-        let svg = lore_plot::export::render_spec(&tools, &spec_json, &styles_arr).map_err(|e| e.to_string())?;
+        let svg = lore_plot::export::render_paper_spec(&tools, &spec_json, &styles_arr).map_err(|e| e.to_string())?;
         lore_plot::figure::save_paper_figure(&tools, &figs, &stem_save, true, &spec, &svg).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    Ok(format!("figures/{}", saved.file))
+    Ok((format!("figures/{}", saved.file), bound))
 }
 
 // ── Main entry points ───────────────────────────────────────────────────────
@@ -1708,64 +1956,12 @@ fn is_plot_table_duplicate(cand_key: &str, cand: &lore_plot::Table, materialized
 }
 
 /// Filter out candidate plot tables that purely duplicate already-materialized LaTeX tables.
-/// If all initial plot tables were duplicates, searches `sess.tables` for other non-duplicate
-/// `ResultTable`s connected to `it` before returning an empty map.
+/// A match in another caption does not change the evidence this figure cites.
 fn filter_non_duplicate_plot_tables(
-    sess: &Session,
-    it: &PlannedFloat,
     raw_tables: BTreeMap<String, lore_plot::Table>,
     materialized: &[MaterializedTableSig],
 ) -> BTreeMap<String, lore_plot::Table> {
-    if materialized.is_empty() || raw_tables.is_empty() {
-        return raw_tables;
-    }
-    let mut kept: BTreeMap<String, lore_plot::Table> = raw_tables
-        .into_iter()
-        .filter(|(k, pt)| !is_plot_table_duplicate(k, pt, materialized))
-        .collect();
-    if !kept.is_empty() {
-        return kept;
-    }
-
-    // Try other non-duplicate ResultTables referenced by evidence, `from`, or caption overlap.
-    let fig_tokens = tokenize(&format!("{} {} {}", it.label, it.caption, it.supports));
-    for t in &sess.tables {
-        let key = if t.id.is_empty() { format!("alt_{}", kept.len() + 1) } else { t.id.clone() };
-        let direct_ev = !t.id.is_empty() && it.evidence.iter().any(|e| e.trim().eq_ignore_ascii_case(&t.id));
-        let via_from = !it.evidence.is_empty()
-            && t.from.iter().any(|f| it.evidence.iter().any(|e| e.trim().eq_ignore_ascii_case(f)));
-        let cap_ov = tokenize(&t.caption).intersection(&fig_tokens).count() >= 2;
-        if !(direct_ev || via_from || cap_ov) {
-            continue;
-        }
-        if let Some(pt) = result_table_to_plot_table(t, &sess.pending) {
-            if !is_plot_table_duplicate(&key, &pt, materialized) {
-                kept.insert(key, pt);
-            }
-        }
-    }
-    kept
-}
-
-/// Remove an existing stand-in placeholder float for `label` from `sections/*.tex`.
-fn remove_stand_in_float(dir: &Path, label: &str) -> bool {
-    let standins: BTreeSet<String> = dfig::stand_ins(dir).into_iter().map(|s| s.label).collect();
-    if !standins.contains(label) {
-        return false;
-    }
-    let needle = format!("\\label{{{label}}}");
-    for mut sec in pc_core::open::sections(dir) {
-        if let Some(idx) = sec
-            .paragraphs
-            .iter()
-            .position(|p| is_float_block(p) && p.contains(&needle) && (p.contains("placeholder") || p.contains("Planned figure")))
-        {
-            sec.paragraphs.remove(idx);
-            let _ = pc_core::open::write_section(dir, &sec);
-            return true;
-        }
-    }
-    false
+    raw_tables.into_iter().filter(|(k, pt)| !is_plot_table_duplicate(k, pt, materialized)).collect()
 }
 
 // ── Formulaic Multi-Panel Qualitative Comparison Grid Scaffolding ───────────
@@ -1783,19 +1979,22 @@ fn sanitize_ascii_label(raw: &str, max_len: usize) -> String {
     if trimmed.len() <= max_len {
         return trimmed.to_string();
     }
-    // Truncate cleanly at a word boundary without leaving dangling '(' or '/'.
-    let mut cut: String = trimmed.chars().take(max_len).collect();
-    if let Some(sp) = cut.rfind(' ')
-        && sp >= max_len / 2
-    {
-        cut.truncate(sp);
-    }
-    let cut = cut.trim_end_matches(|c: char| matches!(c, ' ' | '(' | '/' | '-' | ',' | ';' | ':'));
-    if cut.contains('(') && !cut.contains(')') {
-        cut.split('(').next().unwrap_or(cut).trim().to_string()
+    // Only the small PDF placeholder has a fixed character budget.
+    // Never turn a partial word into a different label.
+    let room = max_len.saturating_sub(3);
+    let prefix = &trimmed[..room];
+    let cut = if trimmed.as_bytes().get(room) == Some(&b' ') {
+        prefix
     } else {
-        cut.to_string()
-    }
+        prefix.rsplit_once(' ').map_or("", |(head, _)| head)
+    };
+    let cut = cut.trim_end_matches(|c: char| matches!(c, ' ' | '(' | '/' | '-' | ',' | ';' | ':'));
+    let cut = if cut.contains('(') && !cut.contains(')') {
+        cut.split('(').next().unwrap_or(cut).trim()
+    } else {
+        cut
+    };
+    format!("{cut}{}", ".".repeat(3.min(max_len)))
 }
 
 fn strip_list_prefix(s: &str) -> &str {
@@ -1833,7 +2032,9 @@ fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
                 .split(|c| matches!(c, ',' | '、' | '|'))
                 .map(|part| {
                     let p = strip_list_prefix(part);
-                    sanitize_ascii_label(p, 24)
+                    // TeX wraps these headings and uses them to choose
+                    // the column width. Keep the complete phrase here.
+                    sanitize_ascii_label(p, usize::MAX)
                 })
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -1847,19 +2048,49 @@ fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
 
 fn parse_grid_dims(text: &str) -> (Option<usize>, Option<usize>) {
     let low = text.to_ascii_lowercase().replace('×', "x");
+    let is_quadrant_strata = low.contains("四象限")
+        || low.contains("quadrant")
+        || low.contains("four strata")
+        || low.contains("四組")
+        || low.contains("四例");
     let bytes = low.as_bytes();
     for i in 1..bytes.len().saturating_sub(1) {
         if bytes[i] == b'x' && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() {
             let r = (bytes[i - 1] - b'0') as usize;
             let c = (bytes[i + 1] - b'0') as usize;
             if (2..=4).contains(&r) && (2..=4).contains(&c) {
+                // "2x2 四象限" / "2x2 quadrant" describes 4 binary case strata (4 rows),
+                // not a 2-row by 2-column image table.
+                if r == 2 && c == 2 && is_quadrant_strata {
+                    continue;
+                }
                 return (Some(r), Some(c));
             }
         }
     }
-    let rows = (2..=4).find(|n| low.contains(&format!("{n} row")) || low.contains(&format!("{n} case")));
+    let rows = (2..=4)
+        .find(|n| low.contains(&format!("{n} row")) || low.contains(&format!("{n} case")))
+        .or_else(|| is_quadrant_strata.then_some(4));
     let cols = (2..=4).find(|n| low.contains(&format!("{n} col")) || low.contains(&format!("{n} panel")));
     (rows, cols)
+}
+
+fn extract_quadrant_rows(text: &str) -> Vec<String> {
+    let normalized = text.replace(['−', '–', '—'], "-");
+    let mut out: Vec<String> = Vec::new();
+    for token in normalized.split(|c: char| matches!(c, '（' | '）' | '(' | ')' | '、' | ',' | ';' | '\n' | ' ')) {
+        let t = token.trim().trim_matches(|c: char| matches!(c, '.' | ':' | '，' | '。'));
+        if t.contains('/') && (t.contains('+') || t.contains('-')) && t.len() <= 24 {
+            let clean: String = t
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '-' | '_'))
+                .collect();
+            if clean.contains('/') && !out.contains(&clean) {
+                out.push(clean);
+            }
+        }
+    }
+    if out.len() >= 3 { out.into_iter().take(4).collect() } else { vec![] }
 }
 
 /// Parse desired `(rows, cols)` labels for a qualitative multi-panel comparison grid from the
@@ -1882,6 +2113,7 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
     // 1. Columns
     let mut cols = extract_labeled_list(&combined, &["columns:", "cols:", "column:"]);
     if cols.is_empty() {
+        let no_ct = low.contains("no ct") || low.contains("without ct") || low.contains("無 ct") || low.contains("沒有 ct");
         let orig = if low.contains("cxr") || low.contains("chest") {
             "Original CXR"
         } else if low.contains("pelvic") || low.contains("radiograph") || low.contains("x-ray") {
@@ -1892,19 +2124,21 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
             "Original Ultrasound"
         } else if low.contains("pathology") || low.contains("histolog") || low.contains("wsi") {
             "Original Slide"
-        } else if low.contains("ct") && !low.contains("ground truth / ct") && !low.contains("reference ct") {
+        } else if !no_ct && low.contains("ct") && !low.contains("ground truth / ct") && !low.contains("reference ct") {
             "Original CT"
         } else {
             "Original Image"
         };
-        let gt = if low.contains("ct") && (low.contains("cxr") || low.contains("chest") || low.contains("radiograph")) {
+        let gt = if !no_ct && low.contains("ct") && (low.contains("cxr") || low.contains("chest") || low.contains("radiograph")) {
             "Ground Truth / CT"
         } else if low.contains("mask") || low.contains("segmentation") {
             "Ground Truth Mask"
         } else {
             "Reference / GT"
         };
-        let base = if low.contains("proxy") {
+        let base = if low.contains("un-fine-tuned") || low.contains("unfinetuned") || low.contains("未微調") {
+            "Un-Fine-Tuned Model"
+        } else if low.contains("proxy") {
             "Baseline / Proxy"
         } else if low.contains("zero-shot") || low.contains("zeroshot") {
             "Zero-Shot Baseline"
@@ -1924,7 +2158,7 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
         } else {
             "Proposed / Grad-CAM"
         };
-        let target_cols = dim_c.unwrap_or(4).clamp(2, 4);
+        let target_cols = dim_c.unwrap_or_else(|| if no_ct { 3 } else { 4 }).clamp(2, 4);
         cols = match target_cols {
             2 => vec![orig.into(), prop.into()],
             3 => vec![orig.into(), base.into(), prop.into()],
@@ -1943,6 +2177,9 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
 
     // 2. Rows
     let mut rows = extract_labeled_list(&combined, &["rows:", "cases:", "row:"]);
+    if rows.is_empty() {
+        rows = extract_quadrant_rows(&combined);
+    }
     if rows.is_empty() {
         const CASE_CUES: &[(&str, &str)] = &[
             ("pneumothorax", "Pneumothorax"),
@@ -2124,11 +2361,25 @@ fn materialize_qualitative_grid(
     let fig_dir = dir.join("figures");
     std::fs::create_dir_all(&fig_dir).map_err(|e| e.to_string())?;
 
-    let cell_width = match cols.len() {
-        2 => "0.385",
-        3 => "0.255",
-        _ => "0.19",
-    };
+    // Measure the bold words in the document's actual font. The first
+    // column wraps at spaces; the other columns share exactly the width
+    // remaining after the label and the two gaps per image.
+    let n = cols.len();
+    if n == 0 {
+        return Err("圖組缺少欄位".into());
+    }
+    let mut widths = String::from("\\edef\\LFrowwidth{\\the\\dimexpr.15\\linewidth\\relax}%\n");
+    for word in rows.iter().flat_map(|row| row.split_whitespace()) {
+        let label = pc_core::meta::tex_text(word);
+        widths.push_str(&format!(
+            "\\sbox0{{\\scriptsize\\textbf{{{label}}}}}\\ifdim\\wd0>\\LFrowwidth\\relax\\edef\\LFrowwidth{{\\the\\dimexpr\\wd0+1pt\\relax}}\\fi%\n"
+        ));
+    }
+    widths.push_str(&format!(
+        "\\ifdim\\LFrowwidth>.32\\linewidth\\relax\\edef\\LFrowwidth{{\\the\\dimexpr.32\\linewidth\\relax}}\\fi%\n\\edef\\LFcellwidth{{\\the\\dimexpr(\\linewidth-\\LFrowwidth-{}\\tabcolsep-1pt)/{n}\\relax}}%\n",
+        2 * n
+    ));
+    let cell_width = r"\LFcellwidth";
 
     let mut files = Vec::with_capacity(rows.len() * cols.len());
     let mut table_rows = String::new();
@@ -2138,7 +2389,7 @@ fn materialize_qualitative_grid(
     for col in &cols {
         let tex_col = pc_core::meta::tex_text(col);
         table_rows.push_str(&format!(
-            " & \\parbox[b]{{{cell_width}\\linewidth}}{{\\centering\\scriptsize\\textbf{{{tex_col}}}}}"
+            " & \\parbox[b]{{{cell_width}}}{{\\centering\\scriptsize\\textbf{{{tex_col}}}}}"
         ));
     }
     table_rows.push_str(" \\\\[3pt]\n");
@@ -2164,7 +2415,7 @@ fn materialize_qualitative_grid(
             }
             files.push(rel.clone());
             table_rows.push_str(&format!(
-                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}\\linewidth]{{{rel}}}}}"
+                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}]{{{rel}}}}}"
             ));
         }
         if r < rows.len() {
@@ -2174,10 +2425,10 @@ fn materialize_qualitative_grid(
         }
     }
 
-    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{0.15\\linewidth}} {}@{{}}", "c".repeat(cols.len()));
+    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{\\LFrowwidth}} {}@{{}}", "c".repeat(cols.len()));
     let cap_block = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
     let tabular = format!(
-        "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"
+        "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n{widths}\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"
     );
     let block = if cap_above {
         format!("\\begin{{figure*}}[t]\n\\centering\n{cap_block}\n{tabular}\n\\end{{figure*}}")
@@ -2205,7 +2456,17 @@ pub(crate) async fn materialize_figures_in(
         })
         .map(|t| t.id.clone())
         .collect();
-    let sess = &translate_cjk_tables(s, sess).await;
+    let mut translated=translate_cjk_tables(s,sess).await;
+    review_plots(&mut translated);
+    let sess=&translated;
+    for item in sess.figures.iter().flat_map(|p|&p.items){
+        if let Some(reason)=&item.plot_review {
+            report.warnings.push(format!("{} · {reason}",item.label));
+            if dfig::stand_ins(dir).iter().any(|si|si.label==item.label){
+                report.placeholders_kept.push(item.label.clone());
+            }
+        }
+    }
 
     // First upgrade any terse slug captions (e.g. "workflow", "dev comparison", "test").
     let _ = upgrade_existing_captions(dir, sess);
@@ -2257,6 +2518,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
         if !standin_exists && !referenced && !needs_cjk_refresh {
+            missing_float_ref(&mut report, sess, &it.label);
             continue;
         }
         if let Some(table_tex) = render_planned_table(dir, journal.as_deref(), sess, &it.label, &rich_caption, &it.evidence) {
@@ -2291,6 +2553,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
         if !standin_exists && !referenced {
+            missing_float_ref(&mut report, sess, &it.label);
             continue;
         }
 
@@ -2324,8 +2587,17 @@ pub(crate) async fn materialize_figures_in(
         // ── Case 2: Flowcharts / architecture diagrams (lore-flow) ──
         if it.tool == "flow" {
             match generate_flow_pdf(s, dir, ws, sess, &enriched, &rich_caption, &stem).await {
-                Ok(rel_pdf) => {
-                    let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+                Ok((rel_pdf, notice, wide)) => {
+                    if let Some(msg) = notice {
+                        report.warnings.push(format!("{} · {msg}", it.label));
+                    }
+                    let mut block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+                    if wide {
+                        block = block
+                            .replacen("\\begin{figure}", "\\begin{figure*}", 1)
+                            .replacen("\\end{figure}", "\\end{figure*}", 1);
+                    }
+                    let block = super::topaper::flow_placement(&block, &it.label);
                     let _ = pc_core::paper::ensure_packages(dir, &["graphicx".to_string()]);
                     match place_or_replace_float(dir, &it.label, &block) {
                         Ok(_) => report.figures_built.push(it.label.clone()),
@@ -2352,7 +2624,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
 
-        let plot_tables = filter_non_duplicate_plot_tables(sess, &enriched, raw_plot_tables, &materialized_tables);
+        let plot_tables = filter_non_duplicate_plot_tables(raw_plot_tables, &materialized_tables);
         if plot_tables.is_empty() {
             let msg = format!(
                 "Skipping redundant plot {} — its data duplicates an already-materialized table with no additional metric/breakdown/interval.",
@@ -2361,13 +2633,22 @@ pub(crate) async fn materialize_figures_in(
             eprintln!("[autofloats] warning: {msg}");
             report.warnings.push(msg);
             report.skipped_duplicates.push(it.label.clone());
-            let _ = remove_stand_in_float(dir, &it.label);
+            if standin_exists { report.placeholders_kept.push(it.label.clone()); }
             continue;
         }
 
-        match generate_plot_pdf(s, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
-            Ok(rel_pdf) => {
-                let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+        let reason = sess.figures.iter().flat_map(|p|&p.items)
+            .find(|i|i.label==it.label).and_then(|i|i.plot_review.clone())
+            .or_else(||review_tables(&plot_tables));
+        if let Some(reason)=reason {
+            report.warnings.push(format!("{} · {reason}",it.label));
+            if standin_exists {report.placeholders_kept.push(it.label.clone());}
+            continue;
+        }
+        match generate_plot_pdf(s, sess, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
+            Ok((rel_pdf, bound)) => {
+                let caption_tex = lore_notation::unicode::prose_to_latex(&bound);
+                let block = lore_plot::figure::figure_block(&rel_pdf, &caption_tex, &it.label, cap_above);
                 let _ = crate::paper::ensure_packages(dir, &["graphicx".to_string()]);
                 match place_or_replace_float(dir, &it.label, &block) {
                     Ok(_) => report.figures_built.push(it.label.clone()),
@@ -2383,8 +2664,8 @@ pub(crate) async fn materialize_figures_in(
         }
     }
 
-    // Final caption pass in case any float still carries a terse caption.
-    let _ = upgrade_existing_captions(dir, sess);
+    // Existing slugs were upgraded before selection. Do not put the plan back
+    // over a newly bound comparison caption.
     report
 }
 
@@ -2417,6 +2698,169 @@ mod tests {
     use super::*;
     use pc_core::draft::figures::{FigurePlan, Status};
     use pc_core::draft::pending::{Hole, PendingStatus};
+
+    #[test]
+    fn matching_first_series_does_not_erase_another_comparison() {
+        let mut spec = lore_plot::Spec::from_value(serde_json::json!({
+            "lore_plot": 1, "grid": {"rows":2, "cols":3,"gap":9},
+            "data":{"A":{"columns":["index","a","b","c"],"rows":[[0,1,2,3]]}},
+            "panels":[
+                {"type":"bar","x":"index","series":[{"y":"a"},{"y":"b"}]},
+                {"type":"bar","x":"index","series":[{"y":"a"},{"y":"c"}]},
+                {"type":"line","x":"index","series":[{"y":"a"},{"y":"b"}]},
+                {"type":"bar","x":"index","series":[{"y":"a"},{"y":"b"}]}
+            ]
+        })).unwrap();
+        let first_three = spec.panels[..3].to_vec();
+        distinct_panels(&mut spec);
+        assert_eq!(spec.panels, first_three);
+        assert_eq!(spec.rest["grid"], serde_json::json!({"rows":1,"cols":3,"gap":9}));
+        spec.panels = vec![first_three[0].clone(); 2];
+        distinct_panels(&mut spec);
+        assert_eq!(spec.panels.len(), 1);
+        assert_eq!(spec.rest["grid"]["labels"], "none");
+    }
+
+    #[test]
+    fn a_proposed_chart_needs_real_comparisons_before_outline_and_inventory() {
+        use pc_core::draft::skeleton::inventory;
+        let mut s=Session::default();
+        s.tables.push(ResultTable{id:"R1".into(),columns:vec!["Group".into(),"Value".into(),"95% CI".into()],
+            rows:[["A","1","[0, 2]"],["B","2","[1, 3]"],["C","—","—"]].iter()
+              .map(|r|r.iter().map(|x|x.to_string()).collect()).collect(),..Default::default()});
+        let item=PlannedFloat{tool:"plot".into(),kind:"figure".into(),title:"Test".into(),
+            label:"fig:result".into(),evidence:vec!["R1".into()],..Default::default()};
+        s.figures=Some(dfig::FigurePlan{items:vec![item],..Default::default()});
+        let before=serde_json::to_value(&s).unwrap();
+        review_plots(&mut s);
+        assert!(dfig::outline_block(&s).is_empty());
+        assert!(collect_planned_floats(&s).is_empty());
+        let inv=inventory::fresh(&s,&[]);
+        let f=&inv.iter().find(|(_,i)|i.label=="fig:result").unwrap().1;
+        assert!(!f.keep && !f.note.is_empty());
+        assert_eq!(before,serde_json::to_value(&s).unwrap());
+        s.tables[0].rows[2][1]="4".into();
+        review_plots(&mut s);
+        assert!(dfig::outline_block(&s).is_empty());
+        assert!(collect_planned_floats(&s).is_empty());
+        s.tables[0].rows.push(vec!["D".into(),"5".into(),"[4, 6]".into()]);
+        review_plots(&mut s);
+        assert!(dfig::outline_block(&s).contains("fig:result"));
+        assert_eq!(collect_planned_floats(&s).len(),1);
+    }
+
+    #[test]
+    fn new_plots_fit_the_actual_column_without_resizing_small_charts() {
+        let page = crate::texmeasure::parse_page("PCW columnwidth 372pt\nPCW textwidth 372pt\nPCW textheight 650pt").unwrap();
+        let mut size = lore_plot::Size { w: Some(175.0), h: Some(79.0) };
+        let mut grid = serde_json::json!({"cols": 2, "rows": 1, "gap": 8, "labels": "a"});
+        fit_plot_column(&mut size, &mut grid, 2, page);
+        assert_eq!(size, lore_plot::Size { w: Some(130.7), h: Some(79.0) });
+        assert_eq!(grid["cols"], 2);
+        size.w = Some(95.0);
+        fit_plot_column(&mut size, &mut grid, 1, page);
+        assert_eq!(size.w, Some(95.0));
+    }
+
+    #[test]
+    fn narrow_columns_stack_panels_only_if_the_caption_still_fits() {
+        let page = crate::texmeasure::parse_page("PCW columnwidth 252pt\nPCW textwidth 516pt\nPCW textheight 650pt").unwrap();
+        let mut size = lore_plot::Size { w: Some(172.0), h: Some(76.0) };
+        let mut grid = serde_json::json!({"cols": 2, "rows": 1, "gap": 8, "labels": "a"});
+        fit_plot_column(&mut size, &mut grid, 2, page);
+        assert_eq!(size.w, Some(88.6));
+        assert_eq!(size.h, Some(160.0));
+        assert_eq!(grid, serde_json::json!({"cols": 1, "rows": 2, "gap": 8, "labels": "a"}));
+        let mut grid = serde_json::json!({"cols": 3, "rows": 1, "gap": 8});
+        let mut size = lore_plot::Size { w: Some(178.0), h: Some(85.0) };
+        fit_plot_column(&mut size, &mut grid, 3, page);
+        assert_eq!((grid["cols"].as_u64(), size.h), (Some(2), Some(178.0)));
+    }
+
+    #[test]
+    fn second_reader_does_not_silently_clear_incomplete_checks() {
+        assert!(flow_notice(&Value::Null).is_none());
+        let note = flow_notice(&serde_json::json!({
+            "story":{"findings":[{"code":"isolated","node":"<img>"}]},
+            "review":{"issues":[{"reason":"test"}]}
+        })).unwrap();
+        assert!(note.contains("敘事") && note.contains("本機查證") && !note.contains("img"));
+        assert!(review_notice(&Value::Null).is_none());
+        assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": false})).is_none());
+        assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": true})).is_some());
+        let msg = review_notice(&serde_json::json!({"issues": [{"reason":"sample"}]})).unwrap();
+        assert!(msg.contains('1') && !msg.contains("sample"));
+        let fork = |id: &str| review_notice(&serde_json::json!({"issues": [{"kind":"fork","claim":id}]})).unwrap();
+        assert!(fork("n3 → n7, n8").contains("n3 → n7, n8"));
+        assert!(!fork("<img>").contains("<img>"));
+    }
+
+    #[test]
+    fn missing_references_point_to_the_written_paragraph_once() {
+        use pc_core::draft::skeleton::{Block, Para, Section};
+        let mut sess = Session::default();
+        let mut report = MaterializeReport::default();
+        let para = |id: &str, text: &str| Para {
+            id: id.into(), text: text.into(), floats: vec!["tab:a".into()], ..Default::default()
+        };
+        sess.skeleton.get_or_insert_with(Default::default).sections.push(Section {
+            blocks: vec![Block {
+                paras: vec![para("p1", ""), para("p2", "A."), para("p3", "B.")], ..Default::default()
+            }], ..Default::default()
+        });
+        missing_float_ref(&mut report, &sess, "tab:b");
+        missing_float_ref(&mut report, &sess, "tab:a");
+        assert_eq!(report.warnings.len(), 1);
+        assert!(report.warnings[0].contains("p2"));
+    }
+
+    #[test]
+    fn flow_fit_keeps_source_content_and_respects_fixed_frames() {
+        use lore_flow::figure::{Catalogue, FlowSpec, PageSpec};
+        let cat = Catalogue::builtin();
+        let page = crate::texmeasure::Page { column_mm: 88.6, text_mm: 181.4, height_mm: 220.0 };
+        let dsl = r#"fig network
+arrange a / b / c
+panel a "First"
+  x: image "Inputs" col=0 lane=0
+  y: box "First set" col=1 lane=0
+  z: box "Second set" col=1 lane=1
+  x -> y
+  x -> z : side
+end
+panel b "Second"
+  encoder: box "Encoder" col=0 lane=0
+  a1: box "Channels" col=1 lane=0
+  b1: box "Spatial" col=1 lane=1
+  encoder -> a1
+  encoder -> b1 : side
+end
+panel c "Third"
+  model: box "Model" col=0 lane=0
+  score: box "Scores" col=1 lane=0
+  model -> score
+end"#.to_string();
+        let mut spec = FlowSpec { lore_flow: 1, dsl, page: Some(PageSpec { width_pt: 252.0, ratio: [2, 1], arrangement: String::new() }), ..Default::default() };
+        let (baseline, _) = lore_flow::figure::render(&spec, &cat, None, &lore_flow::text::NoMath, spec.frame_rect(), 2).unwrap();
+        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page, false, &Default::default()).unwrap();
+        let size = |s: &FlowSpec, fig: &lore_flow::Figure| {
+            let bounds = lore_flow::figure::print_bounds(fig, s.frame.map(|_| s.frame_rect()));
+            lore_flow::look::smallest_text(fig.objects(), bounds.w, page.column_mm / crate::texmeasure::PT_MM)
+        };
+        let before = size(&spec, &baseline);
+        let after = size(&fitted, &printed);
+        assert!(before < 7.0 && after > before, "expected larger labels: {before} -> {after}");
+        assert_eq!(fitted.dsl, spec.dsl);
+        assert_eq!(fitted.theme, spec.theme);
+        if let Some([w, h]) = fitted.frame {
+            assert!((w * crate::texmeasure::PT_MM - page.column_mm).abs() < 0.01);
+            assert!(h * crate::texmeasure::PT_MM <= page.height_mm * 0.8);
+        }
+        spec.frame = Some([400.0, 200.0]);
+        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page, false, &Default::default()).unwrap();
+        assert_eq!(fixed.frame, spec.frame);
+        assert_eq!(fixed.page, spec.page);
+    }
 
     fn tmp_paper(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("pc-autofloats-{tag}-{}", std::process::id()));
@@ -2573,6 +3017,13 @@ mod tests {
         assert!(after.contains("\\caption{Development-set AUROC and F1 comparison across five candidate backbones.}"), "{after}");
         assert!(after.contains("\\caption{Already a complete detailed English caption describing the ROC curve.}"), "{after}");
 
+        // A short comparison with a plot sidecar is no longer a draft slug.
+        let short = after.replace("Development-set AUROC and F1 comparison across five candidate backbones.", "Accuracy by group.");
+        std::fs::create_dir_all(d.join("figures")).unwrap();
+        std::fs::write(d.join("figures/dev-comp.plot.json"), "{}").unwrap();
+        std::fs::write(d.join("sections/results.tex"), &short).unwrap();
+        assert!(upgrade_existing_captions(&d, &sess).is_empty());
+        assert_eq!(std::fs::read_to_string(d.join("sections/results.tex")).unwrap(), short);
         // Idempotent second run upgrades nothing.
         assert!(upgrade_existing_captions(&d, &sess).is_empty());
         let _ = std::fs::remove_dir_all(&d);
@@ -2708,7 +3159,7 @@ mod tests {
         };
         let raw = plot_tables_for(&sess, &dup_fig);
         assert_eq!(raw.len(), 1);
-        let filtered = filter_non_duplicate_plot_tables(&sess, &dup_fig, raw, &[sig.clone()]);
+        let filtered = filter_non_duplicate_plot_tables(raw, &[sig.clone()]);
         assert!(filtered.is_empty(), "exact 1-to-1 numeric duplicate must be skipped: {filtered:?}");
 
         // 2. When figure also has a complementary table R3, R2 is dropped and R3 is kept
@@ -2718,12 +3169,24 @@ mod tests {
             ..dup_fig.clone()
         };
         let raw_multi = plot_tables_for(&sess, &multi_fig);
-        let filtered_multi = filter_non_duplicate_plot_tables(&sess, &multi_fig, raw_multi, &[sig.clone()]);
+        let filtered_multi = filter_non_duplicate_plot_tables(raw_multi, &[sig.clone()]);
         assert_eq!(filtered_multi.keys().collect::<Vec<_>>(), vec!["R3"]);
 
         // 3. A table adding an interval/CI column that the rendered table lacked is NOT a duplicate
         let pt_ci = result_table_to_plot_table(&r2_with_ci, &[]).unwrap();
         assert!(!is_plot_table_duplicate("R2_ci", &pt_ci, &[sig]));
+    }
+
+    #[test]
+    fn qualitative_grid_keeps_the_complete_names_outside_compact_placeholders() {
+        let names = extract_labeled_list(
+            "Columns: (1) Input, (2) Previously un-fine-tuned comparison model, (3) Final output.",
+            &["columns:"],
+        );
+        assert_eq!(names, ["Input", "Previously un-fine-tuned comparison model", "Final output"]);
+        assert_eq!(sanitize_ascii_label(&names[1], 24), "Previously...");
+        assert_eq!(sanitize_ascii_label("Raw input", 24), "Raw input");
+        assert_eq!(sanitize_ascii_label("Output", 2), "..");
     }
 
     #[test]
@@ -2748,9 +3211,29 @@ mod tests {
         assert!(block.contains("\\label{fig:gradcam-grid}") && block.contains("\\caption{"), "{block}");
         assert!(block.contains("(a) Original CXR") && block.contains("(d) Fine-tuned Grad-CAM"), "{block}");
         assert!(block.contains("Pneumothorax") && block.contains("Hemothorax") && block.contains("Failure Case"), "{block}");
-        assert!(block.contains("\\includegraphics[width=0.19\\linewidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
-        assert!(block.contains("\\includegraphics[width=0.19\\linewidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=\\LFcellwidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=\\LFcellwidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
+        assert!(block.contains(r"\sbox0{\scriptsize\textbf{Pneumothorax}}"));
+        assert!(block.contains(r"m{\LFrowwidth}"));
+        assert!(block.contains(r"(\linewidth-\LFrowwidth-8\tabcolsep-1pt)/4"));
+        assert!(block.contains(r"\parbox[b]{\LFcellwidth}"));
         assert!(!block.contains("\\fbox"), "must not use bare fbox: {block}");
+
+        // Exercise the actual font metrics on a narrow page when TeX is installed.
+        if std::process::Command::new("pdflatex").arg("--version").output().is_ok() {
+            let tex = format!(
+                "\\documentclass[12pt]{{article}}\n\\usepackage{{array,graphicx}}\n\
+                 \\setlength{{\\textwidth}}{{330pt}}\n\\begin{{document}}\n{block}\n\\end{{document}}\n"
+            );
+            std::fs::write(d.join("width.tex"), tex).unwrap();
+            let run = std::process::Command::new("pdflatex")
+                .args(["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "width.tex"])
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && !log.contains(r"Overfull \hbox"), "{log}");
+        }
 
         // Every generated panel is a valid PDF 1.4 with xref & MediaBox
         for rel in &files {
@@ -2778,6 +3261,80 @@ mod tests {
         assert!(included_graphic_exists(&d, &block));
 
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn locked_pending_table_never_steals_another_splits_result_table() {
+        let mut sess = Session::default();
+        sess.pending.push(PendingItem {
+            id: "P1".into(),
+            what: "Locked held-out test set results".into(),
+            status: PendingStatus::Waiting,
+            ..Default::default()
+        });
+        sess.tables.push(ResultTable {
+            id: "R1".into(),
+            caption: "Development validation comparison across nine model arms on registry split".into(),
+            columns: vec!["Model".into(), "AUROC".into()],
+            rows: vec![vec!["Proxy".into(), "0.780".into()]],
+            ..Default::default()
+        });
+        sess.figures = Some(FigurePlan {
+            items: vec![
+                PlannedFloat {
+                    id: "T1".into(),
+                    kind: "table".into(),
+                    label: "tab:main-test-comparison".into(),
+                    title: "Formal test comparison".into(),
+                    caption: "Primary matched comparison on locked held-out registry test stratum".into(),
+                    evidence: vec!["E1".into(), "P1".into()],
+                    pending: vec!["P1".into()],
+                    tool: "table".into(),
+                    status: Status::Proposed,
+                    ..Default::default()
+                },
+                PlannedFloat {
+                    id: "T2".into(),
+                    kind: "table".into(),
+                    label: "tab:dev-nine-arm".into(),
+                    title: "Dev validation".into(),
+                    caption: "Development validation comparison across nine model arms".into(),
+                    evidence: vec!["R1".into()],
+                    tool: "table".into(),
+                    status: Status::Proposed,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert!(
+            match_result_table(&sess, "tab:main-test-comparison", "Primary matched comparison on registry split", &["E1".into(), "P1".into()]).is_none(),
+            "pending locked test table must not borrow dev validation R1"
+        );
+        assert_eq!(
+            match_result_table(&sess, "tab:dev-nine-arm", "Development validation", &["R1".into()]).map(|t| t.id.as_str()),
+            Some("R1")
+        );
+    }
+
+    #[test]
+    fn qualitative_grid_parses_four_quadrant_strata_and_no_ct_columns() {
+        let it = PlannedFloat {
+            id: "F5".into(),
+            kind: "figure".into(),
+            label: "fig:gradcam-four-quadrant".into(),
+            title: "驗證集交叉四組定性對照".into(),
+            caption: "Qualitative Grad-CAM comparison of un-fine-tuned and fine-tuned models across four validation strata.".into(),
+            tool: "image".into(),
+            options: vec![
+                "2×2 四象限多列組圖：依標籤（A+/B+、A+/B−、A−/B+、A−/B−）分為四組，並列原圖、未微調模型熱圖與微調模型熱圖，無 CT 對照。".into(),
+            ],
+            ..Default::default()
+        };
+        let (rows, cols) = parse_qualitative_grid(&it, &it.caption);
+        assert_eq!(rows, vec!["A+/B+", "A+/B-", "A-/B+", "A-/B-"]);
+        assert_eq!(cols.len(), 3, "no-CT 3-column comparison grid: {cols:?}");
+        assert!(cols.iter().all(|c| !c.contains("CT")), "must not label a CT column when no CT exists: {cols:?}");
     }
 
     #[test]

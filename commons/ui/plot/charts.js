@@ -66,15 +66,16 @@
     let d = "";
     pts.forEach((q, k) => {
       const e = err?.[k];
-      if (!isNum(e) || !isNum(ys[k])) return;
+      if (!isNum(ys[k]) || (!isNum(e) && !Array.isArray(e))) return;
+      const [lo, hi] = Array.isArray(e) ? e : [ys[k] - e, ys[k] + e];
       if (horiz) {
         if (!isNum(q[1])) return;
-        const a = c.sx(ys[k] - e), b = c.sx(ys[k] + e);
+        const a = c.sx(lo), b = c.sx(hi);
         d += `M${r2(a)} ${r2(q[1])}L${r2(b)} ${r2(q[1])}`;
         if (cap > 0) d += `M${r2(a)} ${r2(q[1] - cap)}L${r2(a)} ${r2(q[1] + cap)}M${r2(b)} ${r2(q[1] - cap)}L${r2(b)} ${r2(q[1] + cap)}`;
       } else {
         if (!isNum(q[0])) return;
-        const a = c.sy(ys[k] - e), b = c.sy(ys[k] + e);
+        const a = c.sy(lo), b = c.sy(hi);
         d += `M${r2(q[0])} ${r2(a)}L${r2(q[0])} ${r2(b)}`;
         if (cap > 0) d += `M${r2(q[0] - cap)} ${r2(a)}L${r2(q[0] + cap)} ${r2(a)}M${r2(q[0] - cap)} ${r2(b)}L${r2(q[0] + cap)} ${r2(b)}`;
       }
@@ -113,7 +114,11 @@
         for (const r of ser) { r.base = [...base]; r.ys = r.ys.map((y, k) => (base[k] += isNum(y) ? y : 0)); }
       }
       const X = (k) => (xcat ? k : xs[k]);
-      const allY = ser.flatMap((r) => r.ys.flatMap((y, k) => (r.err ? [y - r.err[k], y + r.err[k]] : [y]))).concat(area ? [0] : []);
+      const allY = ser.flatMap((r) => r.ys.flatMap((y, k) => {
+        if (!isNum(y)) return [];
+        const e = r.err?.[k];
+        return isNum(e) && e >= 0 ? [y - e, y + e] : [y];
+      })).concat(area ? [0] : []);
       const smooth = isNum(p.opts?.smooth) && p.opts.smooth > 0 ? clamp(p.opts.smooth, 0, 0.99) : 0;
       return {
         x: xcat ? { kind: "band", cats } : { kind: "linear", values: xs },
@@ -132,9 +137,24 @@
               g.push(`<path d="${polyline(pts.concat(lo.reverse()))}Z" fill="${r.st.color}" fill-opacity="${area === "stack" ? 0.7 : 0.25}" stroke="none"/>`);
             }
             if (r.err && band) {
-              const up = r.ys.map((y, k) => [c.sx(X(k)), c.sy(y + r.err[k])]);
-              const dn = r.ys.map((y, k) => [c.sx(X(k)), c.sy(y - r.err[k])]).reverse();
-              g.push(`<path d="${polyline(up.concat(dn))}Z" fill="${r.st.color}" fill-opacity="${p.opts?.band_alpha ?? 0.2}" stroke="none"/>`);
+              // Only join consecutive observations with known uncertainty.
+              // A single interval has no area, so draw it with its actual caps.
+              const valid = (k) => isNum(pts[k]?.[0]) && isNum(r.ys[k]) && isNum(r.err[k]) && r.err[k] >= 0;
+              for (let k = 0; k < pts.length;) {
+                if (!valid(k)) { k++; continue; }
+                const start = k;
+                const up = [], dn = [];
+                while (k < pts.length && valid(k)) {
+                  up.push([pts[k][0], c.sy(r.ys[k] + r.err[k])]);
+                  dn.push([pts[k][0], c.sy(r.ys[k] - r.err[k])]);
+                  k++;
+                }
+                if (up.length === 1) {
+                  g.push(errBars([pts[start]], [r.ys[start]], [r.err[start]], c, st, r.st.color));
+                } else {
+                  g.push(`<path d="${polyline(up.concat(dn.reverse()))}Z" fill="${r.st.color}" fill-opacity="${p.opts?.band_alpha ?? 0.2}" stroke="none"/>`);
+                }
+              }
             }
             if (r.err && !band) g.push(errBars(pts, r.ys, r.err, c, st, r.st.color));
             const op = r.st.alpha != null ? ` stroke-opacity="${r.st.alpha}"` : "";
@@ -157,6 +177,25 @@
   CHARTS.area = { label: "面積", group: "line", prepare: (p, t, st) => CHARTS.line.prepare({ ...p, opts: { area: "stack", ...(p.opts ?? {}) } }, t, st) };
 
   // ── bar (grouped, stacked, percent, horizontal, sorted) ─────────────────
+  // Axis ticks can be sparse while the observations differ at a finer
+  // resolution. Use a consistent label precision across the whole panel.
+  function barLabelFormat(series, step) {
+    if (!(step > 0)) return "";
+    const values = new Set(series.flatMap((r) => r.ys.filter(isNum)));
+    const digits = fmtNum(0, "", step).split(".")[1]?.length ?? 0;
+    for (let n = digits; n <= 8; n++) {
+      const rounded = new Set();
+      let exact = true;
+      for (const value of values) {
+        const shown = Number(value.toFixed(n));
+        if (shown !== value) exact = false;
+        if (shown === 0 && value !== 0) break;
+        rounded.add(shown);
+      }
+      if (rounded.size === values.size && (exact || n >= 4)) return `.${n}f`;
+    }
+    return ".8f";
+  }
   CHARTS.bar = {
     label: "長條", group: "bar",
     prepare(p, tbl, st) {
@@ -165,6 +204,17 @@
       const percent = p.opts?.mode === "percent";
       const horiz = !!p.opts?.horizontal;
       let ser = seriesOf(p).map((s, i) => ({ s, i, st: seriesStyle(st, s, i, "bar", p), ys: ncol(tbl, s.y), err: errOf(tbl, s), label: labelOf(s) }));
+      // Published intervals can be asymmetric. Keep the point estimate unchanged.
+      for (const r of ser) {
+        if (!r.s.err_low && !r.s.err_high) continue;
+        if (![r.s.err_low, r.s.err_high].every(key => key && tbl.columns.includes(key))) throw Error("請同時指定區間上下界欄位");
+        const lo = ncol(tbl, r.s.err_low), hi = ncol(tbl, r.s.err_high);
+        r.err = r.ys.map((y,k) => {
+          if (!isNum(y) || (!isNum(lo[k]) && !isNum(hi[k]))) return null;
+          if (!isNum(lo[k]) || !isNum(hi[k]) || lo[k] > y || hi[k] < y) throw Error("第 " + (k+1) + " 列區間與估計值不符");
+          return [lo[k],hi[k]];
+        });
+      }
       // sorted by the first series (or the totals)
       if (p.opts?.sort === "desc" || p.opts?.sort === "asc") {
         const key = cats.map((_, k) => ser.reduce((a, r) => a + (isNum(r.ys[k]) ? r.ys[k] : 0), 0));
@@ -178,15 +228,28 @@
       }
       // horizontal bars: the first category on top
       const n = ser.length || 1;
-      const errAt = (r, k) => (isNum(r.err?.[k]) ? r.err[k] : 0);
-      const tops = cats.map((_, k) => (stacked ? ser.reduce((a, r) => a + (isNum(r.ys[k]) ? r.ys[k] : 0), 0) : Math.max(...ser.map((r) => (isNum(r.ys[k]) ? r.ys[k] + errAt(r, k) : -Infinity)))));
+      const bounds = (r, k, y) => {
+        const e = r.err?.[k];
+        return Array.isArray(e) ? e : isNum(e) ? [y - e, y + e] : [y, y];
+      };
+      const tops = cats.map((_, k) => (stacked ? ser.reduce((a, r) => a + (isNum(r.ys[k]) ? r.ys[k] : 0), 0) : Math.max(...ser.map((r) => (isNum(r.ys[k]) ? bounds(r, k, r.ys[k])[1] : -Infinity)))));
       const vals = stacked
         ? tops.concat(0)
-        : ser.flatMap((r) => r.ys.flatMap((y, k) => (isNum(y) ? [y + errAt(r, k), y - errAt(r, k)] : [])));
+        : ser.flatMap((r) => r.ys.flatMap((y, k) => (isNum(y) ? bounds(r, k, y) : [])));
       const zero = !(isNum((horiz ? p.xaxis : p.yaxis)?.min));
       const catAx = { kind: "band", cats, reverse: horiz }, valAx = { kind: "linear", values: vals, zero: zero && !p.opts?.zoom, fixed: percent ? [0, 100] : undefined };
-      const groupW = (step) => Math.abs(step) * st.bars.width;
-      const barW = (step) => { const g = Math.abs(step) * (st.bars.gap ?? 0); return stacked ? groupW(step) : (groupW(step) - g * (n - 1)) / n; };
+      // Band coordinates are pt, independent of editor zoom. Clamp individual
+      // bars first, then centre the actual group, including annotation anchors.
+      const geometry = (step) => {
+        const count = stacked ? 1 : n;
+        const available = Math.abs(step) * clamp(st.bars.width, 0, 1);
+        const desiredGap = Math.abs(step) * Math.max(0, st.bars.gap ?? 0);
+        const limit = st.bars.max_mm;
+        const cap = isNum(limit) && limit > 0 ? limit * LP._.PT : Infinity;
+        const gap = count === 1 ? 0 : Math.min(desiredGap, available / (2 * count - 1), cap);
+        const bw = Math.min(cap, (available - gap * (count - 1)) / count);
+        return { bw, gap, gw: count * bw + (count - 1) * gap };
+      };
       return {
         x: horiz ? valAx : catAx,
         y: horiz ? catAx : valAx,
@@ -198,14 +261,15 @@
         barAt(c, k, si) {
           const band = horiz ? c.sy : c.sx;
           if (stacked || !isNum(si)) return band(k);
-          const g = Math.abs(band.step) * (st.bars.gap ?? 0);
-          return band(k) - groupW(band.step) / 2 + si * (barW(band.step) + g) + barW(band.step) / 2;
+          const { gw, bw, gap } = geometry(band.step);
+          return band(k) - gw / 2 + si * (bw + gap) + bw / 2;
         },
-        barTop(k, si) { const r = ser[si]; return r ? (isNum(r.ys[k]) ? r.ys[k] + (isNum(r.err?.[k]) ? r.err[k] : 0) : 0) : tops[k]; },
+        barTop(k, si) { const r = ser[si]; return r ? (isNum(r.ys[k]) ? bounds(r, k, r.ys[k])[1] : 0) : tops[k]; },
         draw(c) {
           if (horiz) zebraBands(c, cats);
+          const valueFmt = p.opts?.fmt || (percent ? ".0f" : p.opts?.values && !c.inset ? barLabelFormat(ser, c.valStep) : "");
           const band = horiz ? c.sy : c.sx, val = horiz ? c.sx : c.sy;
-          const gw = groupW(band.step), bw = barW(band.step), gap = Math.abs(band.step) * (st.bars.gap ?? 0);
+          const { gw, bw, gap } = geometry(band.step);
           // one series whose categories include "ours" (opts.emphasis): that category in the emphasis colour, the rest muted
           const emph = Array.isArray(p.opts?.emphasis) ? p.opts.emphasis.map(String) : [];
           const pal = st.colors.palette;
@@ -255,9 +319,9 @@
               cats.forEach((_, k) => {
                 const y = r.ys[k], q = centers[k];
                 if (!isNum(y) || !isNum(q[0])) return;
-                const t = c.T(fmtNum(y, p.opts.fmt ?? (percent ? ".0f" : ""), c.valStep) + (percent && !p.opts.fmt ? "%" : ""), f);
+                const t = c.T(fmtNum(y, valueFmt, c.valStep) + (percent && !p.opts.fmt ? "%" : ""), f);
                 if (stacked) { g.push(t.place(horiz ? q[0] - 1.5 : q[0], horiz ? q[1] : q[1] + t.asc + 1, { anchor: horiz ? "end" : "middle", valign: horiz ? "middle" : "baseline" })); return; }
-                const lift = (isNum(r.err?.[k]) ? Math.abs(val(y + (y < 0 ? -r.err[k] : r.err[k])) - val(y)) : 0) + 1.5;
+                const lift = Math.abs(val(bounds(r, k, y)[y < 0 ? 0 : 1]) - val(y)) + 1.5;
                 if (horiz) {
                   g.push(y < 0
                     ? t.place(q[0] - lift, q[1], { anchor: "end", valign: "middle" })

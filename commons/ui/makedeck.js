@@ -18,6 +18,9 @@ window.LoreMakeDeck = (() => {
   const LANG = [["zh", "中文"], ["en", "English"]];
   const WAIT_MS = 30000;
   const sc = () => `http://127.0.0.1:${LoreLinks.ports.sc}`;
+  let opening = false;
+  let lastNotice;
+  let openedDocument; // Ephemeral identity only. Never sent with a job or saved in preferences.
   let opts = null, pref = null, btn = null, card = null, job = null;
 
   function h(tag, attrs = {}, ...kids) {
@@ -53,10 +56,10 @@ window.LoreMakeDeck = (() => {
   #actDeck:hover:not(:disabled) .deck-3, #actDeck:hover:not(:disabled) .deck-2 { transform: none; }
   #actDeck.busy .deck-1 { animation: none; fill: var(--accent-2-soft); }
 }
-.tdk-card { position: fixed; z-index: 60; width: 300px; max-width: calc(100vw - 16px); background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent-2); border-radius: var(--r); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 12px 14px 12px; display: grid; gap: 10px; font-size: 13px; }
+.tdk-card { position: fixed; z-index: 60; width: 300px; max-width: calc(100vw - 16px); box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent-2); border-radius: var(--r); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 12px 14px 12px; display: grid; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; }
 .tdk-card .tdk-head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .tdk-card .tdk-head svg.i { color: var(--accent-2-text); }
-.tdk-card .tdk-row { display: grid; gap: 5px; }
+.tdk-card .tdk-row { min-width: 0; display: grid; gap: 5px; }
 .tdk-card .tdk-label { font: 500 11px var(--mono); color: var(--muted); letter-spacing: .04em; }
 .tdk-card .tdk-model .engine-chip { justify-self: start; }
 .tdk-card .seg { width: 100%; }
@@ -69,7 +72,7 @@ window.LoreMakeDeck = (() => {
 .tdk-card .tdk-bases button:hover:not([aria-pressed="true"]) { color: var(--text); background: var(--surface-hover); }
 .tdk-card .tdk-bases button[aria-pressed="true"] { color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); font-weight: 600; }
 .tdk-card .tdk-note { color: var(--muted); font-size: 12px; }
-.tdk-card .tdk-who { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tdk-card .tdk-who { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .tdk-card .tdk-who select { width: 100%; min-width: 0; height: 26px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); font: inherit; padding: 0 6px; }
 .tdk-card .tdk-foot { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .tdk-card .tdk-bar { flex: 1; height: 3px; border-radius: 2px; background: var(--accent-2-soft); overflow: hidden; }
@@ -81,7 +84,9 @@ window.LoreMakeDeck = (() => {
   function place() {
     if (!card || !btn) return;
     const r = btn.getBoundingClientRect();
-    card.style.top = `${r.bottom + 6}px`;
+    const top = r.bottom + 6;
+    card.style.top = `${top}px`;
+    card.style.maxHeight = `${Math.max(0, innerHeight - top - 8)}px`;
     card.style.left = `${Math.max(8, Math.min(r.left + r.width / 2 - card.offsetWidth / 2, innerWidth - card.offsetWidth - 8))}px`;
   }
 
@@ -89,6 +94,8 @@ window.LoreMakeDeck = (() => {
     if (!card) return;
     card.remove();
     card = null;
+    openedDocument = undefined;
+    who = null;
     btn?.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", away, true);
     document.removeEventListener("keydown", esc, true);
@@ -101,7 +108,19 @@ window.LoreMakeDeck = (() => {
 
   async function toggle() {
     if (card) return close();
-    if (!job && !(await opts.source({ check: true }).catch(() => null))) { LoreShell.toast("先開一篇論文"); return; }
+    if (opening) return;
+    opening = true;
+    const documentId = opts.documentId?.();
+    try {
+      if (!job && !(await opts.source({ check: true }).catch(() => null))) { LoreShell.toast("先開一篇論文"); return; }
+    } finally {
+      opening = false;
+    }
+    // On small windows the previous handoff banner can cover the next
+    // style picker. Retire only our completed or superseded notice.
+    lastNotice?.close?.();
+    lastNotice = null;
+    openedDocument = documentId;
     card = h("div", { class: "tdk-card", role: "dialog", "aria-label": "做成簡報" });
     document.body.append(card);
     btn.setAttribute("aria-expanded", "true");
@@ -137,7 +156,7 @@ window.LoreMakeDeck = (() => {
   async function reach(onWait) {
     let info = await alive();
     if (info) return info;
-    onWait?.();
+    if (onWait?.() === false) return null;
     await LoreLinks.open("sc", {}, { background: true });
     const end = Date.now() + WAIT_MS;
     while (Date.now() < end) {
@@ -198,10 +217,17 @@ window.LoreMakeDeck = (() => {
     place();
     let styles, ppl;
     try {
-      const info = await reach(() => { list.textContent = ""; list.append(h("span", { class: "tdk-note" }, "正在開啟 L-Slide…")); place(); });
+      // A reopened card can outlive this request. Only the current list owns the choices.
+      const info = await reach(() => {
+        if (!list.isConnected) return false;
+        list.textContent = "";
+        list.append(h("span", { class: "tdk-note" }, "正在開啟 L-Slide…"));
+        place();
+      });
+      if (!list.isConnected) return;
       [styles, ppl] = await Promise.all([bases(info), people()]);
     } catch {
-      if (!card) return;
+      if (!list.isConnected) return;
       list.textContent = "";
       list.append(h("span", { class: "tdk-note" }, "L-Slide 沒有開啟"));
       direct.remove();
@@ -212,7 +238,7 @@ window.LoreMakeDeck = (() => {
       place();
       return;
     }
-    if (!card) return;
+    if (!list.isConnected) return;
     if (ppl?.people?.length) {
       const pick = (label, cur) => {
         const s = h("select", { "aria-label": label }, h("option", { value: "" }, "—"), ...ppl.people.map((p) => h("option", { value: p.id, selected: p.id === cur }, p.name)));
@@ -260,21 +286,47 @@ window.LoreMakeDeck = (() => {
     if (want) pref.set("style", want);
     go.disabled = direct.disabled = !styles.length;
     place();
-    go.focus();
+    if (document.activeElement === btn || document.activeElement === document.body) go.focus();
   }
 
   /** Ask L-Slide for the deck; `engine` = 改用本機／改用 Claude after a route failed. */
-  async function create(engine, mode = "review") {
+  let attempt = 0;
+  function create(engine, mode = "review") {
+    return submit(engine, mode);
+  }
+
+  async function submit(engine, mode, previous) {
     if (job) return;
+    // A previously opened panel must not submit a newly selected paper.
+    // After submission the resolved source stays fixed while L-Slide starts.
+    if (card && opts.documentId && openedDocument !== opts.documentId()) {
+      ++attempt;
+      close();
+      btn.focus();
+      lastNotice = LoreShell.toast("已切換論文，請重新選擇「做成簡報」", { err: true });
+      return;
+    }
     // read before the card is redrawn as the progress line
     const chosen = who ? { presenter: who.presenter.value, supervisor: who.supervisor.value } : {};
+    const id = ++attempt;
+    const body = previous ? { ...previous, engine } : {
+      length: pref.get("length", "standard"), lang: pref.get("lang", "zh"), notes: pref.get("notes", "zh"),
+      style: pref.get("style"), engine: engine ?? (pref.get("model", "") || undefined), mode, ...chosen,
+    };
     job = {};
     btn.classList.add("busy");
     draw();
     try {
       const source = await opts.source({});
       if (!source) throw new Error("先開一篇論文");
-      const body = { source, length: pref.get("length", "standard"), lang: pref.get("lang", "zh"), notes: pref.get("notes", "zh"), style: pref.get("style"), engine: engine ?? (pref.get("model", "") || undefined), mode, ...chosen };
+      // Retrying changes only the engine. Never apply an earlier request to another document.
+      if (previous) {
+        const old = previous.source;
+        if (source.kind !== old.kind || source.sha !== old.sha || source.path !== old.path) {
+          throw new Error("已切換論文，請重新選擇「做成簡報」");
+        }
+      }
+      body.source = source;
       await reach(() => { job.note = "正在開啟 L-Slide…"; draw(); });
       let r;
       try {
@@ -286,13 +338,16 @@ window.LoreMakeDeck = (() => {
       if (v.job) {
         // the work runs in L-Slide as a job; its progress view opens there
         LoreLinks.open("sc", { job: v.job });
-        LoreShell.toast("在 L-Slide 進行中", { action: { label: "前往", run: () => LoreLinks.open("sc", { job: v.job }) }, ms: 8000 });
+        lastNotice = LoreShell.toast("在 L-Slide 進行中", { action: { label: "前往", run: () => LoreLinks.open("sc", { job: v.job }) }, ms: 8000 });
         return;
       }
-      LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => LoreLinks.open("sc", { deck: v.name }) }, ms: 8000 });
+      lastNotice = LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => LoreLinks.open("sc", { deck: v.name }) }, ms: 8000 });
       LoreLinks.open("sc", { deck: v.name });
     } catch (e) {
-      const action = e.alt ? { label: e.alt.label, run: () => create(e.alt.engine, mode) } : e.open ? { label: "開啟 L-Slide", run: () => LoreLinks.open("sc") } : null;
+      const action = e.alt && body.source ? {
+        label: e.alt.label,
+        run: () => { if (attempt === id) return submit(e.alt.engine, mode, body); },
+      } : e.open ? { label: "開啟 L-Slide", run: () => LoreLinks.open("sc") } : null;
       LoreShell.toast(e.message, { err: true, action, ms: 9000 });
     } finally {
       job = null;

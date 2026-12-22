@@ -336,21 +336,31 @@ const PCBookJob = (() => {
     paintRows();
 
     // 篇幅／語言 write the outline again (the job comes back here); the page size is kept for the book
-    const setOpt = async (key, v, at) => {
+    // Compare what re-planning would discard. Chapter exclusions survive by ID.
+    const edits = () => JSON.stringify([makeCards, rows.map(({ include, ...row }) => row)]);
+    const original = edits();
+    const setOpt = async (key, v, anchor) => {
       if (J.busy || opts[key] === v) return;
-      if (key !== "page" && rows.some(r => r.goal !== rv.chapters.find(c => c.id === r.id)?.goal)
-          && !(await LoreShell.ask(at, "重新規劃會取代剛編輯的章節目標", [{ label: "取消", value: null }, { label: "重新規劃", value: true, danger: true, primary: true }]))) return;
       J.busy = true;
       try {
-        J.keep = { id: J.id, off: rows.filter((r) => !r.include).map((r) => r.id) };
-        await api().params(J.id, { [key]: v });
+        const id = J.id;
+        if (key !== "page" && edits() !== original) {
+          const ok = await LoreShell.ask(anchor, "重新規劃會取代尚未送出的章節與知識卡修改。", [
+            { label: "保留修改", value: null }, { label: "重新規劃", value: true }
+          ]);
+          if (!ok || id !== J.id || !anchor.isConnected) return;
+        }
+        const off = rows.filter((r) => !r.include).map((r) => r.id);
+        await api().params(id, { [key]: v });
+        if (id !== J.id) return;
+        J.keep = { id, off };
         opts[key] = v;
         if (key !== "page") { J.mode = ""; J.live = true; poll(); } else paintOpts();
       } catch (e) { toast(e.message, true); paintOpts(); } finally { J.busy = false; }
     };
     const optSeg = (key, items) => {
       const g = E("div", { class: "seg", role: "radiogroup", "data-k": key });
-      for (const [v, t] of items) g.append(E("button", { type: "button", "aria-pressed": String(opts[key] === v), "data-v": v, onclick: (e) => setOpt(key, v, e.currentTarget) }, t));
+      for (const [v, t] of items) g.append(E("button", { type: "button", "aria-pressed": String(opts[key] === v), "data-v": v, onclick: e => setOpt(key, v, e.currentTarget) }, t));
       return g;
     };
     const strip = E("div", { class: "bkj-opts" },

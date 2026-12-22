@@ -139,18 +139,33 @@ const Hub = (() => {
   const prefKey = (f) => `kb.hub.mode.${f.id}`;
   function defaults(f) {
     let mode = null; try { mode = localStorage.getItem(prefKey(f)); } catch {}
-    return { q: "", sort: "updated", level: "", entity: "", section: "", place: "", openPlaces: new Set(), more: new Set(), tags: new Set(), source: "", mode: mode ?? (isFigure(f) ? "wall" : "list") };
+    return { q: "", sort: "updated", level: "", entity: "", section: "", place: "", inPlace: false, openPlaces: new Set(), more: new Set(), tags: new Set(), source: "", mode: mode ?? (isFigure(f) ? "wall" : "list") };
   }
   // ── 知識卡: the same page over L-Brain's own cards (/api/nodes), which carry a learning state ──
   const STATE = { known: "記得", learning: "學習中", stale: "久未複習", none: "尚無紀錄" };
   const isCards = () => S.fam?.app === "kb";
-  async function loadCards() {
+  // Bookmarks last only for this window. Store the reading position, never
+  // copies of items or forms. Re-open a selection only if it still exists.
+  const bookmarks = new Map();
+  let routeId = 0, listId = 0;
+  function remember() {
+    if (!S.fam || !S.f) return;
+    bookmarks.set(S.fam.id, {
+      filters: S.f, id: S.sel,
+      top: S.root.querySelector(".h-mid")?.scrollTop ?? 0,
+      tags: S.root.querySelector(".h-tags")?.scrollTop ?? 0,
+    });
+  }
+  async function loadCards(request) {
     const f = S.f;
-    S.reg ??= await api("GET", "/api/registry");
+    const reg = S.reg ?? await api("GET", "/api/registry");
+    if (request !== listId) return;
+    S.reg = reg;
     const sort = { updated: "updated", created: "created", title: "title", todo: "score" }[f.sort] ?? "updated";
     const p = new URLSearchParams({ limit: "5000", sort });
     if (f.q) p.set("q", f.q);
     const nodes = (await api("GET", `/api/nodes?${p}`)).nodes ?? [];
+    if (request !== listId) return;
     const dl = (d) => S.reg.domains?.[d]?.label ?? d, kl = (k) => S.reg.kinds?.find((x) => x.id === k)?.label ?? k;
     const all = nodes.map((n) => ({ id: n.id, card: true, title: n.title, line: n.summary ?? "", category: n.domains?.[0] ? dl(n.domains[0]) : "未分類", format: "card", entity: true, state: n.state ?? "none", node: n,
       tags: { domain: (n.domains ?? []).map(dl), state: [STATE[n.state ?? "none"] ?? n.state], ckind: [kl(n.kind)] } }));
@@ -161,15 +176,19 @@ const Hub = (() => {
     S.total = S.items.length;
   }
   async function loadItems() {
-    if (isCards()) return loadCards();
+    const request = ++listId;
+    if (isCards()) return loadCards(request);
     const f = S.f;
     // the left column lists the whole family's tags, whatever is filtered: a tag never disappears
     if (S.allFor !== S.fam.id || S.allDirty) {
       const all = (await api("GET", `/api/hub/items?${new URLSearchParams({ family: S.fam.id, limit: "1000" })}`)).items ?? [];
+      if (request !== listId) return;
+      const tree = (await api("GET", `/api/hub/tree?family=${enc(S.fam.id)}`).catch(() => ({}))).tree ?? null;
+      if (request !== listId) return;
       S.tags = {}; S.sections = {}; S.allItems = all;
       // a reference a figure was made from (reference id → the figure): no longer something to make
       S.made = new Map(all.filter((it) => it.fields?.made_from).map((it) => [it.fields.made_from, it]));
-      S.tree = (await api("GET", `/api/hub/tree?family=${enc(S.fam.id)}`).catch(() => ({}))).tree ?? null;
+      S.tree = tree;
       for (const it of all) {
         for (const [facet, ts] of Object.entries(it.tags ?? {})) for (const t of ts) { S.tags[facet] ??= {}; S.tags[facet][t] = (S.tags[facet][t] ?? 0) + 1; }
         const sec = it.fields?.section; if (typeof sec === "string" && sec) S.sections[sec] = (S.sections[sec] ?? 0) + 1;
@@ -179,21 +198,32 @@ const Hub = (() => {
     // on a tree the middle shows one place, never the list of sections again: the first one to begin with
     if (onTree() && !f.place && !f.q) { f.place = S.tree.tree[0].label; f.openPlaces.add(f.place); }
     const p = new URLSearchParams({ family: S.fam.id, sort: f.sort, limit: "1000" });
-    if (f.q) p.set("q", f.q);
+    const shortcut = placeShortcut(f.q);
+    if (f.q && !shortcut) p.set("q", f.q);
     if (f.level) p.set("level", f.level);
     if (f.entity) p.set("entity", f.entity);
     if (f.source) p.set("source", f.source);
     for (const t of f.tags) p.append("tag", t);
     const r = await api("GET", `/api/hub/items?${p}`);
+    if (request !== listId) return;
     S.items = r.items ?? []; S.total = r.total ?? S.items.length;
     if (f.section) S.items = S.items.filter((it) => it.fields?.section === f.section);
     // what was made from a reference stands for it: the reference itself leaves the lists
     if (S.made?.size) { S.items = S.items.filter((it) => !S.made.has(it.id)); S.total = S.items.length; }
     // a place on the family's tree: everything at or under that path; "?" = not placed yet
-    if (f.q && onTree()) ; else if (f.place === "?") S.items = S.items.filter((it) => TREE_FORMATS.has(it.format) && !(it.tags?.place ?? []).length);
+    if (shortcut) {
+      S.items = S.items.filter(it => it.tags?.place?.some(p => p === shortcut || p.startsWith(shortcut + "/")));
+      S.total = S.items.length;
+      return;
+    }
+    if (acrossPlaces()) {
+      if (f.section) S.total = S.items.length;
+      return;
+    }
+    if (f.place === "?") S.items = S.items.filter((it) => TREE_FORMATS.has(it.format) && !(it.tags?.place ?? []).length);
     else if (f.place?.startsWith("=")) S.items = S.items.filter((it) => it.category === f.place.slice(1));
     else if (f.place) S.items = S.items.filter((it) => (it.tags?.place ?? []).some((p) => p === f.place || p.startsWith(`${f.place}/`)));
-    if ((f.place && !(f.q && onTree())) || f.section) S.total = S.items.length;
+    if (f.place || f.section) S.total = S.items.length;
   }
   const thumb = (it, cls = "") => (it.thumb ? el("span", { class: `h-paper ${cls}` }, el("img", { src: it.thumb, alt: "", loading: "lazy" })) : it.format === "figure" || it.format === "layout" ? el("span", { class: `h-paper none ${cls}` }, it.entity === false ? "待製作" : "") : null);
   const catLabel = (id) => S.meta?.categories.find((c) => c.id === id)?.label ?? id;
@@ -201,7 +231,35 @@ const Hub = (() => {
     it.entity === false ? el("span", { class: "h-tag todo" }, "待製作") : null,
     it.source?.kind === "external" ? el("span", { class: "h-tag src" }, it.source.name) : null];
   const onTree = () => !!S.tree?.tree?.length && !isFigure(S.fam) && !isCards();
-  const treePlace = () => (onTree() && !S.f.q && S.f.place && !"?=".includes(S.f.place[0]) ? S.f.place : "");
+  const acrossPlaces = () => onTree() && !!S.f.q && !S.f.inPlace;
+  const treePlace = () => (onTree() && !acrossPlaces() && S.f.place && !"?=".includes(S.f.place[0]) ? S.f.place : "");
+  function visitPlace(path) {
+    S.f.place = path;
+    S.f.inPlace = !!path && !!S.f.q;
+    refresh();
+  }
+  function placeTrail() {
+    if (!onTree()) return null;
+    const shortcut = placeShortcut(S.f.q);
+    if (shortcut) return el("div", { class: "h-trail" }, el("button", { type: "button", onclick: () => { S.f.q = ""; visitPlace(shortcut); } }, `前往 ${shortcut.split("/").join(" › ")}  ↵`));
+    if (acrossPlaces()) return null;
+    const f = S.f, path = treePlace();
+    if (!path && !f.inPlace) return null;
+    const parts = path ? path.split("/") : [f.place === "?" ? "還沒歸位" : catLabel(f.place.slice(1))];
+    if (parts.length === 1 && !f.inPlace) return null;
+    return el("nav", { class: "h-trail", "aria-label": "使用時機路徑" },
+      f.inPlace ? el("button", { type: "button", onclick: () => { f.inPlace = false; refresh(); } }, "← 全部搜尋結果") : null,
+      parts.map((part, i) => [i ? el("span", {}, "›") : null,
+        i + 1 === parts.length ? el("strong", {}, part)
+          : el("button", { type: "button", onclick: () => visitPlace(parts.slice(0,i+1).join("/")) }, part)]));
+  }
+  // A complete, known path is a shortcut. Slashes in ordinary search terms
+  // (for example A/B) do not change scope.
+  function placeShortcut(q) {
+    if (!onTree() || !q.includes("/")) return "";
+    const path = q.split("/").map(p => p.trim()).join("/").replace(/\/$/, "");
+    return S.allItems.some(it => it.tags?.place?.some(p => p === path || p.startsWith(path + "/"))) ? path : "";
+  }
   function groups() {
     const fig = isFigure(S.fam), out = new Map();
     for (const it of S.items) {
@@ -210,7 +268,7 @@ const Hub = (() => {
     }
     const name = (k) => (fig ? (k === "todo" ? "待製作" : LV[k] ?? "其他") : catLabel(k));
     if (treePlace()) return [{ key: S.f.place, label: S.f.place.split("/").join(" › "), items: S.items, base: S.f.place, plain: true }];
-    if (onTree() && S.f.q) {
+    if (acrossPlaces()) {
       // a search: what was found, under the section it sits in
       const by = new Map();
       for (const it of S.items) { const p = it.tags?.place?.[0]; const k = p ? p.split("/")[0] : TREE_FORMATS.has(it.format) ? "?" : `=${it.category}`; (by.get(k) ?? by.set(k, []).get(k)).push(it); }
@@ -271,8 +329,8 @@ const Hub = (() => {
     const count = (path) => all.filter((it) => (it.tags?.place ?? []).some((p) => p === path || p.startsWith(`${path}/`))).length;
     const node = (label, path, depth, kids) => {
       const n = count(path), open = f.openPlaces.has(path) || (f.place && f.place.startsWith(`${path}/`));
-      const b = el("button", { type: "button", class: `tr d${depth} ${n ? "" : "zero"}`, "aria-pressed": String(f.place === path), onclick: () => {
-        if (f.place !== path) { f.place = path; if (kids) f.openPlaces.add(path); } else if (kids) { open ? f.openPlaces.delete(path) : f.openPlaces.add(path); return paint(false, true); } else return;
+      const b = el("button", { type: "button", class: `tr d${depth} ${n ? "" : "zero"}`, "aria-pressed": String(!acrossPlaces() && (f.place === path || f.place?.startsWith(path + "/"))), onclick: () => {
+        if (acrossPlaces() || f.place !== path) { f.place = path; f.inPlace = !!f.q; if (kids) f.openPlaces.add(path); } else if (kids) { open ? f.openPlaces.delete(path) : f.openPlaces.add(path); return paint(false, true); } else return;
         refresh(); } }, kids ? el("i", {}, open ? "▾" : "▸") : el("i", {}), label, el("span", {}, n || ""));
       return [b, kids && open ? kids() : null];
     };
@@ -283,8 +341,8 @@ const Hub = (() => {
     return [el("h4", {}, (S.tree.levels ?? [])[0] ?? "位置"),
       // the left column names the sections only: what a section holds (小節, 使用時機) is the middle's to show, once
       S.tree.tree.map((sec) => node(sec.label, sec.label, 0, null)),
-      unplaced ? el("button", { type: "button", class: "tr d0", "aria-pressed": String(f.place === "?"), onclick: () => { f.place = f.place === "?" ? "" : "?"; refresh(); } }, el("i", {}), "還沒歸位", el("span", {}, unplaced)) : null,
-      others.size ? fold("其他", f.place?.startsWith("="), [...others.entries()].map(([c, n]) => el("button", { type: "button", class: "tr d0", "aria-pressed": String(f.place === `=${c}`), onclick: () => { f.place = f.place === `=${c}` ? "" : `=${c}`; refresh(); } }, el("i", {}), catLabel(c), el("span", {}, n)))) : null];
+      unplaced ? el("button", { type: "button", class: "tr d0", "aria-pressed": String(!acrossPlaces() && f.place === "?"), onclick: () => { visitPlace(!acrossPlaces() && f.place === "?" ? "" : "?"); } }, el("i", {}), "還沒歸位", el("span", {}, unplaced)) : null,
+      others.size ? fold("其他", f.place?.startsWith("="), [...others.entries()].map(([c, n]) => el("button", { type: "button", class: "tr d0", "aria-pressed": String(!acrossPlaces() && f.place === `=${c}`), onclick: () => { visitPlace(!acrossPlaces() && f.place === `=${c}` ? "" : `=${c}`); } }, el("i", {}), catLabel(c), el("span", {}, n)))) : null];
   }
   /** A part of the left column that stays one line until opened (it remembers) or in use. */
   function fold(label, inUse, rows) {
@@ -320,8 +378,16 @@ const Hub = (() => {
   function head() {
     const f = S.f, sorts = isCards() ? [["updated", "最近修改"], ["created", "最近新增"], ["title", "名稱"], ["todo", "最不熟的先"]] : S.meta?.sorts ?? [["updated", "最近修改"], ["title", "名稱"]];
     let timer = 0;
-    return el("div", { class: "h-head" }, el("h2", {}, S.fam.label), el("span", { class: "cnt" }, fmt(S.total)), el("span", { class: "sp" }),
-      el("input", { type: "search", placeholder: "在這一類裡找", value: f.q, "aria-label": "在這一類裡找", oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value.trim(); refresh(true); }, 250); } }),
+    return el("div", { class: "h-head" }, el("h2", { title: S.fam.label }, S.fam.label), el("span", { class: "cnt" }, fmt(S.total)), el("span", { class: "sp" }),
+      el("input", { type: "search", placeholder: f.inPlace ? "在此位置找" : onTree() ? "關鍵字或位置路徑" : "在這一類裡找", value: f.q, "aria-label": "在這一類裡找",
+        title: onTree() ? "輸入使用時機路徑，按 Enter 前往" : "",
+        onkeydown: e => {
+          if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+          const path = placeShortcut(e.target.value.trim());
+          if (!path) return;
+          e.preventDefault(); clearTimeout(timer); f.q = ""; visitPlace(path);
+        },
+        oninput: (e) => { clearTimeout(timer); f.q = e.target.value.trim(); if (!f.q) f.inPlace = false; timer = setTimeout(() => { if (S.f === f && e.target.isConnected) refresh(true); }, 250); } }),
       el("select", { "aria-label": "排序", onchange: (e) => { f.sort = e.target.value; refresh(); } }, sorts.map(([id, label]) => el("option", { value: id, selected: id === f.sort }, label))),
       !S.items.some((it) => it.thumb) && S.f.mode !== "wall" ? null : el("span", { class: "h-sw", role: "group", "aria-label": "顯示方式" }, [["list", "清單"], ["wall", "圖"]].map(([m, t]) => el("button", { type: "button", "aria-pressed": String(f.mode === m), onclick: () => { f.mode = m; try { localStorage.setItem(prefKey(S.fam), m); } catch {} paint(); } }, t))),
       isFigure(S.fam) ? el("label", { class: "h-plus", title: "給 L-Echo 一張流程圖的圖片，拆成流程圖、模塊、元件" }, "從圖片拆…", el("input", { type: "file", accept: "image/png,image/jpeg", hidden: true, onchange: async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { await splitPicture(f, ""); } catch (err) { S.host.fail?.(err); } } })) : null,
@@ -340,13 +406,14 @@ const Hub = (() => {
     const q = keepFocus ? S.root.querySelector(".h-head input") : null, pos = q?.selectionStart;
     const top = keepScroll ? S.root.querySelector(".h-mid")?.scrollTop : null, at = keepScroll ? S.sel ?? S.was : null;
     const tp = tagsPane();
-    const cat = el("div", { class: `h-cat ${S.sel ? "open" : ""} ${tp ? "" : "notags"}` }, tp, el("div", { class: "h-mid" }, head(), listBody()), S.sel ? (detailEl ?? el("aside", { class: "h-detail" })) : null);
+    const cat = el("div", { class: `h-cat ${S.sel ? "open" : ""} ${tp ? "" : "notags"}` }, tp, el("div", { class: "h-mid" }, head(), placeTrail(), listBody()), S.sel ? (detailEl ?? el("aside", { class: "h-detail" })) : null);
     S.root.replaceChildren(el("div", { class: "hubv" }, cat));
+    window.LoreShell?.focus?.now?.();
     if (q) { const n = S.root.querySelector(".h-head input"); n.focus(); n.setSelectionRange(pos, pos); }
     // opening or closing the detail changes the width of the rows: stay where the reader was, the row in sight
     if (top != null) { const m = S.root.querySelector(".h-mid"); if (m) { m.scrollTop = top; if (at) [...m.querySelectorAll(".h-row")].find((r) => r.dataset.id === at)?.scrollIntoView({ block: "nearest" }); } }
   }
-  async function refresh(keepFocus) { try { await loadItems(); paint(keepFocus); } catch (e) { S.host.fail?.(e); } }
+  async function refresh(keepFocus) { const route = routeId; try { await loadItems(); if (route === routeId) paint(keepFocus); } catch (e) { if (route === routeId) S.host.fail?.(e); } }
 
   // ── the detail to the right ──
   // ── 製作: a reference to make opens in the flow editor (the same one L-Slide uses); saving
@@ -410,7 +477,7 @@ const Hub = (() => {
       const draw = () => {
         const ps = split(draft.tags.place ?? "");
         box.replaceChildren(...ps.map((p, i) => el("span", { class: i ? "pl" : "pl main" },
-          el("button", { type: "button", onclick: () => { S.f.place = p; refresh(); } }, p.split("/").join(" › ")),
+          el("button", { type: "button", onclick: () => { visitPlace(p); } }, p.split("/").join(" › ")),
           el("button", { type: "button", class: "rm", "aria-label": "拿掉這個使用時機", onclick: () => { draft.tags.place = ps.filter((x) => x !== p).join("、"); dirty(); draw(); } }, "✕"))),
           el("select", { "aria-label": "加一個使用時機", onchange: (e) => { const v = e.target.value; if (v && !ps.includes(v)) { draft.tags.place = [...ps, v].join("、"); dirty(); } draw(); } },
             el("option", { value: "" }, "＋"), allPlaces().map((p) => el("option", { value: p }, p.split("/").join(" › ")))));
@@ -464,7 +531,7 @@ const Hub = (() => {
       fields.map(row),
       canMeta ? el("details", { class: "h-more", open: isNew ? null : (Object.values(it.tags ?? {}).flat().length || it.triggers?.length ? true : null) }, el("summary", {}, "標籤與關鍵字"), metaKeys.map((k) => k === "place" && onTree ? [el("div", { class: "k" }, "使用時機"), placeEd()] : metaIn(FACET[k], k, k === "place" ? "段落/小節/使用時機，可多個，用、分開" : "用、分開")), metaIn("觸發關鍵字", "triggers", "內容出現這些字就適用")) : [
         Object.entries(it.tags ?? {}).map(([facet, ts]) => [el("div", { class: "k" }, FACET[facet] ?? facet), el("div", { class: "chips" }, ts.map((t) => el("span", { class: "h-tag" }, t)))])],
-      (it.tags?.place ?? []).length && !(onTree && canMeta) ? [el("div", { class: "k" }, "使用時機"), el("div", { class: "h-places" }, it.tags.place.map((p, i) => el("button", { type: "button", class: i ? "" : "main", onclick: () => { S.f.place = p; refresh(); } }, p.split("/").join(" › "))))] : null,
+      (it.tags?.place ?? []).length && !(onTree && canMeta) ? [el("div", { class: "k" }, "使用時機"), el("div", { class: "h-places" }, it.tags.place.map((p, i) => el("button", { type: "button", class: i ? "" : "main", onclick: () => { visitPlace(p); } }, p.split("/").join(" › "))))] : null,
       d?.contains?.length ? [el("div", { class: "k" }, "由這些組成"), d.contains.map(link)] : null,
       d?.used_by?.length ? [el("div", { class: "k" }, "用在"), d.used_by.map(link)] : null,
       el("div", { class: "h-foot" }, c?.independent ? "不與 Lore 共用" : c?.tasks?.length ? `用在 ${c.tasks.length} 個步驟` : "還沒有步驟在用",
@@ -491,6 +558,7 @@ const Hub = (() => {
         el("button", { type: "button", onclick: () => recall(known ? "unfamiliar" : "mastered") }, known ? "改回學習" : "已熟悉，不用學")));
   }
   async function open(id) {
+    const current = routeId;
     S.sel = id;
     if (isCards()) { const it = S.items.find((x) => x.id === id); if (it) { detailEl = cardDetail(it); paint(); } else close(); return; }
     // a format with a display of its own (window.HubDisplays, e.g. reading.js) is shown by it, not by the form
@@ -498,9 +566,10 @@ const Hub = (() => {
     if (own) { detailEl = own(id, { close, fail: S.host.fail, toast: S.host.toast, refresh: () => loadItems().catch(() => {}) }); paint(false, true); return; }
     try {
       const d = await api("GET", `/api/hub/items/${enc(id)}`);
+      if (current !== routeId || S.sel !== id) return;
       detailEl = detail(d.item, d, false);
       paint(false, true);
-    } catch (e) { S.sel = null; detailEl = null; S.host.fail?.(e); }
+    } catch (e) { if (current === routeId && S.sel === id) { S.sel = null; detailEl = null; S.host.fail?.(e); } }
   }
   /** ＋: a blank form for one of the family's categories that can be written by hand. */
   function add(catId) {
@@ -827,27 +896,44 @@ const Hub = (() => {
 
   /** Draw the hub for `arg` (undefined: the cover; a family id: its page). */
   async function show(root, arg) {
+    remember();
+    const route = ++routeId;
+    listId++;
     S.root = root;
     try {
       await Promise.all([loadStats(), loadMeta()]);
+      if (route !== routeId) return;
       S.view = arg === "inbox" ? "inbox" : arg === "proposals" ? "proposals" : arg === "review" ? "review" : arg === "source" ? "source" : "page";
-      if (arg === "source") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await sourcePage())); return; }
-      if (arg === "review") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await review())); return; }
-      if (arg === "inbox") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await inbox())); return; }
-      if (arg === "proposals") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await proposals())); return; }
+      if (arg === "source") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await sourcePage(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
+      if (arg === "review") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await review(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
+      if (arg === "inbox") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await inbox(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
+      if (arg === "proposals") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await proposals(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
       const fam = arg ? S.stats.families.find((f) => f.id === arg) : null;
       if (fam?.app === "kb") S.reg = null; // labels may have changed
-      if (!fam) { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, cover(await api("GET", "/api/hub/sources").catch(() => [])))); return; }
-      if (S.fam?.id !== fam.id) { S.f = defaults(fam); S.sel = null; detailEl = null; }
-      if (fam.app === "kb" && S.pendingQ != null) { S.f.q = S.pendingQ; }
+      if (!fam) { S.fam = null; S.sel = null; detailEl = null; nav(); const sources = await api("GET", "/api/hub/sources").catch(() => []); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, cover(sources))); return; }
+      const saved = S.fam?.id !== fam.id ? bookmarks.get(fam.id) : null;
+      if (S.fam?.id !== fam.id) {
+        S.f = saved?.filters ?? defaults(fam);
+        S.sel = null; S.was = null; detailEl = null; S.allFor = null;
+      }
+      if (fam.app === "kb" && S.pendingQ != null) { S.f.q = S.pendingQ; S.pendingQ = null; }
       S.fam = fam; nav();
-      await loadItems(); paint();
+      await loadItems();
+      if (route !== routeId) return;
+      paint();
+      if (!saved) return;
+      if (saved.id && S.items.some((it) => it.id === saved.id)) await open(saved.id);
+      if (route !== routeId) return;
+      const mid = root.querySelector(".h-mid"), tags = root.querySelector(".h-tags");
+      if (mid) mid.scrollTop = saved.top;
+      if (tags) tags.scrollTop = saved.tags;
     } catch (e) {
+      if (route !== routeId) return;
       root.replaceChildren(el("div", { class: "hubv" }, el("div", { class: "h-empty" }, e.message || "知識中樞現在打不開")));
     }
   }
   /** Another view took the page: no family is the current one. */
-  const leave = () => { S.fam = null; S.sel = null; detailEl = null; S.allFor = null; S.view = ""; clearTimeout(inboxTimer); nav(); };
+  const leave = () => { remember(); routeId++; listId++; S.fam = null; S.sel = null; detailEl = null; S.allFor = null; S.view = ""; clearTimeout(inboxTimer); nav(); };
   /** The top search box looks through the cards. */
   const query = (q) => { S.pendingQ = q; if (isCards() && S.f && S.f.q !== q) { S.f.q = q; refresh(); } };
   return { show, leave, query, init: (host) => { S.host = host ?? {}; }, refreshNav: () => loadStats().catch(() => {}) };

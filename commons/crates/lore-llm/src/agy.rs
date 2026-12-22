@@ -686,7 +686,8 @@ if [ -f "$D/reply.json" ]; then cat "$D/reply.json"; else
 fi
 "#
         );
-        let path = dir.join("agy");
+        // Never let a PATH scan mistake a test fixture for the installed CLI.
+        let path = dir.join("lore-test-google-cli");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path

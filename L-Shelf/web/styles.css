@@ -292,6 +292,10 @@ body { background: var(--bg); }
   -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
 }
 .filing-panel[hidden] { display: none; }
+/* Same limits as echoWidth(). Keep the full panel when there is no spare column. */
+@media (min-width: 1132px) and (min-height: 370px) {
+  .has-echo .filing-panel { right: calc(clamp(300px, 100vw - 820px, 540px) + 24px); }
+}
 .fp-top-slot, .fp-foot-slot { flex: none; }
 .fp-body-slot { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .fp-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -427,3 +431,20 @@ body { background: var(--bg); }
 .fp-in-rename:focus { border-color: var(--accent); }
 .fp-in-tag { display: inline-flex; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: 500 12px var(--sans); }
 .fp-in-dismiss { cursor: pointer; font-size: 12.5px; justify-self: end; }
+
+.file-locations summary, .file-locations button, .folder-scope {
+  color: var(--accent-2-text); cursor: pointer; font: inherit; text-align: left;
+}
+.file-locations summary { text-overflow: ellipsis; overflow: hidden; }
+.file-locations > div { max-height: 18vh; overflow: auto; }
+.file-locations button, .folder-scope {
+  width: 100%; border: 0; background: none; padding: 6px 0;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.folder-scope { display: flex; gap: 16px; padding: 9px 12px; font-size: 12px; white-space: nowrap; }
+.folder-scope { min-width: 0; align-items: center; flex: none; cursor: auto; }
+.folder-scope button { color: inherit; font: inherit; padding: 3px 0; border: none; background: transparent; cursor: pointer; }
+.folder-trail { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: auto; scrollbar-width: thin; color: var(--muted); }
+.folder-trail strong { color: var(--ink); }
+.folder-child .fname { flex: 1; }
+.file-locations button:hover, .folder-scope button:hover { text-decoration: underline; }

@@ -32,8 +32,18 @@ window.ChronApi = (function () {
   const back = (days) => { const t = new Date(); t.setDate(t.getDate() - days); return iso(t); };
   const spanOf = { "7d": 7, "30d": 30, "90d": 90, "1y": 365 };
   const zoomSpan = { day: 30, week: 84, month: 365 };
+  function demoOverview(id) {
+    const rows = D().progress[id] || [];
+    const roots = rows.filter(r => !r.parent && r.value.known);
+    const due = rows.filter(r => r.value.due && r.value.pct < 100 && r.value.state !== "done")
+      .map(r => r.value.due).sort()[0] || null;
+    const activity = {};
+    for (const c of D().timeline(id).slice(0,84)) activity[c.start] = c.entries.length;
+    const pct = roots.length ? roots.reduce((sum,r) => sum+r.value.pct, 0)/roots.length : null;
+    return { pct, incomplete: false, due, through: D().today, activity };
+  }
   const fake = {
-    projects: () => D().projects.map((p) => ({ project: p, top: D().progress[p.id].slice(0, 3), today: { entries: 1, due: 0, behind: 1 } })),
+    projects: () => D().projects.map((p) => ({ project: p, overview: demoOverview(p.id), top: D().progress[p.id].slice(0, 3), today: { entries: 1, due: 0, behind: 1 } })),
     project: (pid) => ({ project: D().projects.find((p) => p.id === pid), series: D().series[pid] || [], milestones: (D().milestones && D().milestones[pid]) || [], sources: [], reminders: [] }),
     layout: (pid, lid) => ({ meta: { id: lid, round: 0 }, spec: D().specs[lid], anchors: D().anchors[lid] || [], hero_svg: D().hero[lid] || null }),
   };
@@ -44,7 +54,7 @@ window.ChronApi = (function () {
     async init() { if (demo) await loadDemo(); },
     today: () => (demo ? D().today : iso(new Date())),
 
-    projects: () => (demo ? dem(fake.projects)() : live("/api/projects")),
+    projects: () => (demo ? dem(fake.projects)() : live("/api/projects?overview=true")),
     project: (pid) => (demo ? dem(fake.project)(pid) : live(`/api/projects/${pid}`)),
     progress: (pid) => (demo ? dem(() => D().progress[pid] || [])() : live(`/api/projects/${pid}/progress`)),
     layout: (pid, lid) => (demo ? dem(fake.layout)(pid, lid) : live(`/api/projects/${pid}/layouts/${lid}`)),
@@ -62,7 +72,7 @@ window.ChronApi = (function () {
     create: (project, draft) => w(() => post("/api/projects", draft ? { project, draft } : { project })),
     createFromStarter: (starter, form, folders) => w(() => post("/api/projects", { starter, form, folders: folders || [] })),
     pick: (kind) => (demo ? Promise.resolve({ items: [] }) : post("/api/pick", { kind })),
-    putProject: (p) => put(`/api/projects/${p.id}`, p),
+    putProject: (p) => w(() => put(`/api/projects/${p.id}`, p)),
 
     // entries, quick, suggestions
     quick: (text, project) => (demo ? dem(() => ({ id: "q_demo", text, project, confidence: 0.86, alternatives: [], action: { do: "entry", entry: { date: D().today, text, values: {}, refs: [] } } }))() : post("/api/quick", { text, project })),
@@ -81,7 +91,10 @@ window.ChronApi = (function () {
 
     // timeline, digests, feed
     async timeline(pid, q) {
-      if (demo) { await loadDemo(); return D().timeline(pid); }
+      if (demo) {
+        await loadDemo();
+        return D().timeline(pid).filter(c => (!q?.from || c.start >= q.from) && (!q?.to || c.start <= q.to));
+      }
       const { range, zoom = "day", ...rest } = q || {};
       const p = new URLSearchParams({ from: back(spanOf[range] || zoomSpan[zoom] || 30), to: back(0), zoom, ...rest });
       return (await live(`/api/projects/${pid}/timeline?${p}`)).reverse();

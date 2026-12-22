@@ -357,3 +357,13 @@ button.open-item:hover, button.open-item:focus-visible, .open-item[aria-current=
 .home:has(.home-card:nth-child(2):is(:hover, :focus-visible)) { --heading: 309deg; }
 .home:has(.home-card:nth-child(3):is(:hover, :focus-visible)) { --heading: 3deg; }
 .home:has(.home-card:nth-child(4):is(:hover, :focus-visible)) { --heading: 54deg; }
+
+/* Collapsed until the author needs to manage local photos. */
+.lc-portraits { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.lc-portraits summary { cursor: pointer; width: fit-content; color: var(--accent-2-text); font-size: 13px; }
+.lc-portraits .line { margin-top: 12px; flex-wrap: wrap; align-items: center; }
+.portrait-note { color: var(--muted); font-size: 12px; }
+.portrait-tray { display: grid; margin-top: 10px; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 10px; max-height: 220px; overflow-y: auto; }
+.portrait-cell { position: relative; aspect-ratio: 1; }
+.portrait-cell img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 3px; }
+.portrait-cell button.ico { position: absolute; right: 0; top: 0; background: var(--bg); color: var(--text); }

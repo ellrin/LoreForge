@@ -65,6 +65,9 @@ pub struct PlannedFloat {
     pub existing: String,
     #[serde(default)]
     pub status: Status,
+    /// Calculated from the current observations. Never trust model or file input for this.
+    #[serde(skip)]
+    pub plot_review: Option<String>,
     /// Claims it backs (after 主張).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<String>,
@@ -75,7 +78,7 @@ pub struct PlannedFloat {
 
 impl PlannedFloat {
     pub fn kept(&self) -> bool {
-        self.status != Status::Removed
+        self.status != Status::Removed && self.plot_review.is_none()
     }
     /// How it will be drawn: the author's words, the chosen option, else the first.
     pub fn rendering(&self) -> &str {
@@ -293,12 +296,7 @@ pub fn reconcile(sess: &mut Session) {
 /// The kept items for the outline and the drafts.
 pub fn outline_block(sess: &Session) -> String {
     let Some(plan) = &sess.figures else { return String::new() };
-    let mut kept: Vec<&PlannedFloat> = plan.kept().collect();
-    if kept.is_empty() {
-        // When items have not been explicitly kept/dropped yet, still pass non-dropped planned labels
-        // so outline paragraphs never invent mismatched `\ref{tab:...}` / `\ref{fig:...}` labels.
-        kept = plan.items.iter().filter(|it| it.status != Status::Removed).collect();
-    }
+    let kept: Vec<&PlannedFloat> = plan.kept().collect();
     if kept.is_empty() {
         return String::new();
     }

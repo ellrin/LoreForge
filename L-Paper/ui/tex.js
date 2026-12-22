@@ -400,10 +400,20 @@ window.PCTex = (() => {
 
   function citeNode(cmd, keys, note) {
     const n = el("span", "cite");
-    if (note) note = note.replace(/~/g, "\u00a0"); // p.~4 → p. 4, as LaTeX prints it
+    n.dataset.citeCmd = cmd;
+    n.dataset.citeKeys = keys.join(",");
+    if (note) {
+      note = note.replace(/~/g, "\u00a0"); // p.~4 → p. 4, as LaTeX prints it
+      n.dataset.citeNote = note;
+    }
+    fillCiteNode(n, cmd, keys, note);
+    return n;
+  }
+
+  function fillCiteNode(n, cmd, keys, note) {
     const found = keys.map((k) => cites[k]);
     n.title = keys.join(", ");
-    if (found.some((c) => !c)) n.classList.add("missing");
+    n.classList.toggle("missing", found.some((c) => !c));
     const authorYear = found.length && found.every((c) => c?.author);
     if (authorYear) {
       const one = (c) => cmd === "citet" || cmd === "textcite" ? `${c.author} (${c.year})`
@@ -411,12 +421,52 @@ window.PCTex = (() => {
       const body = found.map(one).join("; ");
       n.textContent = cmd === "citet" || cmd === "textcite" || cmd === "citeauthor" || cmd === "citeyear" || cmd === "citealp" ? body
         : `(${body}${note ? `, ${note}` : ""})`;
-      return n;
+      return;
     }
     const nums = found.map((c, i) => c?.n ?? keys[i]);
     const ints = nums.every((x) => /^\d+$/.test(x));
     n.textContent = `[${ints ? compress(nums.map(Number)) : nums.join(", ")}${note ? `, ${note}` : ""}]`;
-    return n;
+  }
+
+  const CITE_SCAN_RE = /\\(?:cite|citep|citet|citealp|citealt|citeauthor|citeyear|autocite|parencite|textcite)\*?(?:\[[^\]]*\]){0,2}\{([^}]+)\}/g;
+
+  /** Manually renumber numeric citations in current first-appearance order across sections
+   *  (instant in-memory pass without re-running pdflatex/bibtex) and refresh all live badges. */
+  function renumberCites(sections, front = "", root = document) {
+    const order = [];
+    const seen = new Set();
+    const scan = (raw) => {
+      const s = stripComments(String(raw ?? ""));
+      CITE_SCAN_RE.lastIndex = 0;
+      let m;
+      while ((m = CITE_SCAN_RE.exec(s)) !== null) {
+        for (const k of m[1].split(",").map((x) => x.trim()).filter(Boolean)) {
+          if (!seen.has(k)) { seen.add(k); order.push(k); }
+        }
+      }
+    };
+    if (front) scan(front);
+    for (const sec of (sections ?? [])) {
+      for (const p of (sec.paragraphs ?? [])) scan(p);
+    }
+    const next = { ...cites };
+    order.forEach((k, i) => {
+      const prev = next[k];
+      next[k] = prev ? { ...prev, n: String(i + 1) } : { n: String(i + 1) };
+    });
+    cites = next;
+    root.querySelectorAll?.("span.cite[data-cite-keys]").forEach((el) => {
+      const keys = el.dataset.citeKeys.split(",").filter(Boolean);
+      fillCiteNode(el, el.dataset.citeCmd || "cite", keys, el.dataset.citeNote || "");
+    });
+    root.querySelectorAll?.(".tex-bib li").forEach((li) => {
+      const key = li.title;
+      const numEl = li.querySelector(".bib-n");
+      if (key && numEl && cites[key] && !cites[key].author) {
+        numEl.textContent = `[${cites[key].n}]`;
+      }
+    });
+    return order.length;
   }
 
   // The journal's reference words (template.toml [ref_words], on
@@ -1764,7 +1814,7 @@ window.PCTex = (() => {
   function headingNumber(p) { const l = p.match(/\\label\{([^}]*)\}/); return l ? labels[l[1]] : null; }
 
   return {
-    setMacros, setNumbers, setFigureBase, setFigureSizes, number, resetCounters, renumber, updateRefs, lazily, hydrate, hasPending, fullImages, frontNode, backNode, bibliographyNode, cleanBibMarkup, bibFragment, render, resolveConditionals, isDisplay, heading, headingNumber, needsWhole, stripComments, tabularNode,
+    setMacros, setNumbers, setFigureBase, setFigureSizes, number, resetCounters, renumber, renumberCites, updateRefs, lazily, hydrate, hasPending, fullImages, frontNode, backNode, bibliographyNode, cleanBibMarkup, bibFragment, render, resolveConditionals, isDisplay, heading, headingNumber, needsWhole, stripComments, tabularNode,
     numberEquations: (paragraphs) => number([{ paragraphs }]),
     citeNumber: (key) => cites[key]?.n ?? null,
     refSnippet, refWord,

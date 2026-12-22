@@ -242,19 +242,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paper_deck_tasks_are_opus_only_never_the_local_model() {
-        // 論文報告 must be right: Opus, then Sonnet; no class, so the shared routing can never put the
-        // local model first (the two vision tasks once ran on it: no module boxes, misread equations)
+    fn planning_uses_tiers_and_visual_checks_keep_explicit_routes() {
         let t = TaskTable::bundled().merge(app_tasks());
-        for id in [TASK_PAPER_DECK, TASK_OUTLINE_REVIEW, crate::todeck::interview::TASK, crate::todeck::eqread::TASK, crate::todeck::figparts::TASK, crate::todeck::extract::TASK_LOCATE, crate::todeck::extract::TASK_CHECK, lore_docsrc::boxer::TASK_ID, TASK_PAGE_EDIT, TASK_PAGE_CHECK] {
+        for (id, tier) in [(TASK_PAPER_DECK, "tier:deep"), (crate::todeck::interview::TASK, "tier:deep"), (TASK_OUTLINE_REVIEW, "tier:strong")] {
+            let spec = &t.task[id];
+            assert_eq!((spec.default.as_str(), spec.fallback.as_deref(), spec.class), (tier, Some("tier:fallback-strong"), None), "{id}");
+        }
+        // Preserve the explicit visual checks that protect equation and module recognition.
+        for id in [crate::todeck::eqread::TASK, crate::todeck::figparts::TASK, crate::todeck::extract::TASK_LOCATE, crate::todeck::extract::TASK_CHECK, lore_docsrc::boxer::TASK_ID, TASK_PAGE_EDIT, TASK_PAGE_CHECK] {
             let spec = &t.task[id];
             assert_eq!((spec.default.as_str(), spec.fallback.as_deref(), spec.class), ("claude:opus", Some("claude:sonnet"), None), "{id}");
         }
         assert!(t.task.contains_key("sc-flow-graph"));
         let polish = &t.task[lore_polish::TASK];
-        assert_eq!((polish.class, polish.default.as_str()), (Some(lore_llm::TaskClass::Create), "claude:selected"));
+        assert_eq!((polish.class, polish.default.as_str(), polish.fallback.as_deref()), (Some(lore_llm::TaskClass::Create), "tier:balanced", Some("local:current")));
         let polish_terms = &t.task[TASK_POLISH_TERMS];
-        assert_eq!((polish_terms.class, polish_terms.default.as_str(), polish_terms.fallback.as_deref()), (Some(lore_llm::TaskClass::Tidy), "claude:haiku", Some("local:qwen3.5-9b-q8")));
+        assert_eq!((polish_terms.class, polish_terms.default.as_str(), polish_terms.fallback.as_deref()), (Some(lore_llm::TaskClass::Tidy), "tier:fast", Some("local:qwen3.5-9b-q8")));
     }
 
     #[tokio::test]

@@ -214,12 +214,242 @@ fn sample<F: Fn(f64) -> f64>(f: F, a: &Area) -> Pts {
         .collect()
 }
 
+// Normalised curve controls describe a schematic, never a series of measurements.
+// The domain stays fixed while the user edits centre, spread, slope and amplitude.
+fn schematic(params: &BTreeMap<String, Value>, kind: &str, area: &Area, n: usize) -> Vec<Pts> {
+    let centres = get_list(params, "centres");
+    let spreads = get_list(params, "spreads");
+    let gains = get_list(params, "gains");
+    let slopes = get_list(params, "slopes");
+    let at = |v: &[Value], i: usize, d: f64, lo: f64, hi: f64| {
+        v.get(i).and_then(|x| x.as_f64().or_else(|| x.as_str()?.parse().ok()))
+            .filter(|x| x.is_finite()).unwrap_or(d).clamp(lo,hi)
+    };
+    (0..n).map(|i| {
+        let step = 1.0 / n.saturating_sub(1).max(1) as f64;
+        let spacing = 0.6 / n as f64;
+        let edge = kind == "membership" && (i == 0 || i+1 == n);
+        let (mu, sigma) = match kind {
+            "bell" => (0.5 + get_num(params, "mu", 0.) / 7., get_num(params, "sigma", 1.).abs() / 7.),
+            "membership" if edge => (if i == 0 { step/2. } else { 1.-step/2. }, step/8.),
+            "membership" => (i as f64*step, step/2./1.1774),
+            _ => (0.5 + (i as f64 - (n as f64-1.)/2.)*spacing, spacing/2.355),
+        };
+        let x = at(&centres,i,mu,0.,1.);
+        let width = at(&spreads,i,sigma,0.02,1.);
+        let height = at(&gains,i,1.,0.05,1.);
+        let slope = at(&slopes,i,1.,0.2,5.);
+        sample(|u| {
+            let t = (u-x) * slope / width;
+            height * if edge { sigmoid(if i==0 {-t} else {t}) } else { gauss(t,0.,1.) }
+        }, area)
+    }).collect()
+}
+
+/// Both renderers share the same height function and camera. Shading
+/// samples it more densely but never changes the outline's design scale.
+fn surface(
+    c: &mut Ctx,
+    params: &BTreeMap<String, Value>,
+    a: &Area,
+    ink: &str,
+    axes: bool,
+    lw: f64,
+    axis: f64,
+) {
+    let filled = get_flag(params, "surface_fill", false);
+    let ramp = get_str(params, "surface_profile").as_deref() == Some("ramp");
+    let count = if filled { 16 } else { 6 };
+    let step = 5. / (count - 1) as f64;
+    let steepness = get_num(params, "steepness", 6.).clamp(0.5, 30.);
+    let radius = get_num(params, "radius", 0.62).clamp(0.1, 1.4);
+    let z = |i: f64, j: f64| {
+        let (u, v) = (i / 5. * 2. - 1., j / 5. * 2. - 1.);
+        let distance = if ramp {
+            0.58 + 0.7 * u.max(v)
+        } else {
+            (u * u + v * v).sqrt()
+        };
+        sigmoid(steepness * (radius - distance))
+    };
+    let proj = |i: f64, j: f64, z: f64| {
+        if ramp {
+            (0.52 * i - 0.84 * j, 0.6 * i + 0.21 * j - z * 2.6)
+        } else {
+            ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4)
+        }
+    };
+    let rows: Vec<Pts> = (0..count)
+        .map(|j| {
+            (0..count)
+                .map(|i| {
+                    let (x, y) = (i as f64 * step, j as f64 * step);
+                    proj(x, y, z(x, y))
+                })
+                .collect()
+        })
+        .collect();
+    let mut axl = Vec::new();
+    if axes {
+        let o = proj(-0.6, 5.6, 0.);
+        for end in [proj(1.4, 5.6, 0.), proj(-0.6, 3.6, 0.), proj(-0.6, 5.6, 1.)] {
+            axl.push(vec![o, end]);
+        }
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in rows.iter().chain(axl.iter()).flatten() {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let scale = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
+    let (ox, oy) = (
+        a.x0 + (a.w() - (x1 - x0) * scale) / 2.,
+        a.y0 + (a.h() - (y1 - y0) * scale) / 2.,
+    );
+    let map = |p: &[(f64, f64)]| -> Pts {
+        p.iter()
+            .map(|&(x, y)| (ox + (x - x0) * scale, oy + (y - y0) * scale))
+            .collect()
+    };
+    if filled {
+        let colors = series_inks(params);
+        let stops = ["443477", "24978E", "F4DB58"].map(|s| s.to_owned());
+        let at = |i: usize| colors.get(i).filter(|s| !s.is_empty()).unwrap_or(&stops[i]);
+        // Each quadrilateral is a native editable face. Paint from the
+        // far corner towards the viewer to occlude the back of the peak.
+        for j in 0..count - 1 {
+            for i in 0..count - 1 {
+                let level = z((i as f64 + 0.5) * step, (j as f64 + 0.5) * step) * 2.;
+                let k = usize::from(level >= 1.);
+                let weight = level - k as f64;
+                let rgb = |s: &str, ch| u8::from_str_radix(&s[ch..ch + 2], 16).unwrap_or(0) as f64;
+                let blend = |ch| {
+                    (rgb(at(k), ch) * (1. - weight) + rgb(at(k + 1), ch) * weight).round() as u8
+                };
+                let color = format!("{:02X}{:02X}{:02X}", blend(0), blend(2), blend(4));
+                let face = map(&[
+                    rows[j][i],
+                    rows[j][i + 1],
+                    rows[j + 1][i + 1],
+                    rows[j + 1][i],
+                ]);
+                c.path(
+                    &[(face, true)],
+                    Paint::solid(&color),
+                    Some(round(Stroke::new(&color, 0.24))),
+                );
+            }
+        }
+    } else {
+        let line = round(Stroke::new(ink, lw));
+        for (i, row) in rows.iter().enumerate() {
+            let col: Pts = rows.iter().map(|r| r[i]).collect();
+            c.path(&[(map(row), false)], Paint::None, Some(line.clone()));
+            c.path(&[(map(&col), false)], Paint::None, Some(line.clone()));
+        }
+    }
+    for line in &axl {
+        c.path(
+            &[(map(line), false)],
+            Paint::None,
+            Some(round(Stroke::new(c.ink, axis))),
+        );
+    }
+}
+
+fn series_inks(params: &BTreeMap<String,Value>) -> Vec<String> {
+    get_texts(params,"series_inks").iter().map(|s| {
+        let hex=s.trim_start_matches('#');
+        if hex.len()==6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {hex.to_ascii_uppercase()} else {String::new()}
+    }).collect()
+}
+
 fn gauss(x: f64, mu: f64, sigma: f64) -> f64 {
     (-0.5 * ((x - mu) / sigma).powi(2)).exp()
 }
 
 fn sigmoid(z: f64) -> f64 {
     1.0 / (1.0 + (-z).exp())
+}
+
+/// A necessary check for proposed bars, never a claim of semantic agreement.
+/// Read only the source brief, not example diagrams or model-generated notes.
+#[cfg(feature = "web")]
+pub(crate) fn missing_measurements(g: &crate::spec::Graph, source: &str, previous: Option<&crate::spec::Graph>) -> Vec<String> {
+    // Thousands separators belong to a single measurement. Keep comma-separated lists.
+    let mut numbers = String::with_capacity(source.len());
+    for (i, ch) in source.char_indices() {
+        if ch == ',' && numbers.ends_with(|c: char| c.is_ascii_digit())
+            && source[i+1..].bytes().take_while(u8::is_ascii_digit).count() == 3 {
+            continue;
+        }
+        numbers.push(ch);
+    }
+    let values: Vec<f64> = numbers.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '_' | '−')))
+        .filter_map(|s| s.trim_end_matches('.').parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    g.nodes.iter().filter(|n| {
+        if n.module != "chart" || !get_str(&n.params, "chart").is_some_and(|s| s.eq_ignore_ascii_case("bars")) {
+            return false;
+        }
+        if previous.is_some_and(|prev| prev.nodes.iter().any(|old| old.id == n.id && old.module == n.module
+            && old.label == n.label && ["chart", "values", "labels"].iter().all(|k| old.params.get(*k) == n.params.get(*k)))) {
+            return false;
+        }
+        bar_values(&n.params).is_none_or(|series| series.iter().any(|v| !values.contains(v)))
+    }).map(|n| n.id.clone()).collect()
+}
+
+/// A new methods diagram can name an evaluation without making up a result.
+/// Preserve identity, edges, variable bindings and captions. Existing figures
+/// and user edits still go through the non-mutating measurement check.
+#[cfg(feature = "web")]
+pub(crate) fn evaluation_steps(g:&mut crate::spec::Graph, source:&str) -> Vec<String> {
+    let missing = missing_measurements(g,source,None);
+    let mut converted=Vec::new();
+    for n in &mut g.nodes {
+        if n.module!="chart" || !n.str("chart").is_some_and(|t|t.eq_ignore_ascii_case("bars"))
+            || n.label.trim().is_empty() || n.role=="model" || crate::contracts::rigid(n) { continue; }
+        let sparse=bar_values(&n.params).is_none_or(|v|v.len()<=3);
+        if !sparse && !missing.contains(&n.id){ continue; }
+        n.module="box".into();
+        n.style.clear();
+        n.params.retain(|key,_|matches!(key.as_str(),"col"|"lane"|"fill"|"line"|"bold"|"text"|"object_type"));
+        converted.push(n.id.clone());
+    }
+    converted
+}
+
+// Keep positional correspondence between measurements and labels. Never make
+// up a height, shift later measurements left, or silently truncate a series.
+fn bar_values(params: &BTreeMap<String, Value>) -> Option<Vec<f64>> {
+    let values = match params.get("values")? {
+        Value::Array(v) => v.clone(),
+        Value::String(v) => v.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(|x| Value::String(x.trim().into())).collect(),
+        _ => return None,
+    };
+    let labels = get_list(params, "labels");
+    if !(1..=12).contains(&values.len()) || (!labels.is_empty() && labels.len() != values.len()) {
+        return None;
+    }
+    values.iter().map(|value| {
+        let n = match value {
+            Value::Number(n) => n.as_f64()?,
+            Value::String(s) => s.trim().parse::<f64>().ok()?,
+            _ => return None,
+        };
+        (n.is_finite() && n >= 0.0).then_some(n)
+    }).collect()
+}
+
+fn data_slot(w: f64, h: f64, ink: &str) -> Vec<Object> {
+    let mut c = Ctx { w, h, ink, out: Vec::new() };
+    c.label("No data", 0.0, w, (h - LABEL_H) / 2.0);
+    c.out[0].name = "chart".into();
+    c.out
 }
 
 /// The shapes of one chart in a `w` × `h` box (pt, origin top-left), drawn in `ink` (`RRGGBB`)
@@ -238,14 +468,13 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
     let mut c = Ctx { w, h, ink: &ink, out: Vec::new() };
     let axes = get_flag(params, "axes", true);
     let n_of = |lo: usize, hi: usize, d: usize| (get_num(params, "n", d as f64).round().max(lo as f64) as usize).min(hi);
-    let col = |i: usize| SERIES[i % SERIES.len()];
+    let inks = series_inks(params);
+    let col = |i: usize| -> &str { inks.get(i).filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(SERIES[i % SERIES.len()]) };
 
     match kind.as_str() {
         "bell" => {
-            let (mu, sigma) = (get_num(params, "mu", 0.0), get_num(params, "sigma", 1.0).abs().max(1e-9));
-            let (lo, hi) = (mu - 3.5 * sigma, mu + 3.5 * sigma);
-            let curve = sample(|u| gauss(lo + u * (hi - lo), mu, sigma), &a);
-            if get_flag(params, "fill", false) {
+            let curve = schematic(params, &kind, &a, 1).pop().unwrap();
+            if get_flag(params, "curve_fill", get_flag(params, "fill", false)) {
                 c.shade(&curve, a.y1, col(0));
             }
             if axes {
@@ -256,11 +485,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
         }
         "bells" => {
             let n = n_of(2, 5, 2);
-            // equal sigma, neighbours cross at half height: sigma = spacing / (2 sqrt(2 ln 2))
-            let d = 0.6 / n as f64;
-            let sigma = d / 2.355;
-            let mid = |i: usize| 0.5 + (i as f64 - (n as f64 - 1.0) / 2.0) * d;
-            let curves: Vec<Pts> = (0..n).map(|i| sample(|u| gauss(u, mid(i), sigma), &a)).collect();
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.axes(&a);
             }
@@ -271,14 +496,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
         }
         "membership" => {
             let n = n_of(2, 5, 3);
-            let s = 1.0 / (n as f64 - 1.0);
-            let k = 8.0 / s;
-            let sigma = (s / 2.0) / 1.1774;
-            let mut curves: Vec<Pts> = vec![sample(|u| sigmoid(-k * (u - s / 2.0)), &a)];
-            for i in 1..n - 1 {
-                curves.push(sample(|u| gauss(u, i as f64 * s, sigma), &a));
-            }
-            curves.push(sample(|u| sigmoid(k * (u - (1.0 - s / 2.0))), &a));
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.axes(&a);
             }
@@ -288,19 +506,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
             c.labels(&names, &a, n);
         }
         "bars" => {
-            let mut vals: Vec<f64> = get_list(params, "values")
-                .iter()
-                .filter_map(|v| match v {
-                    Value::Number(n) => n.as_f64(),
-                    Value::String(s) => s.trim().parse().ok(),
-                    _ => None,
-                })
-                .map(|v| v.max(0.0))
-                .take(12)
-                .collect();
-            if vals.is_empty() {
-                vals = vec![0.5, 0.8, 0.6, 0.9, 0.4];
-            }
+            let Some(vals) = bar_values(params) else { return data_slot(w, h, &ink) };
             let top = vals.iter().copied().fold(1.0, f64::max);
             let each = get_str(params, "colors").is_some_and(|s| s.eq_ignore_ascii_case("each"));
             if axes {
@@ -392,42 +598,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
             c.labels(&names, &a, n);
         }
         _ => {
-            // surface: an isometric wireframe of a smooth plateau, back to front
-            const G: usize = 6;
-            let z = |i: f64, j: f64| {
-                let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
-                sigmoid(6.0 * (0.62 - (u * u + v * v).sqrt()))
-            };
-            let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
-            let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let cols: Vec<Pts> = (0..G).map(|i| (0..G).map(|j| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let mut axl: Vec<Pts> = Vec::new();
-            if axes {
-                let o = (-0.6, G as f64 - 0.4);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0 + 2.0, o.1, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1 - 2.0, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1, 1.0)]);
-            }
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for &(x, y) in rows.iter().chain(cols.iter()).chain(axl.iter()).flatten() {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-            let sc = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
-            let (ox, oy) = (a.x0 + (a.w() - (x1 - x0) * sc) / 2.0, a.y0 + (a.h() - (y1 - y0) * sc) / 2.0);
-            let map = |p: &Pts| -> Pts { p.iter().map(|&(x, y)| (ox + (x - x0) * sc, oy + (y - y0) * sc)).collect() };
-            let line = round(Stroke::new(col(0), 0.75));
-            // far rows (small j) and far columns (small i) first
-            for (r, cl) in rows.iter().zip(cols.iter()) {
-                c.path(&[(map(r), false)], Paint::None, Some(line.clone()));
-                c.path(&[(map(cl), false)], Paint::None, Some(line.clone()));
-            }
-            for l in &axl {
-                let st = round(Stroke::new(c.ink, 0.75));
-                c.path(&[(map(l), false)], Paint::None, Some(st));
-            }
+            surface(&mut c, params, &a, col(0), axes, 0.75, 0.75);
             c.labels(&names, &a, 1);
         }
     }
@@ -552,24 +723,13 @@ pub fn objects_with(
         Some(p) if !p.is_empty() => p.iter().map(|c| c.trim_start_matches('#').to_uppercase()).collect(),
         _ => MODERN_SERIES.iter().map(|c| (*c).to_string()).collect(),
     };
-    let col = |i: usize| -> &str { pal[i % pal.len()].as_str() };
+    let inks = series_inks(params);
+    let col = |i: usize| -> &str { inks.get(i).filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(pal[i % pal.len()].as_str()) };
     let n_of = |lo: usize, hi: usize, d: usize| (get_num(params, "n", d as f64).round().max(lo as f64) as usize).min(hi);
 
     // Pre-parse bars values so cell count drives adaptive label sizing.
     let bar_vals: Vec<f64> = if kind == "bars" {
-        let mut vals: Vec<f64> = get_list(params, "values")
-            .iter()
-            .filter_map(|v| match v {
-                Value::Number(n) => n.as_f64(),
-                Value::String(s) => s.trim().parse().ok(),
-                _ => None,
-            })
-            .map(|v| v.max(0.0))
-            .take(12)
-            .collect();
-        if vals.is_empty() {
-            vals = vec![0.5, 0.8, 0.6, 0.9, 0.4];
-        }
+        let Some(vals) = bar_values(params) else { return data_slot(w, h, &ink) };
         vals
     } else {
         Vec::new()
@@ -619,13 +779,11 @@ pub fn objects_with(
 
     match kind.as_str() {
         "bell" => {
-            let (mu, sigma) = (get_num(params, "mu", 0.0), get_num(params, "sigma", 1.0).abs().max(1e-9));
-            let (lo, hi) = (mu - 3.5 * sigma, mu + 3.5 * sigma);
-            let curve = sample(|u| gauss(lo + u * (hi - lo), mu, sigma), &a);
+            let curve = schematic(params, &kind, &a, 1).pop().unwrap();
             if axes {
                 c.gridlines(&a, s);
             }
-            if get_flag(params, "fill", true) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", true)) {
                 c.shade_alpha(&curve, a.y1, col(0), 0.14);
             }
             if axes {
@@ -636,14 +794,11 @@ pub fn objects_with(
         }
         "bells" => {
             let n = n_of(2, 5, 2);
-            let d = 0.6 / n as f64;
-            let sigma = d / 2.355;
-            let mid = |i: usize| 0.5 + (i as f64 - (n as f64 - 1.0) / 2.0) * d;
-            let curves: Vec<Pts> = (0..n).map(|i| sample(|u| gauss(u, mid(i), sigma), &a)).collect();
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.gridlines(&a, s);
             }
-            if get_flag(params, "fill", true) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", true)) {
                 for (i, cv) in curves.iter().enumerate() {
                     c.shade_alpha(cv, a.y1, col(i), 0.14);
                 }
@@ -658,18 +813,11 @@ pub fn objects_with(
         }
         "membership" => {
             let n = n_of(2, 5, 3);
-            let step = 1.0 / (n as f64 - 1.0);
-            let k = 8.0 / step;
-            let sigma = (step / 2.0) / 1.1774;
-            let mut curves: Vec<Pts> = vec![sample(|u| sigmoid(-k * (u - step / 2.0)), &a)];
-            for i in 1..n - 1 {
-                curves.push(sample(|u| gauss(u, i as f64 * step, sigma), &a));
-            }
-            curves.push(sample(|u| sigmoid(k * (u - (1.0 - step / 2.0))), &a));
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.gridlines(&a, s);
             }
-            if get_flag(params, "fill", true) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", true)) {
                 for (i, cv) in curves.iter().enumerate() {
                     c.shade_alpha(cv, a.y1, col(i), 0.14);
                 }
@@ -797,40 +945,7 @@ pub fn objects_with(
             c.labels_adaptive(&names, &a, n, s, label_fs);
         }
         _ => {
-            const G: usize = 6;
-            let z = |i: f64, j: f64| {
-                let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
-                sigmoid(6.0 * (0.62 - (u * u + v * v).sqrt()))
-            };
-            let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
-            let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let cols: Vec<Pts> = (0..G).map(|i| (0..G).map(|j| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let mut axl: Vec<Pts> = Vec::new();
-            if axes {
-                let o = (-0.6, G as f64 - 0.4);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0 + 2.0, o.1, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1 - 2.0, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1, 1.0)]);
-            }
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for &(x, y) in rows.iter().chain(cols.iter()).chain(axl.iter()).flatten() {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-            let sc = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
-            let (ox, oy) = (a.x0 + (a.w() - (x1 - x0) * sc) / 2.0, a.y0 + (a.h() - (y1 - y0) * sc) / 2.0);
-            let map = |p: &Pts| -> Pts { p.iter().map(|&(x, y)| (ox + (x - x0) * sc, oy + (y - y0) * sc)).collect() };
-            let line = round(Stroke::new(col(0), (0.8 * s).max(0.55)));
-            for (r, cl) in rows.iter().zip(cols.iter()) {
-                c.path(&[(map(r), false)], Paint::None, Some(line.clone()));
-                c.path(&[(map(cl), false)], Paint::None, Some(line.clone()));
-            }
-            for l in &axl {
-                let st = round(Stroke::new(c.ink, (0.65 * s).max(0.45)));
-                c.path(&[(map(l), false)], Paint::None, Some(st));
-            }
+            surface(&mut c, params, &a, col(0), axes, (0.8 * s).max(0.55), (0.65 * s).max(0.45));
             c.labels_adaptive(&names, &a, 1, s, label_fs);
         }
     }
@@ -870,6 +985,22 @@ mod tests {
     }
     fn fills(os: &[Object]) -> Vec<&Object> {
         os.iter().filter(|o| matches!(&o.kind, Kind::Shape(s) if matches!(s.fill, Paint::Solid { alpha, .. } if alpha < 1.0))).collect()
+    }
+
+    #[test]
+    fn changing_one_curve_preserves_the_other_two_and_uses_a_stable_axis() {
+        let make_three = |slope: f64| make(&[("chart", json!("bells")), ("n", json!(3)),
+            ("slopes", json!([1,slope,1])), ("series_inks", json!(["auto","009966","auto"]))]);
+        let (a,b) = (make_three(1.),make_three(2.));
+        let (a,b) = (curves(&a),curves(&b));
+        assert_eq!(pts(a[0]),pts(b[0]));
+        assert_ne!(pts(a[1]),pts(b[1]));
+        assert_eq!(pts(a[2]),pts(b[2]));
+        assert_eq!(color(b[1]),"009966");
+        assert_eq!(color(b[2]),SERIES[2]);
+        let x = make(&[("chart", json!("bell"))]);
+        let y = make(&[("chart", json!("bell")), ("mu",json!(1.))]);
+        assert_ne!(pts(curves(&x)[0]),pts(curves(&y)[0]));
     }
 
     #[test]
@@ -923,6 +1054,56 @@ mod tests {
         assert!((top.0 - 0.5).abs() < 0.05, "the middle one is a bell");
     }
 
+    #[cfg(feature = "web")]
+    #[test]
+    fn a_methods_step_keeps_its_links_when_there_is_no_publishable_series() {
+        for (values, expected) in [("1,2","box"),("1,2,3","box"),("1,2,3,8","box"),("1,2,3,4","chart")] {
+            let mut g = crate::dsl::parse(&format!("fig sample\nx: box \"Test\"\ny: chart \"Accuracy\" chart=bars values=[{values}] col=1\nz: label \"Report\"\nx -> y -> z")).unwrap();
+            let original=g.clone();
+            let changed=evaluation_steps(&mut g,"Results 1, 2, 3 and 4");
+            let y=&g.nodes[1];
+            assert_eq!(g.edges,original.edges);
+            assert_eq!(y.module,expected);
+            assert_eq!(y.label,"Accuracy");
+            assert_eq!(y.num("col"),Some(1.));
+            if expected=="box" {
+                assert_eq!(changed,["y"]);
+                assert!(!y.params.contains_key("values"));
+            } else {
+                assert_eq!(g,original);
+            }
+        }
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn proposed_bars_need_complete_source_values_not_substrings() {
+        let g = crate::dsl::parse(r#"fig p
+test: chart "Score" chart=bars values=[8,9,10] labels=["a","b","c"]"#).unwrap();
+        assert_eq!(missing_measurements(&g, "8, 9 and 10.", None), Vec::<String>::new());
+        assert!(missing_measurements(&g, "分別為8、9及10例", None).is_empty());
+        for src in ["8, 9, 1,010", "8, 9, 110", "8, 9, -10", "8, 9, 0.10", "8, 9, M10", "8, 9, 10.3", "10 cases"] {
+            assert_eq!(missing_measurements(&g, src, None), ["test"], "{src}");
+        }
+        assert!(missing_measurements(&g, "move it", Some(&g)).is_empty());
+        let mut revised = g.clone();
+        revised.nodes[0].label = "Different cohort".into();
+        assert_eq!(missing_measurements(&revised, "move it", Some(&g)), ["test"]);
+    }
+
+    #[test]
+    fn invalid_bars_show_a_data_slot_in_both_renderers() {
+        for v in [json!([]), json!([1,null,2]), json!("1,,2"), json!([1,-1]), json!(["NaN"]), json!(vec![1;13])] {
+            let params = p(&[("chart", json!("bars")), ("values", v)]);
+            for out in [objects(&params, 90., 60., "111111"), objects_with(&params, 90., 60., "111111", 1., None)] {
+                assert_eq!(out.len(), 1);
+                assert!(matches!(out[0].kind, Kind::Text(_)));
+            }
+        }
+        assert_eq!(bar_values(&p(&[("values", json!([0, "0.123456"]))])), Some(vec![0., 0.123456]));
+        assert!(bar_values(&p(&[("values", json!([1])), ("labels", json!(["a","b"]))])).is_none());
+    }
+
     #[test]
     fn bars_follow_their_values() {
         let os = make(&[("chart", json!("bars")), ("values", json!([0.25, 0.5, 1.0]))]);
@@ -934,7 +1115,7 @@ mod tests {
         assert!(bottoms.windows(2).all(|w| w[0] == w[1]), "all stand on the axis");
         let one: std::collections::BTreeSet<String> = bars.iter().map(|b| format!("{:?}", sp(b).fill)).collect();
         assert_eq!(one.len(), 1);
-        let each = make(&[("chart", json!("bars")), ("colors", json!("each"))]);
+        let each = make(&[("chart", json!("bars")), ("colors", json!("each")), ("values", json!([1, 2, 3, 4, 5]))]);
         let n: std::collections::BTreeSet<String> = each.iter().filter(|o| sp(o).geom.prst == "rect").map(|b| format!("{:?}", sp(b).fill)).collect();
         assert_eq!(n.len(), 5);
     }
@@ -948,6 +1129,31 @@ mod tests {
         assert_eq!(a.len(), 7);
         let dots = a.iter().filter(|o| sp(o).geom.path.as_ref().is_some_and(|d| d.matches('M').count() == 12)).count();
         assert_eq!(dots, 3);
+    }
+
+    #[test]
+    fn surface_shading_is_optional_and_keeps_editable_faces_in_bounds() {
+        let mut params = p(&[
+            ("chart", json!("surface")),
+            ("axes", json!(false)),
+            ("surface_fill", json!(true)),
+        ]);
+        let faces = objects(&params, 160., 90., "222222");
+        assert_eq!(faces.len(), 225);
+        params.insert("surface_profile".into(), json!("ramp"));
+        params.insert("series_inks".into(), json!(["112233", "aabbcc", "ff00ee"]));
+        let next = objects_with(&params, 160., 90., "222222", 1., None);
+        assert_eq!(faces.len(), next.len());
+        assert_ne!(sp(&faces[0]).fill, sp(&next[0]).fill);
+        for o in faces.iter().chain(next.iter()) {
+            assert!(!sp(o).fill.is_none());
+            assert!(
+                o.frame.x >= 0
+                    && o.frame.y >= 0
+                    && o.frame.x + o.frame.w <= emu(160.)
+                    && o.frame.y + o.frame.h <= emu(90.)
+            );
+        }
     }
 
     #[test]
@@ -997,8 +1203,8 @@ mod tests {
     #[test]
     fn axes_can_be_left_out() {
         for k in KINDS {
-            let with = make(&[("chart", json!(k))]);
-            let without = make(&[("chart", json!(k)), ("axes", json!(false))]);
+            let with = make(&[("chart", json!(k)), ("values", json!([1, 2]))]);
+            let without = make(&[("chart", json!(k)), ("axes", json!(false)), ("values", json!([1, 2]))]);
             assert!(without.len() < with.len(), "{k}");
         }
         let os = make(&[("chart", json!("bell")), ("axes", json!("false"))]);

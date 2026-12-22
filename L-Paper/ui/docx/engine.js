@@ -42,7 +42,14 @@
   // A cheap fingerprint of the document: length + FNV-1a hash of its JSON (block ids and revision
   // counters are editor bookkeeping, so they are left out).
   function fingerprint(doc) {
-    const s = JSON.stringify(doc.toJSON(), (k, v) => (k === "sdBlockId" || k === "sdBlockRev" ? undefined : v));
+    const s = JSON.stringify(doc.toJSON(), function (k, v) {
+      if (k === "sdBlockId" || k === "sdBlockRev") return undefined;
+      // Export materializes empty child arrays on XML leaves such as w:pgMar.
+      // Undo can restore the same Word properties with either representation.
+      if (k === "elements" && this.type === "element" && this.name?.startsWith("w:") &&
+          Array.isArray(v) && v.length === 0) return undefined;
+      return v;
+    });
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return s.length + ":" + h;
@@ -266,9 +273,10 @@
         readOnly = !!o.readOnly;
         const name = o.user?.name || "Author";
         const file = new File([bytes], "document.docx", { type: DOCX_TYPE });
+        let instance;
         await new Promise((resolve, reject) => {
           try {
-            sd = new root.SuperDoc({
+            instance = sd = new root.SuperDoc({
               selector: "#doc",
               documentMode: readOnly ? "viewing" : "editing",
               telemetry: { enabled: false },
@@ -276,11 +284,14 @@
               ...(o.print ? { layoutEngineOptions: { virtualization: { enabled: false } } } : {}),
               user: { name, email: name.replace(/\s+/g, "").toLowerCase() + "@localhost" },
               documents: [{ id: "doc", type: "docx", data: file }],
-              onReady: () => resolve(),
+              // SuperDoc still queues initial comments and tracked changes on
+              // this turn. Let them finish before a caller can export/close.
+              onReady: () => setTimeout(resolve, 0),
               onException: (e) => { emit("error", e?.error ?? e); reject(e?.error ?? e); },
             });
           } catch (e) { reject(e); }
         });
+        if (!sd || sd !== instance) throw new DOMException("Document closed during load", "AbortError");
         ed = sd.activeEditor;
         initialBodySectPr = ed.state.doc.attrs?.bodySectPr ?? (ed.converter?.bodySectPr ? JSON.parse(JSON.stringify(ed.converter.bodySectPr)) : null);
         lastBodySectPrJson = JSON.stringify(initialBodySectPr);

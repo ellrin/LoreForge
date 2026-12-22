@@ -104,7 +104,7 @@ async fn start(State(s): State<Shared>, Path(id): Path<String>) -> R {
     let image = if r.field("image").is_empty() { String::new() } else { format!("/api/hub/thumb/{}", r.id) };
     ok(json!({
         "id": r.id,
-        "title": r.title,
+        "title": made.as_ref().map(|m| m.title.as_str()).filter(|t| !t.trim().is_empty()).unwrap_or(&r.title),
         "source": r.field("description"),
         "image": image,
         "spec": made.as_ref().map(spec_value).unwrap_or(Value::Null),
@@ -142,7 +142,11 @@ async fn save(State(s): State<Shared>, Path(id): Path<String>, Json(b): Json<Mak
     let mut h = hub(&s)?;
     let reference_item = reference(&h, &id)?;
     let cat = spec_category(&h)?;
-    let title = b.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&reference_item.title).to_string();
+    let existing = made_figure(&h, &cat, &reference_item.id)?;
+    let title = b.title.as_deref().map(str::trim).filter(|t| !t.is_empty())
+        .or_else(|| existing.as_ref().map(|i| i.title.as_str()).filter(|t| !t.trim().is_empty()))
+        .unwrap_or(&reference_item.title).to_string();
+    let inherit_source = existing.is_none() && spec.get("template").is_none();
 
     // draw it once: a spec that cannot be drawn is not stored
     let probe = figure::spec_item(&cat, &title, &spec, Source::author());
@@ -154,7 +158,6 @@ async fn save(State(s): State<Shared>, Path(id): Path<String>, Json(b): Json<Mak
         entities.extend(h.store.list(&c.id)?.into_iter().filter(|i| i.entity && matches!(i.field("what"), what::GENERATOR | what::DRAWING)));
     }
 
-    let existing = made_figure(&h, &cat, &reference_item.id)?;
     let mut fig = existing.unwrap_or(probe);
     // what was derived from the spec it had goes with that spec: a changed figure gets its
     // variables, connections, commands and spoken text afresh; what the author wrote stays
@@ -172,12 +175,15 @@ async fn save(State(s): State<Shared>, Path(id): Path<String>, Json(b): Json<Mak
         }
     }
     lore_know::flowknow::fill_item(&mut fig, &h.catalogue().library);
-    if fig.field("description").trim().is_empty() {
+    if inherit_source && fig.field("description").trim().is_empty() {
         fig.set("description", reference_item.field("description").to_string());
     }
-    for f in [facet::DOMAIN, facet::KIND] {
-        for t in reference_item.tags.get(f).cloned().unwrap_or_default() {
-            fig.tag(f, &t);
+    // Reopening a generic template must not restore the source-specific tags.
+    if inherit_source {
+        for f in [facet::DOMAIN, facet::KIND] {
+            for t in reference_item.tags.get(f).cloned().unwrap_or_default() {
+                fig.tag(f, &t);
+            }
         }
     }
     let figure_item = h.put(fig)?;
@@ -551,6 +557,23 @@ writable = true
         let (_, l) = call(&e.app, "GET", "/api/hub/items?category=t.flowspecs", None).await;
         assert!(l["items"].as_array().unwrap().is_empty());
         assert_eq!(call(&e.app, "POST", "/api/hub/make/t.flowrefs:f01", Some(json!({ "spec": 5 }))).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn template_owns_its_title_after_reopening_and_resaving() {
+        let e = setup(vec![]);
+        let path = "/api/hub/make/t.flowrefs:f01";
+        let mut named = spec(SPEC);
+        named["template"] = json!({"version": 1});
+        let (status, first) = call(&e.app, "POST", path, Some(json!({"title": "Two branches", "spec":named}))).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let (_, get) = call(&e.app, "GET", path, None).await;
+        assert_eq!(get["title"], "Two branches");
+        let (_, again) = call(&e.app, "POST", path, Some(json!({"spec":get["spec"]}))).await;
+        assert_eq!(again["figure"]["id"], first["figure"]["id"]);
+        assert_eq!(again["figure"]["title"], "Two branches");
+        assert_eq!(again["reference"]["title"], "Training loop");
+        assert_eq!(again["figure"]["fields"]["params"]["template"]["version"], 1);
     }
 
     #[tokio::test]

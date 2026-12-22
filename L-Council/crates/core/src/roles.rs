@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_role_without_a_cloud_table_gets_sonnet_high() {
+    fn a_role_without_a_cloud_table_gets_hydrogen_medium() {
         let d = tempfile::tempdir().unwrap();
         put(d.path(), "expert", "name = \"專家\"\nkind = \"expert\"\n", &[]);
         // a table with one key: the other key is the default
@@ -245,10 +245,10 @@ mod tests {
         let (roles, warnings) = load(d.path());
         assert!(warnings.is_empty(), "{warnings:?}");
         let cloud = |id: &str| roles.iter().find(|r| r.id == id).unwrap().cloud.clone();
-        assert_eq!(cloud("expert"), crate::Cloud { model: "sonnet".into(), effort: "high".into() });
+        assert_eq!(cloud("expert"), crate::Cloud { model: "agy:gemini-4-hydrogen-medium".into(), effort: "medium".into() });
         assert_eq!(cloud("expert"), crate::Cloud::default());
-        assert_eq!(cloud("scribe"), crate::Cloud { model: "haiku".into(), effort: "high".into() }, "no effort: high");
-        assert_eq!(cloud("search"), crate::Cloud { model: "sonnet".into(), effort: "low".into() }, "no model: sonnet");
+        assert_eq!(cloud("scribe"), crate::Cloud { model: "haiku".into(), effort: "medium".into() }, "no effort: inherit medium");
+        assert_eq!(cloud("search"), crate::Cloud { model: "agy:gemini-4-hydrogen-medium".into(), effort: "low".into() }, "no model: inherit Hydrogen");
         assert_eq!(cloud("user"), crate::Cloud::default(), "an empty table is the default");
     }
 
@@ -319,7 +319,14 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let ids: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["echo", "expert", "scribe", "search", "user"]);
-        assert!(roles.iter().all(|r| r.cloud == crate::Cloud::default()), "the example says nothing different from the default");
+        for role in &roles {
+            let expected = if role.id == "expert" {
+                crate::Cloud { model: "sonnet".into(), effort: "high".into() }
+            } else {
+                crate::Cloud::default()
+            };
+            assert_eq!(role.cloud, expected, "{}", role.id);
+        }
         let text = |id: &str| std::fs::read_to_string(example.join(id).join("role.toml")).unwrap();
         let expert = text("expert");
         assert!(expert.contains("[cloud]") && expert.contains("model = \"sonnet\"") && expert.contains("effort = \"high\""), "{expert}");

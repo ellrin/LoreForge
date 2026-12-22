@@ -771,3 +771,35 @@ html, body { height: 100%; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .seat.speaking .orb, .seat.speaking .orb::before, .seat.focused .orb::before, .screen::before, .seat .st i.slow, .seat.hand .key { animation: none; }
 }
+/* Projected seats */
+#game{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#stage:not(.playing) #game,.playing :is(#holo-bg,#scene){display:none}
+.playing #world{pointer-events:none}
+.playing .seat{opacity:1!important;--d:52px!important}
+.playing .seat .orb{pointer-events:auto;top:-46px;left:-39px;width:78px;height:96px;opacity:0}
+.playing .seat .under{top:var(--drop,56px);width:158px;left:-79px}
+.playing .seat .nm-row{padding:3px 8px 3px 5px;background:color-mix(in srgb,var(--bg) 94%,transparent);border-radius:6px;border:1px solid var(--line-strong);white-space:nowrap}
+.playing .seat .nm{color:var(--text);font-size:13px;text-shadow:none}
+.playing .seat:is(.focused,:focus-within,.speaking) .nm-row{border-color:var(--accent-text);box-shadow:0 0 12px var(--accent-soft)}
+.playing .seat.speaking .nm{color:var(--accent-text)}
+.playing .seat .hl{font-size:12px}
+.playing .seat{left:var(--px)!important;top:var(--py)!important}
+.playing .seat .orb{width:var(--hit,68px);height:calc(1.5 * var(--hit,68px));top:calc(-.78 * var(--hit,68px));left:calc(-.5 * var(--hit,68px))}
+.playing .seat .nm-row{cursor:pointer;pointer-events:auto}
+.playing .seat .nm{pointer-events:auto}
+.playing .seat .nm-row:hover{border-color:var(--accent-text)}
+.scene-picker { position:absolute; z-index:5; top:14px; right:16px; font:12px var(--sans); color:var(--text); background:var(--panel); border:1px solid var(--line-strong); padding:5px 8px; border-radius:3px; }
+@media (max-width:899px),(max-height:579px) { .scene-picker {display:none} }
+#stage[data-fallback=true] .scene-picker {display:none}
+.playing .seat .nm-row {border-radius:3px}
+.playing .seat:focus-within .nm-row {outline:2px solid var(--accent)}
+#stage.playing .screen {max-height:32%}
+
+#stage.playing .box {
+  top:auto!important; bottom:3%; height:clamp(122px,18%,185px)!important;
+  background:color-mix(in srgb,var(--panel) 94%,transparent)
+}
+@media (max-width:1179px) {
+  .playing .seat .nm {font-size:11px}
+  .playing .seat .hl {max-width:115px}
+}

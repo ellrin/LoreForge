@@ -171,6 +171,7 @@ impl Drawer<'_> {
             }
             "chevrons" => self.chevrons(),
             "path" => self.path(),
+            "bend" => self.bends(),
             _ => {}
         }
     }
@@ -205,6 +206,39 @@ impl Drawer<'_> {
         }
         for (i, o) in made {
             self.push(&format!("axis-{}", i + 1), o);
+        }
+    }
+
+    // Round the incoming arm towards its caption. Clip each bend to
+    // the interval before this point so close dates cannot loop back.
+    fn bends(&mut self) {
+        let ax = &self.plan.axis;
+        let mut left = ax.x0;
+        for (i, pg) in self.plan.points.iter().enumerate() {
+            let Some(ink) = pick(&self.style.axis.color, &pg.color, &self.style.colors.muted) else { continue };
+            let x = pg.x;
+            let d = if pg.side == Side::Below { 1. } else { -1. };
+            let radius = (pg.marker.h / 2. + ax.thickness)
+                .min((x - left).max(0.))
+                .min(pg.stem.map_or(0., |s| (s[1].1 - ax.y).abs()));
+            if x > left {
+                let mut path = vec![(left, ax.y), (x - radius, ax.y)];
+                if radius > 0. {
+                    for j in 1..=20 {
+                        let t = std::f64::consts::FRAC_PI_2 * j as f64 / 20.;
+                        // Centre the arc on the marker. A tangent elbow
+                        // through its centre is hidden by the opaque disc.
+                        path.push((x - radius * t.cos(), ax.y + d * radius * t.sin()));
+                    }
+                }
+                let arm = poly("", &path, false, Paint::None, Some(Stroke::new(&ink, ax.thickness)));
+                self.push(&format!("axis-{}", i + 1), arm);
+            }
+            if i + 1 == self.plan.points.len() && x < ax.x1 {
+                let end = seg("", (x, ax.y), (ax.x1, ax.y), Stroke::new(&ink, ax.thickness));
+                self.push("axis-end", end);
+            }
+            left = x;
         }
     }
 
@@ -261,9 +295,24 @@ impl Drawer<'_> {
         if let Some(line) = pg.stem {
             let c = pick(&st.stem.color, &pc, &pc);
             match st.stem.kind.as_str() {
-                "line" => {
+                "line" | "suspended" => {
+                    if st.stem.kind == "suspended" {
+                        let (x, y) = line[0];
+                        let h = ((line[1].1 - y).abs() / 2.).min(m.w / 5.);
+                        if h > 0. {
+                            let tip = y + h * (line[1].1 - y).signum();
+                            let pts = [(x - h / 2., y), (x + h / 2., y), (x, tip)];
+                            self.push(&format!("{p}-pin"), poly("", &pts, true, Paint::solid(&pc), None));
+                        }
+                    }
                     if let Some(s) = self.line_of(&c, st.stem.weight * k) {
-                        let o = seg("", line[0], line[1], s);
+                        let o = if line[0].0 == line[1].0 {
+                            seg("", line[0], line[1], s)
+                        } else {
+                            let y = (line[0].1 + line[1].1) / 2.;
+                            let path = [line[0], (line[0].0, y), (line[1].0, y), line[1]];
+                            poly("", &path, false, Paint::None, Some(s))
+                        };
                         self.push(&format!("{p}-stem"), o);
                     }
                     if st.stem.end == "dot" {
@@ -271,9 +320,21 @@ impl Drawer<'_> {
                         self.push(&format!("{p}-stem-end"), o);
                     }
                 }
-                "drop" => {
+                "drop" | "pin" => {
+                    let mut tip = line[1];
+                    if st.stem.kind == "pin" {
+                        let dy = line[1].1 - line[0].1;
+                        tip.1 = line[0].1 + dy.signum() * (0.4 * m.h).min(dy.abs());
+                        if tip != line[1] && let Some(stroke) = self.line_of(&c, st.stem.weight * k) {
+                            self.push(&format!("{p}-leader"), seg("", tip, line[1], stroke));
+                            if st.stem.end == "dot" {
+                                let end = self.circle(line[1].0, line[1].1, 4. * k, solid(&c), None);
+                                self.push(&format!("{p}-stem-end"), end);
+                            }
+                        }
+                    }
                     let half = m.w * 0.4 / 2.0;
-                    let pts = [(line[0].0 - half, line[0].1), (line[0].0 + half, line[0].1), line[1]];
+                    let pts = [(line[0].0 - half, line[0].1), (line[0].0 + half, line[0].1), tip];
                     let o = poly("", &pts, true, solid(&c), None);
                     self.push(&format!("{p}-stem"), o);
                 }
@@ -284,8 +345,23 @@ impl Drawer<'_> {
         // card and its strip
         if let Some(r) = &pg.card {
             let c = pick(&st.card.fill, &pc, &pc);
-            let o = self.rounded(r, st.card.radius, self.fill(&c), None);
+            let tint = st.card.tint;
+            let surface = if (0.0..=1.0).contains(&tint) && tint > 0. {
+                c.as_ref().map(|base| shade(base, tint))
+            } else { c.clone() };
+            let line = if st.card.outline.is_finite() {
+                self.line_of(&c, st.card.outline * k)
+            } else { None };
+            let o = self.rounded(r, st.card.radius, self.fill(&surface), line);
             self.push(&format!("{p}-card"), o);
+            if st.card.leading_rule.is_finite() && st.card.leading_rule > 0. {
+                let tip = (2. * k).min(r.w / 2.).min(r.h / 2.);
+                let x = r.x + tip;
+                let edge = seg("", (x, r.y + tip), (x, r.bottom()), Stroke::new(&pc, st.card.leading_rule * k));
+                self.push(&format!("{p}-card-rule"), edge);
+                let o = self.circle(x, r.y + tip, tip * 2., Paint::solid(&pc), None);
+                self.push(&format!("{p}-card-pin"), o);
+            }
             if let Some(h) = &pg.card_header {
                 let dk = Some(shade(c.as_deref().unwrap_or(&pc), -0.25));
                 let o = shape("", "rect", h.x, h.y, h.w, h.h, solid(&dk), None);
@@ -298,14 +374,46 @@ impl Drawer<'_> {
         let line = pick(&st.marker.line, &pc, &pc);
         let lw = st.marker.line_weight * k;
         let (cx, cy) = (m.x + m.w / 2.0, m.y + m.h / 2.0);
+        if st.marker.kind == "flag" && st.stem.kind == "line"
+            && let Some([(x, y), (tx, ty)]) = pg.stem
+            && (tx - x).abs() < 1e-6
+        {
+            let side = (m.w / 5.).min(m.h / 3.).min((ty - y).abs() / 2.);
+            if side > 0. {
+                let tip = y + (ty - y).signum() * side;
+                let pts = [(x - side, y), (x + side, y), (x, tip)];
+                self.push(&format!("{p}-tip"), poly("", &pts, true, solid(&fill), None));
+            }
+        }
         let main = match st.marker.kind.as_str() {
-            "square" | "block" => self.rounded(m, st.marker.radius, self.fill(&fill), self.line_of(&line, lw)),
+            "stack" => {
+                let shift = m.h * 0.08;
+                let back = Rect::new(m.x, m.y, m.w - shift, m.h * 0.72);
+                let front = Rect::new(m.x + shift, m.y + shift, back.w, back.h);
+                let deep = shade(fill.as_deref().unwrap_or(&pc), -0.22);
+                let o = self.rounded(&back, st.marker.radius, Paint::solid(&deep), None);
+                self.push(&format!("{p}-back"), o);
+                self.rounded(&front, st.marker.radius, self.fill(&fill), self.line_of(&line, lw))
+            }
+            "square" | "block" | "flag" => self.rounded(m, st.marker.radius, self.fill(&fill), self.line_of(&line, lw)),
             "circle" => shape("", "ellipse", m.x, m.y, m.w, m.h, self.fill(&fill), self.line_of(&line, lw)),
             "ring" => self.circle(cx, cy, m.w.min(m.h) * 0.5, self.fill(&fill), None),
             _ => shape("", "ellipse", m.x, m.y, m.w, m.h, self.fill(&fill), None),
         };
         let id = self.push(&p, main);
         self.out.node_ids.insert(p.clone(), id);
+        if st.marker.kind == "stack" && m.h > 0. {
+            let d = m.h * 0.30;
+            let y = m.bottom() - d / 2.;
+            let ink = shade(fill.as_deref().unwrap_or(&pc), -0.25);
+            let badge = self.circle(cx, y, d, Paint::solid(&ink), None);
+            self.push(&format!("{p}-number-bg"), badge);
+            let text = n.to_string();
+            let size = d * 0.58_f64.min(1.35 / text.len() as f64);
+            let ty = self.ty(size, true, if dark(&ink) { "FFFFFF" } else { "181818" });
+            let slot = Slot { rect: Rect::new(cx - d / 2., y - d / 2., d, d), text, size };
+            self.text(&format!("{p}-number"), &slot, &ty, "ctr", "ctr");
+        }
         if st.marker.kind == "ring" {
             let rings = st.marker.rings;
             let d = m.w.min(m.h);
@@ -336,7 +444,11 @@ impl Drawer<'_> {
 
         // icon slot
         if let Some(r) = &pg.icon {
-            let c = self.icon_color(&fill);
+            if st.icon.badge {
+                let surface = self.circle(r.x + r.w / 2., r.y + r.h / 2., r.w.min(r.h), Paint::solid(&pc), None);
+                self.push(&format!("{p}-disc"), surface);
+            }
+            let c = self.icon_color(pg);
             let word = self.spec.points.get(n - 1).map(|sp| sp.icon.trim().to_string()).unwrap_or_default();
             if lore_icons::exists(&word) {
                 if let Some(ic) = lore_icons::icon(&word) {
@@ -367,10 +479,17 @@ impl Drawer<'_> {
         if looks_like_id(w) { w.split_once(':').map(|x| x.1).unwrap_or(w).to_string() } else { w.to_string() }
     }
 
-    fn icon_color(&self, marker_fill: &Option<String>) -> String {
-        if self.style.icon.at == "in-marker"
-            && let Some(f) = marker_fill
-            && dark(f)
+    fn icon_color(&self, pg: &PointGeom) -> String {
+        let icon = &self.style.icon;
+        if icon.badge {
+            return if dark(&pg.color) { "FFFFFF" } else { "181818" }.into();
+        }
+        if icon.color == "point" || hex_ok(&icon.color) {
+            return pick_text(&icon.color, &pg.color, &self.style.colors.muted);
+        }
+        if icon.at == "in-marker"
+            && let Some(f) = self.marker_fill(pg)
+            && dark(&f)
         {
             return "FFFFFF".into();
         }
@@ -399,7 +518,8 @@ impl Drawer<'_> {
             let pc = pg.color.to_uppercase();
             let in_card = pg.card.is_some();
             let text_anchor = anchor_of(pg.side);
-            let text_align = if in_card || st.text.align != "left" { "ctr" } else { "l" };
+            let align = if in_card { &st.card.align } else { &st.text.align };
+            let text_align = if align != "left" { "ctr" } else { "l" };
 
             // what picture to put in the empty icon slot
             let words = self.slot_words(i);
@@ -407,7 +527,7 @@ impl Drawer<'_> {
                 && !words.is_empty()
                 && !lore_icons::exists(spec.points[i].icon.trim())
             {
-                let c = self.icon_color(&self.marker_fill(pg));
+                let c = self.icon_color(pg);
                 let slot = Slot { rect: *r, text: words, size: 7.0 * k };
                 let ty = self.ty(slot.size, false, &c);
                 self.text(&format!("{p}-icon-text"), &slot, &ty, "ctr", "ctr");
@@ -440,7 +560,9 @@ impl Drawer<'_> {
                 self.text(&format!("{p}-time"), s, &ty, "ctr", anchor);
             }
             if let Some(s) = &pg.title {
-                let c = if in_card { pick_text(&st.card.text, &pc, &ink) } else { pick_text(&st.text.title_color, &pc, &ink) };
+                let c = if in_card && !st.card.header && st.card.accent_heading {
+                    pc.clone()
+                } else if in_card { pick_text(&st.card.text, &pc, &ink) } else { pick_text(&st.text.title_color, &pc, &ink) };
                 let ty = self.ty(s.size, true, &c);
                 self.text(&format!("{p}-title"), s, &ty, text_align, text_anchor);
             }
@@ -760,11 +882,128 @@ mod tests {
     }
 
     // ── step 3 ──
+    #[test]
+    fn flags_share_the_axis_edge_and_point_at_their_own_text() {
+        let st = crate::timeline::style::parse(
+            "[axis]\nkind='band'\nweight=6\n[marker]\nkind='flag'\nsize=36\n[time]\nat='in-marker'\n[text]\nside='alternate'\n[stem]\nkind='line'\nlength=25", "flags"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        for size in [450., 780., 1000.] {
+            let t = spec();
+            let plan = crate::timeline::place::plan(&t, &st, r(0., 0., size, size / 2.));
+            let built = objects(&t, &st, &plan, &fonts(), 1);
+            assert_eq!(built.node_ids.len(), 3);
+            for (i, pg) in plan.points.iter().enumerate() {
+                let h = plan.axis.thickness / 2.;
+                let [a, b] = pg.stem.unwrap();
+                if pg.side == Side::Above {
+                    assert!((pg.marker.bottom() - plan.axis.y + h).abs() < 1e-6);
+                    assert!(b.1 < a.1 && a.1 <= pg.marker.y + 1e-6);
+                } else {
+                    assert!((pg.marker.y - plan.axis.y - h).abs() < 1e-6);
+                    assert!(b.1 > a.1 && a.1 >= pg.marker.bottom() - 1e-6);
+                }
+                assert!(built.objects.iter().any(|o| o.name.ends_with(&format!("p{}-tip", i+1))));
+            }
+        }
+    }
+
+    #[test]
+    fn bend_arms_stay_on_the_caption_side_without_moving_the_markers() {
+        let st = crate::timeline::style::parse(
+            "[axis]\nkind='bend'\nweight=4\ncolor='point'\n[marker]\nkind='circle'\nsize=42\n[text]\nside='alternate'\n[stem]\nkind='line'\nlength=28", "bend"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        let t = spec();
+        for width in [330., 660., 925.] {
+            let plan = crate::timeline::place::plan(&t, &st, r(0., 0., width, width / 2.));
+            let built = objects(&t, &st, &plan, &fonts(), 1);
+            assert_eq!(built.node_ids.len(), t.points.len());
+            for (i, pg) in plan.points.iter().enumerate() {
+                let obj = find(&built, &format!("axis-{}", i + 1));
+                let arm = &obj.frame;
+                let path = obj.kind.sp().unwrap().geom.path.as_deref().unwrap();
+                for (u, v) in lore_canvas::geom::path_vertices(path) {
+                    let x = (arm.x as f64 + u * arm.w as f64) / 12700.;
+                    let y = (arm.y as f64 + v * arm.h as f64) / 12700.;
+                    assert!((x - pg.x).hypot(y - plan.axis.y) >= pg.marker.h / 2.);
+                }
+                let y = (if pg.side == Side::Above { arm.y + arm.h } else { arm.y }) as f64;
+                assert!((y / 12700. - plan.axis.y).abs() < 0.001);
+                assert!(arm.h > 0 && arm.w > 0);
+                assert!((pg.marker.y + pg.marker.h / 2. - plan.axis.y).abs() < 1e-6);
+            }
+            assert!(has(&built, "axis-end"));
+        }
+    }
+
+    #[test]
+    fn stacked_dates_keep_the_ordinal_and_shadow_inside_the_planned_marker() {
+        let st = crate::timeline::style::parse(
+            "[axis]\nkind='joins'\n[marker]\nkind='stack'\nsize=58\n[time]\nat='in-marker'", "stack"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        let t = spec();
+        let plan = crate::timeline::place::plan(&t, &st, r(0., 0., 700., 360.));
+        let b = objects(&t, &st, &plan, &fonts(), 1);
+        for (i, pt) in plan.points.iter().enumerate() {
+            let name = format!("p{}", i + 1);
+            assert!(has(&b, &format!("{name}-number")) && has(&b, &format!("{name}-back")));
+            let badge = &find(&b, &format!("{name}-number-bg")).frame;
+            assert!(((badge.y + badge.h) as f64 / 12700. - pt.marker.bottom()).abs() < 1e-3);
+            assert_eq!(b.node_ids[&name], find(&b, &name).id);
+        }
+    }
+
+    #[test]
+    fn pin_length_changes_the_leader_and_preserves_the_marker_tip() {
+        let mut st = crate::timeline::style::parse(
+            "[marker]\nkind='circle'\nsize=40\n[stem]\nkind='pin'\nend='dot'\nweight=1", "pin"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        let t = spec();
+        for len in [10., 25., 45.] {
+            st.stem.length = len;
+            let plan = crate::timeline::place::plan(&t, &st, r(0., 0., 672., 357.));
+            let b = objects(&t, &st, &plan, &fonts(), 1);
+            assert!(has(&b, "p1-stem-end"));
+            let height = |part| find(&b, part).frame.h as f64 / 12700.;
+            assert!((height("p1-stem") - 16. * plan.scale).abs() < 0.001);
+            assert!((height("p1-leader") - len * plan.scale).abs() < 0.001);
+        }
+    }
+
     fn card_plan() -> Plan {
         let mut pl = plan();
         pl.points[0].card = Some(r(60.0, 120.0, 80.0, 60.0));
         pl.points[0].card_header = Some(r(60.0, 120.0, 80.0, 16.0));
         pl
+    }
+
+    #[test]
+    fn leading_rule_is_independent_of_card_fill() {
+        let mut st = Style::default();
+        assert!(!has(&draw(&st, &card_plan()), "p1-card-rule"));
+        st.card.leading_rule = 1.;
+        st.card.tint = 1.;
+        let b = draw(&st, &card_plan());
+        assert!(has(&b, "p1-card-rule"));
+        assert_eq!(fill_hex(find(&b, "p1-card-pin")), "112233");
+    }
+
+    #[test]
+    fn tinted_cards_keep_their_original_outline_and_header() {
+        let mut st = Style::default();
+        st.card.tint = 0.8;
+        st.card.outline = 1.3;
+        let b = draw(&st, &card_plan());
+        let card = find(&b, "p1-card");
+        assert_eq!(fill_hex(card), shade("112233", 0.8));
+        assert_eq!(sp(card).line.as_ref().unwrap().color, "112233");
+        assert_eq!(fill_hex(find(&b, "p1-card-head")), shade("112233", -0.25));
+        assert!(super::super::style::check(&mut st).is_empty());
+        st.card.tint = 100.;
+        assert!(!super::super::style::check(&mut st).is_empty());
     }
 
     #[test]
@@ -841,6 +1080,24 @@ mod tests {
         }
         assert!(!has(&b, "p1-icon-text"));
         assert!(b.warnings.is_empty());
+    }
+
+    #[test]
+    fn milestone_ink_survives_palette_changes_and_badges_keep_contrast() {
+        let mut st = crate::timeline::style::parse("[icon]\nat='with-text'\ncolor='point'", "ink").unwrap();
+        assert!(st.cannot.is_empty());
+        let mut pl = plan();
+        pl.points[0].icon = Some(r(60., 40., 28., 28.));
+        for (ink, contrast) in [("182534", "FFFFFF"), ("FFF1D0", "181818")] {
+            pl.points[0].color = ink.into();
+            for badge in [false, true] {
+                st.icon.badge = badge;
+                let b = draw(&st, &pl);
+                assert_eq!(has(&b, "p1-disc"), badge);
+                let outline = sp(find(&b, "p1-icon")).line.as_ref().unwrap();
+                assert_eq!(outline.color, if badge { contrast } else { ink });
+            }
+        }
     }
 
     #[test]

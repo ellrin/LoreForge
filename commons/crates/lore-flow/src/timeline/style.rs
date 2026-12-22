@@ -61,6 +61,7 @@ pub fn check(style: &mut Style) -> Vec<String> {
     one_of("text.first", &style.text.first, &FIRST);
     one_of("text.align", &style.text.align, &can::ALIGN);
     one_of("text.rule", &style.text.rule, &can::RULE);
+    one_of("card.align", &style.card.align, &can::ALIGN);
     one_of("stem.kind", &style.stem.kind, &can::STEM);
     one_of("stem.end", &style.stem.end, &can::STEM_END);
     one_of("icon.at", &style.icon.at, &can::ICON_AT);
@@ -74,8 +75,9 @@ pub fn check(style: &mut Style) -> Vec<String> {
             out.push(format!("{key} = \"{value}\""));
         }
     };
+    colour("icon.color", &style.icon.color, &["point", "auto"]);
     colour("axis.color", &style.axis.color, &["point"]);
-    colour("marker.fill", &style.marker.fill, &["point", "paper"]);
+    colour("marker.fill", &style.marker.fill, &["point", "paper", "none"]);
     colour("marker.line", &style.marker.line, &["point", "paper", "none"]);
     colour("time.color", &style.time.color, &["point"]);
     colour("text.title_color", &style.text.title_color, &["point"]);
@@ -115,11 +117,22 @@ pub fn check(style: &mut Style) -> Vec<String> {
     not_negative("marker.line_weight", style.marker.line_weight);
     not_negative("marker.radius", style.marker.radius);
     not_negative("card.radius", style.card.radius);
+    not_negative("card.outline", style.card.outline);
+    not_negative("card.leading_rule", style.card.leading_rule);
+    not_negative("card.gap", style.card.gap);
     not_negative("card.pad", style.card.pad);
     not_negative("text.width", style.text.width);
 
     for key in style.other.keys() {
         out.push(format!("{key}: not drawn yet"));
+    }
+    for n in &style.stem.offsets {
+        if !(-0.5..=0.5).contains(n) {
+            out.push(format!("stem.offsets = {n}"));
+        }
+    }
+    if !(0.0..=1.0).contains(&style.card.tint) {
+        out.push(format!("card.tint = {}", style.card.tint));
     }
     style.cannot = out;
     style.cannot.clone()
@@ -207,8 +220,8 @@ mod tests {
         let s = parse("[axis]\nkind = \"spiral\"\ndash = \"wavy\"\n[text]\nfirst = \"left\"\n", "x").unwrap();
         assert_eq!(s.axis.kind, "spiral");
         assert_eq!(s.cannot, vec!["axis.kind = \"spiral\"", "axis.dash = \"wavy\"", "text.first = \"left\""]);
-        let s = parse("spacing = \"date\"", "x").unwrap();
-        assert_eq!(s.cannot, vec!["spacing = \"date\""]);
+        let s = parse("spacing = \"unsupported\"", "x").unwrap();
+        assert_eq!(s.cannot, vec!["spacing = \"unsupported\""]);
     }
 
     #[test]

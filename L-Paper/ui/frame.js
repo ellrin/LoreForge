@@ -254,6 +254,7 @@ const PCFrame = (() => {
     LoreMakeDeck.mount({
       before: "header.top .slot-primary #actDraft",
       key: "pc.todeck",
+      documentId: () => typeof state === "undefined" ? null : (state.paper?.path ?? state.paper?.name),
       source: async ({ check }) => {
         if (typeof state === "undefined" || !state.paper) return null;
         if (check) return true;

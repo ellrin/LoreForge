@@ -24,13 +24,24 @@
 pub mod art;
 #[cfg(feature = "web")]
 pub mod assist;
+mod branches;
 pub mod build;
 pub mod chart;
+pub mod contracts;
 #[cfg(feature = "web")]
 pub mod discuss;
 pub mod dsl;
 pub mod figure;
+pub mod grammar;
+#[cfg(feature = "web")]
+pub mod fit;
 pub mod icons;
+#[cfg(feature = "web")]
+mod indexed;
+#[cfg(feature = "web")]
+mod motif;
+#[cfg(feature = "web")]
+mod review;
 pub mod knowledge;
 pub mod finish;
 pub mod layout;
@@ -52,7 +63,11 @@ pub mod pptx;
 pub mod preview;
 pub mod route;
 pub mod sheet;
+#[cfg(feature = "web")]
+mod result_pair;
+mod direction;
 pub mod spec;
+pub mod story;
 pub mod text;
 pub mod theme;
 pub mod timeline;
@@ -114,6 +129,9 @@ fn with_layer_classes(g: &Graph) -> Graph {
 /// A drawn figure with the layout and routes it was built from.
 #[derive(Debug, Clone)]
 pub struct Figure {
+    /// None for ordinary layouts, Some(false) for a failed measured layout.
+    /// Keep the fallback drawable so the author can fix or detach the template.
+    pub composition_applied: Option<bool>,
     pub layout: Layout,
     pub routes: Vec<Route>,
     pub built: Built,
@@ -212,7 +230,14 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
     let size = |src: &str| d.pictures.and_then(|f| f(src)).and_then(|b| pptx::image_size(&b));
     let grown;
     let mut layout;
-    let g = if let Some((gg, lay)) = d.options.page.as_ref().and_then(|f| on_page(g, d, f, &vars, &size)) {
+    let composed = d.options.composition.as_ref().and_then(|plan| {
+        plan.layout(g, &d.options, &d.theme, &vars, &d.library, &size)
+    });
+    let composition_applied = d.options.composition.as_ref().map(|_| composed.is_some());
+    let g = if let Some(lay) = composed {
+        layout = lay;
+        g
+    } else if let Some((gg, lay)) = d.options.page.as_ref().and_then(|f| on_page(g, d, f, &vars, &size)) {
         // made for a page: measured and placed on the baseplate, which also sizes the pictures
         grown = gg;
         layout = lay;
@@ -229,6 +254,8 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
             None => g,
         }
     };
+    let fitted = layout::fit_braces(g, &mut layout, &d.options);
+    let g = fitted.as_ref().unwrap_or(g);
     let routes = route::route(g, &layout);
     // a line may run outside the blocks' box (round a block that was moved to the edge): the
     // figure's bounds hold every line, so no preview or picture cuts one off
@@ -261,5 +288,5 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
             layout.bounds = layout.bounds.union(&Rect::new(lr[0], lr[1], lr[2], lr[3]));
         }
     }
-    Ok(Figure { layout, routes, built })
+    Ok(Figure { layout, routes, built, composition_applied })
 }

@@ -112,6 +112,26 @@
     const u = new URL(path, "http://x");
     const p = u.pathname.split("/").filter(Boolean);
     const c = parseCat(u.searchParams.get("cat"));
+    if (method === "GET" && p[1] === "search" && u.searchParams.has("folder_of")) {
+      const index = byId.get(u.searchParams.get("folder_of"));
+      const depth = Number(u.searchParams.get("folder_up") || 0);
+      let folder = items[index]?.sensitive ? null : extra[index]?.folder;
+      if (folder && depth) {
+        const parts = folder.split("/");
+        folder = depth < parts.length ? parts.slice(0,-depth).join("/") : null;
+      }
+      const dirs = new Map();
+      if (folder && !u.searchParams.get("q") && !u.searchParams.get("cat")) items.forEach((it,i) => {
+        const name = extra[i].folder;
+        if (it.sensitive || !name.startsWith(folder + "/")) return;
+        const [first,...rest] = name.slice(folder.length+1).split("/");
+        if (!dirs.has(first)) dirs.set(first,{ name:first, id:it.id, location:0, up:rest.length });
+      });
+      const terms = (u.searchParams.get("q") || "").toLowerCase().split(/\s+/);
+      const rows = items.filter((it, i) => folder && !it.sensitive && extra[i].folder === folder &&
+        matches(i, c) && terms.every(t => it.name.toLowerCase().includes(t)));
+      return { total: rows.length, items: rows.slice(0, 24).map(item => ({ item, via: ["folder"] })), facets: [], folders: [...dirs.values()] };
+    }
     if (method === "GET" && p[1] === "files" && !p[2]) return items;
     if (method === "GET" && p[1] === "files") {
       const i = byId.get(p[2]); if (i == null) throw new Error("找不到這個項目");

@@ -77,7 +77,8 @@ fn write_todo_md(paper_dir: &Path, list: &TodoList) -> Result<PathBuf, String> {
     } else {
         m.key_value
     };
-    let md = todos::export_markdown(&title, list);
+    let mut md = todos::export_markdown(&title, list);
+    md.push_str(&crate::draft::metrics::markdown(paper_dir, m.journal.as_deref()));
     let out = paper_dir.join("experiment_todo.md");
     pc_core::paper::write_atomic(&out, &md).map_err(|e| e.to_string())?;
     Ok(out)

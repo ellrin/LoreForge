@@ -15,6 +15,7 @@
 //! frame has equal room above and below the body so the side sites are on
 //! the body's centre line; in a top-down panel the frame is tight.
 
+pub(crate) mod parts;
 use std::collections::BTreeMap;
 
 use lore_canvas::{ConnObj, Emu, Frame, Geom, GroupObj, Kind, Object, Paint, SpObj, Stroke};
@@ -709,6 +710,16 @@ impl Ctx<'_> {
         let f = &self.theme.font;
         Type { font: f.family.clone(), ea_font: f.ea.clone(), math_font: f.math.clone(), size: f.size * scale * self.k, bold, italic: false, color: color.to_uppercase() }
     }
+    /// Design points before fitting the drawing to the page. A local size
+    /// replaces the inherited preset while keeping its typeface and colour.
+    fn block_type(&self, node: &Node, color: &str) -> Type {
+        let scale = if node.flag("small") { self.theme.font.small_scale } else { 1. };
+        let mut ty = self.ty(scale, node.flag("bold"), color);
+        if let Some(pt) = node.num("text_pt").filter(|v| (1.0..=144.0).contains(v)) {
+            ty.size = self.s(pt);
+        }
+        ty
+    }
     /// Captions, sizes, line labels, legend.
     pub(crate) fn small(&self, color: &str) -> Type {
         let f = &self.theme.font;
@@ -747,7 +758,8 @@ impl Ctx<'_> {
 pub(crate) fn hex_param(n: &Node, k: &str) -> Option<String> {
     let v = n.str(k)?;
     let v = v.trim_start_matches('#');
-    (v == "none" || (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))).then(|| v.to_uppercase())
+    if v == "none" { return Some(v.into()); }
+    (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit())).then(|| v.to_ascii_uppercase())
 }
 
 struct Style {
@@ -757,9 +769,13 @@ struct Style {
 }
 
 fn style(n: &Node, cx: &Ctx) -> Style {
-    let r = cx.theme.role(n.role_or_default());
+    node_style(n, cx.theme)
+}
+
+fn node_style(n: &Node, theme: &Theme) -> Style {
+    let r = theme.role(n.role_or_default());
     // a node's own colour, then the theme's colour for this kind of module, then the role's
-    let m = cx.theme.modules.get(&n.module);
+    let m = theme.modules.get(&n.module);
     let pick = |param: &str, kind: Option<&String>, role: &String| hex_param(n, param).or_else(|| kind.cloned()).unwrap_or_else(|| role.clone());
     Style {
         fill: pick("fill", m.and_then(|m| m.fill.as_ref()), &r.fill),
@@ -795,7 +811,7 @@ pub(crate) fn round_adj(sp: &mut Object, radius: f64) {
 
 fn gen_box(n: &Node, cx: &Ctx) -> Core {
     let mut f = crate::finish::Finish::of(n, cx.theme);
-    let ty = cx.ty(1.0, n.flag("bold"), &f.text);
+    let ty = cx.block_type(n, &f.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let lh = ty.size * 1.25;
@@ -870,7 +886,7 @@ fn gen_op(n: &Node, cx: &Ctx) -> Core {
 
 fn gen_loss(n: &Node, cx: &Ctx) -> Core {
     let mut f = crate::finish::Finish::of(n, cx.theme);
-    let ty = cx.ty(1.0, false, &f.text);
+    let ty = cx.block_type(n, &f.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let named = style_name(n, cx.theme);
@@ -911,7 +927,7 @@ fn gen_loss(n: &Node, cx: &Ctx) -> Core {
 
 fn gen_label(n: &Node, cx: &Ctx) -> Core {
     let st = style(n, cx);
-    let ty = cx.ty(if n.flag("small") { cx.theme.font.small_scale } else { 1.0 }, n.flag("bold"), &st.text);
+    let ty = cx.block_type(n, &st.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let (w, h) = (tw + cx.s(6.0), lines as f64 * ty.size * 1.25 + cx.s(2.0));
@@ -962,11 +978,30 @@ fn picture(name: &str, look: &str, x: f64, y: f64, w: f64, h: f64, outline: &str
             }
         }
     }
+    // Stable slot numbers are independent of the number of decorative
+    // elements. Saved modules can use the same names for their own slots.
+    let slot = match name {
+        "" | "input" => Some(1),
+        "output" => Some(2),
+        _ => name.strip_prefix('p').and_then(|i| i.parse::<u8>().ok()).and_then(|i| i.checked_add(1)),
+    };
+    if let Some(i) = slot {
+        for (part, o) in v.iter_mut().enumerate() {
+            o.name = if part == 0 { format!("photo:{i}") } else { format!("photo:{i}:{}", o.name) };
+        }
+    }
     v
 }
 
+fn print_art(n: &Node, cx: &Ctx) -> f64 {
+    if n.num("w").is_some() || n.num("h").is_some() || n.num("size").is_some() {
+        return 1.;
+    }
+    cx.theme.print_art.unwrap_or(1.)
+}
+
 fn pic_size(n: &Node, cx: &Ctx, default: f64) -> (f64, f64) {
-    let s = n.num("size").unwrap_or(default);
+    let s = n.num("size").unwrap_or(default * print_art(n,cx));
     (cx.s(n.num("w").unwrap_or(s)), cx.s(n.num("h").unwrap_or(s)))
 }
 
@@ -993,7 +1028,7 @@ fn photo(name: &str, src: &str, x: f64, y: f64, w: f64, h: f64, outline: &str, l
 /// Box of a picture node: `w`/`h` (cropping), or `size` as the longer side of
 /// the picture's own proportions.
 fn photo_size(n: &Node, cx: &Ctx, src: &str, default: f64) -> (f64, f64) {
-    let s = n.num("size").unwrap_or(default);
+    let s = n.num("size").unwrap_or(default * print_art(n,cx));
     match ((cx.image_size)(src), n.num("w"), n.num("h")) {
         (Some((pw, ph)), None, None) if pw > 0 && ph > 0 => {
             let r = (pw as f64 / ph as f64).clamp(0.4, 2.5);
@@ -1048,14 +1083,31 @@ fn gen_icon(n: &Node, cx: &Ctx) -> Core {
 /// A chart from the plotting tool ([`crate::chart`]); a dashed slot when it has none to draw.
 fn gen_chart(n: &Node, cx: &Ctx) -> Core {
     let ink = hex_param(n, "line").unwrap_or_else(|| cx.theme.colors.ink.clone());
-    let (w, h) = (cx.s(n.num("w").unwrap_or(84.0)), cx.s(n.num("h").unwrap_or(56.0)));
-    let mut objs = crate::chart::objects_with(&n.params, w, h, &ink, cx.k, None);
+    let detail = n.num("_print_chart").filter(|v| (1.0..=3.0).contains(v)).unwrap_or(1.0);
+    let (w, h) = (cx.s(n.num("w").unwrap_or(84.0 * detail)), cx.s(n.num("h").unwrap_or(56.0 * detail)));
+    let mut objs = crate::chart::objects_with(&n.params, w, h, &ink, cx.k * detail, None);
     if objs.is_empty() {
         let mut st = Stroke::new(&ink, 0.75 * cx.k);
         st.dash = "sysDash".into();
         objs.push(shape("chart", "rect", 0.0, 0.0, w, h, Paint::None, Some(st)));
     }
-    Core { w, h, objs, single: false, ellipse: false, label: LabelPos::Below, ..Default::default() }
+    // A relationship to a whole series must not point to an arbitrary
+    // bar. Draw a visible group bracket on its own reserved strip, retaining
+    // the native chart, scale, data labels and axis geometry beneath it.
+    let mut height = h;
+    if n.str("bracket") == Some("top") && n.str("chart") == Some("bars") {
+        let pen = cx.s(n.num("line_w").filter(|w| *w > 0.).unwrap_or(cx.theme.node.line_w));
+        let tick = cx.s(cx.theme.space.pad * 0.35).min(w * 0.1);
+        let strip = tick * 2. + pen;
+        for o in &mut objs { o.frame.y += emu(strip); }
+        let line = Stroke::new(&ink, pen);
+        let (x0, x1) = (tick, w - tick);
+        objs.push(seg("group-span", (x0, 0.), (x1, 0.), line.clone()));
+        objs.push(seg("group-start", (x0, 0.), (x0, tick), line.clone()));
+        objs.push(seg("group-end", (x1, 0.), (x1, tick), line));
+        height += strip;
+    }
+    Core { w, h: height, objs, single: false, ellipse: false, label: LabelPos::Below, ..Default::default() }
 }
 
 fn gen_image_stack(n: &Node, cx: &Ctx) -> Core {
@@ -1077,11 +1129,21 @@ fn gen_image_stack(n: &Node, cx: &Ctx) -> Core {
     let look = n.str("look").unwrap_or("photo");
     let named = style_name(n, cx.theme);
     let one = |i: usize, x: f64, y: f64, w: f64, h: f64, detail: bool, objs: &mut Vec<Object>| match srcs.get(i) {
-        Some(src) => objs.push(photo(&format!("p{i}"), src, x, y, w, h, &outline, lw, cx)),
-        None => objs.extend(picture(&format!("p{i}"), look, x, y, w, h, &outline, lw, cx, detail)),
+        Some(src) if !src.is_empty() => objs.push(photo(&format!("p{i}"), src, x, y, w, h, &outline, lw, cx)),
+        _ => objs.extend(picture(&format!("p{i}"), look, x, y, w, h, &outline, lw, cx, detail)),
     };
     let mut objs = Vec::new();
     match named.as_str() {
+        "gallery" => {
+            // A finite comparison, not an abbreviated sequence. Empty
+            // positions stay replaceable if only some sources are available.
+            let slots = count.max(n.num("n").unwrap_or(2.).clamp(2., 8.) as usize);
+            let gap = cx.s(n.num("gap").unwrap_or(4.).max(0.));
+            for i in 0..slots {
+                one(i, i as f64 * (w + gap), 0., w, h, true, &mut objs);
+            }
+            Core { w: slots as f64 * (w + gap) - gap, h, objs, label: LabelPos::Above, ..Default::default() }
+        }
         "film" => {
             // frames on a strip with sprocket holes: a video
             let (fw, fh, gap, rim) = (w * 0.62, h * 0.62, cx.s(3.0), cx.s(6.0));
@@ -1125,7 +1187,8 @@ fn gen_image_stack(n: &Node, cx: &Ctx) -> Core {
             // back to front: the front picture is bottom-left
             for i in 0..count {
                 let back = (count - 1 - i) as f64;
-                one(i, back * off, total - back * off, w, h, i == count - 1, &mut objs);
+                let x = if n.str("fan") == Some("right") { i as f64 * off } else { back * off };
+                one(i, x, total - back * off, w, h, i == count - 1, &mut objs);
             }
             Core { w: w + total, h: h + total, objs, label: LabelPos::Below, ..Default::default() }
         }
@@ -1174,17 +1237,28 @@ fn gen_feature_stack(n: &Node, cx: &Ctx) -> Core {
             objs.push(poly("side", &[(fw, dy), (fw + dx, 0.0), (fw + dx, fh), (fw, fh + dy)], true, p, s));
             let (p, s) = fa(0.0);
             objs.push(shape("front", "rect", 0.0, dy, fw, fh, p, s));
-            let ty = cx.small(&cx.theme.colors.muted);
-            let mut ty = ty;
+            let mut ty = cx.small(&cx.theme.colors.muted);
             ty.size *= 0.85;
-            let (o, _, th) = cx.text("H", "$H$", &ty, -cx.s(4.0), dy + fh / 2.0 - ty.size * 0.62);
-            objs.push(o);
-            let (o, _, _) = cx.text("W", "$W$", &ty, fw / 2.0, dy + fh + cx.s(0.5));
-            objs.push(o);
-            let (o, _, _) = cx.text("C", "$C$", &ty, fw + dx * 0.5 + cx.s(5.0), fh + dy * 0.3);
-            objs.push(o);
-            let _ = th;
-            Core { w: fw + dx, h: fh + dy, objs, label: LabelPos::Below, ..Default::default() }
+            let (w, h, gap) = (fw + dx, fh + dy, cx.s(1.0));
+            // Keep the dimension letters clear of the centre-line ports.
+            let (mut height, tw, th) = cx.text("H", "$H$", &ty, 0.0, 0.0);
+            height.frame.x = emu(-tw - gap);
+            height.frame.y = emu(h * 0.5 - th - gap);
+            let (mut width, tw, _) = cx.text("W", "$W$", &ty, fw * 0.5, h + gap);
+            width.frame.x = width.frame.x.min(emu(w * 0.5 - tw - gap));
+            let (mut channels, _, _) = cx.text("C", "$C$", &ty, 0.0, fh + dy * 0.5 + gap);
+            channels.frame.x = emu(fw + dx * 0.5 + gap);
+            objs.extend([height, width, channels]);
+            // Reserve space for labels in the layout and SVG, while keeping the
+            // attachment rectangle on the original tensor faces.
+            let bounds = lore_canvas::geom::bounds(objs.iter().map(|o| &o.frame));
+            let side = (-bounds.x).max(bounds.x + bounds.w - emu(w)).max(0);
+            for o in &mut objs {
+                o.frame.x += side;
+                o.frame.y -= bounds.y;
+            }
+            let art = (side as f64 / EMU_PT, -bounds.y as f64 / EMU_PT, w, h);
+            Core { w: w + 2.0 * art.0, h: bounds.h as f64 / EMU_PT, objs, art: Some(art), label: LabelPos::Below, ..Default::default() }
         }
         "grid" => {
             // the front map shows its pixels
@@ -1288,11 +1362,23 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
         layers = vec!["Conv".into(), "Conv".into(), "Conv".into()];
     }
     let st = style(n, cx);
-    let ty = cx.small(&st.text);
-    let bw = n.num("bar_w").map(|v| cx.s(v)).unwrap_or(ty.size * 1.25 + cx.s(5.0));
-    let gap = cx.s(n.num("gap").unwrap_or(4.0));
+    let mut ty = cx.small(&st.text);
+    if let Some(pt) = n.num("text_pt").filter(|v| (1.0..=144.0).contains(v)) {
+        ty.size = cx.s(pt);
+    }
+    // The label is rotated. Its line height sets the minimum bar width,
+    // and its advance plus end padding sets the minimum bar height.
+    let requested = n.num("bar_w").map(|v| cx.s(v)).unwrap_or(ty.size * 1.25 + cx.s(5.0));
+    let bw = requested.max(ty.size * 1.2);
+    let mut gap = cx.s(n.num("gap").unwrap_or(4.0)).max(0.);
+    if bw > requested && layers.len() > 1 {
+        // Use spare space inside the group before moving adjacent nodes.
+        let count = layers.len() as f64;
+        gap = (gap - (bw - requested) * count / (count - 1.)).max(gap.min(cx.s(cx.theme.node.line_w * 2.)));
+    }
     let longest = layers.iter().map(|l| text::width(&cx.vars.resolve(l), ty.size)).fold(0.0, f64::max);
-    let full = n.num("bar_h").map(|v| cx.s(v)).unwrap_or((longest + cx.s(12.0)).max(cx.s(52.0)));
+    let inset = ty.size.max(cx.s(6.));
+    let full = n.num("bar_h").map(|v| cx.s(v)).unwrap_or((longest + cx.s(12.0)).max(cx.s(52.0))).max(longest + inset);
     let taper = n.flag("taper");
     let solid = n.flag("solid");
     // the figure's classes in order (draw() hands them in), so a kind of layer has one colour everywhere
@@ -1304,7 +1390,11 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
     // the bars' own colours, in order; a shorter list repeats its last
     let own: Vec<String> = n.list("colors");
     let filled = n.flag("filled");
+    // A list describes independent paths at the three non-corner side
+    // sites. A scalar retains the original single centre line.
+    let channels = n.params.get("through").and_then(Value::as_array);
     let through = match n.params.get("through") {
+        Some(Value::Array(_)) => None,
         Some(Value::Bool(true)) => Some(cx.theme.colors.ink.clone()),
         Some(Value::Bool(false)) | None => None,
         Some(v) => {
@@ -1348,7 +1438,7 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
             legend.push(crate::art::Swatch { key: format!("bars:{cls}"), label: cls.clone(), color: colour.clone() });
         }
         // tapering keeps room for the name
-        let h = if taper { (full * (1.0 - 0.4 * i as f64 / (count.max(2) - 1) as f64)).max(text::width(&cx.vars.resolve(name), ty.size) + cx.s(6.0)) } else { full };
+        let h = if taper { (full * (1.0 - 0.4 * i as f64 / (count.max(2) - 1) as f64)).max(text::width(&cx.vars.resolve(name), ty.size) + inset) } else { full };
         let x = i as f64 * (bw + gap);
         let mut fill = if solid { paint(&shade(&colour, 0.7), 1.0) } else { paint(&cx.theme.colors.paper, 1.0) };
         let mut edge = colour.clone();
@@ -1359,7 +1449,7 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
             }
         }
         let mut o = shape(&format!("bar{i}"), "rect", x, (full - h) / 2.0, bw, h, fill, stroke(&edge, (cx.theme.node.line_w * 1.5) * cx.k));
-        if through.is_some() {
+        if through.is_some() || channels.is_some() {
             // the text goes over the line, in a shape of its own
             let mut t = shape(&format!("bartext{i}"), "rect", x, (full - h) / 2.0, bw, h, Paint::None, None);
             cx.put_text(&mut t, name, &ty, true);
@@ -1376,9 +1466,55 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
         // beneath the bars (they are opaque): it shows in the gaps between them and never runs
         // over a bar's name
         objs.insert(0, seg("through", (0.0, full / 2.0), (width, full / 2.0), st));
-        objs.extend(texts);
     }
-    Core { w: width, h: full, objs, single: false, ellipse: false, label: LabelPos::Above, legend, ..Default::default() }
+    objs.extend(texts);
+    // Optional envelope is part of the measured network, so labels stay
+    // above the boundary and all connectors terminate at its outer edge.
+    let pad = cx.s(n.num("enclosure").unwrap_or(0.).clamp(0., 48.));
+    if pad > 0. {
+        for o in &mut objs {
+            o.frame.x += emu(pad);
+            o.frame.y += emu(pad);
+        }
+        objs.insert(0, shape("outline", "rect", 0., 0., width + 2.*pad, full + 2.*pad, Paint::None,
+            stroke(&cx.theme.colors.ink, cx.s(cx.theme.node.line_w * 1.8))));
+    }
+    if let Some(tracks) = channels {
+        // Work in the final frame, including the envelope. A path behind
+        // an opaque layer shows only in the gaps, never over the words.
+        let (w, h) = (width + 2. * pad, full + 2. * pad);
+        let down = n.params.get("through_down").and_then(Value::as_u64);
+        if tracks.len() != 3 || n.params.contains_key("through_down") && !matches!(down, Some(1..=3)) {
+            warn.push(format!("{}: through 需要三個側邊位置，底部轉出位置須為 1 到 3", n.id));
+        } else {
+            let mut paths = Vec::new();
+            for (i, value) in tracks.iter().enumerate() {
+                let slot = i + 1;
+                let color = value.as_str().unwrap_or_default();
+                if color == "_" {
+                    continue;
+                }
+                let Some((_, ink)) = cx.theme.tint(color) else {
+                    warn.push(format!("{}: through 第 {slot} 條路徑的顏色無效", n.id));
+                    continue;
+                };
+                let mut line = Stroke::new(&ink, cx.s(cx.theme.node.line_w).max(0.5));
+                line.dash = "dash".into();
+                let fraction = slot as f64 / 4.;
+                let y = h * fraction;
+                let turn = down == Some(slot as u64);
+                let x = if turn { w * fraction } else { w };
+                paths.push(seg(&format!("through{slot}"), (0., y), (x, y), line.clone()));
+                if turn {
+                    paths.push(seg(&format!("through{slot}-exit"), (x, y), (x, h), line));
+                }
+            }
+            // The frame is the background for these internal paths.
+            let first_layer = usize::from(pad > 0.);
+            objs.splice(first_layer..first_layer, paths);
+        }
+    }
+    Core { w: width + 2.*pad, h: full + 2.*pad, objs, single: false, ellipse: false, label: LabelPos::Above, legend, ..Default::default() }
 }
 
 /// Block sizes (thickness, height, depth) of a cuboid sequence.
@@ -1546,7 +1682,7 @@ pub fn generator_styles(kind: &str) -> &'static [&'static str] {
         "encoder" | "decoder" | "autoencoder" | "nn" => crate::art::styles(kind),
         "brace" => &["curly", "bracket", "paren", "angle", "dimension"],
         "feature-stack" => &["offset", "3d", "cube", "grid", "row"],
-        "image-stack" => &["stack", "film", "mosaic", "row"],
+        "image-stack" => &["stack", "film", "mosaic", "row", "gallery"],
         "loss" => &["plain", "box", "circle"],
         "op" => &["circle", "box", "plain"],
         "box" => &["rect", "trapezoid", "parallelogram", "hexagon", "ellipse", "can"],
@@ -1747,6 +1883,15 @@ fn restyle(o: &mut Object, theme: &Theme) {
     }
 }
 
+fn saved<'a>(n: &Node, theme: &Theme, lib: &'a Library) -> Option<&'a ModuleTemplate> {
+    let which = style_name(n, theme);
+    match lib.templates.get(&n.module) {
+        Some(styles) if !which.is_empty() => styles.get(&which),
+        Some(_) if !crate::spec::MODULES.iter().any(|(m, _)| *m == n.module) => lib.get(&n.module, ""),
+        _ => None,
+    }
+}
+
 fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) -> Core {
     let st = style(n, cx);
     // the layer types a saved drawing names go into the colour legend, as when it was drawn
@@ -1770,10 +1915,12 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
     let mut v = t.objects.clone();
     substitute(&mut v, &st, cx.theme);
     let mut objs: Vec<Object> = serde_json::from_value(v).unwrap_or_default();
+    let edited = n.params.keys().any(|k| k.starts_with("part.")).then(|| parts::prefix(t));
+    if let Some(key) = &edited { parts::paint(&mut objs, n, key); }
     let mut drawn = false;
     let label = cx.vars.resolve(&n.label);
     // the label goes in once the drawing has its final size, so it can break to fit its part
-    fn fill_label(o: &mut Object, sx: f64, label: &str, cx: &Ctx, drawn: &mut bool) {
+    fn fill_label(o: &mut Object, sx: f64, label: &str, size: Option<f64>, cx: &Ctx, drawn: &mut bool) {
         let room = part_room(o, sx);
         match &mut o.kind {
             Kind::Text(sp) | Kind::Shape(sp) => {
@@ -1784,8 +1931,8 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
                     while pi < tb.paras.len() {
                         if let Some(i) = tb.paras[pi].runs.iter().position(|r| r.text.trim() == "{{label}}") {
                             let l = &tb.paras[pi].runs[i].look;
-                            let ty = Type { font: l.font.clone(), ea_font: l.ea_font.clone(), math_font: cx.theme.font.math.clone(), size: l.size, bold: l.bold, italic: l.italic, color: l.color.clone() };
-                            let lines: Vec<Vec<lore_canvas::Run>> = word_lines(label, ty.size, room)
+                            let ty = Type { font: l.font.clone(), ea_font: l.ea_font.clone(), math_font: cx.theme.font.math.clone(), size: size.map_or(l.size, |pt| pt / sx), bold: l.bold, italic: l.italic, color: l.color.clone() };
+                            let lines: Vec<Vec<lore_canvas::Run>> = word_lines(label, size.unwrap_or(ty.size), room)
                                 .iter()
                                 .map(|line| {
                                     let (rs, m) = text::runs(line, &ty, cx.vars, cx.math);
@@ -1804,7 +1951,7 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
             }
             Kind::Group(g) => {
                 let k = group_scale(o.frame.w, g.ch.w, sx);
-                g.children.iter_mut().for_each(|c| fill_label(c, k, label, cx, drawn))
+                g.children.iter_mut().for_each(|c| fill_label(c, k, label, size, cx, drawn))
             }
             _ => {}
         }
@@ -1829,7 +1976,7 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
         (Some(a), None, _) => (a / t.w, a / t.w),
         (None, Some(b), _) => (b / t.h, b / t.h),
         (None, None, Some(z)) => (z / t.w.max(t.h), z / t.w.max(t.h)),
-        _ => (1.0, 1.0),
+        _ => (print_art(n,cx), print_art(n,cx)),
     };
     if (gx - 1.0).abs() > 1e-6 || (gy - 1.0).abs() > 1e-6 {
         let (gx, gy) = (gx.clamp(0.2, 8.0), gy.clamp(0.2, 8.0));
@@ -1843,17 +1990,18 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
     // the block's own words in place of the drawing's fixed ones
     let texts: Vec<String> = n.list("texts");
     let named: Vec<(String, String)> = n.params.iter().filter_map(|(k, v)| k.strip_prefix("text.").map(|name| (name.to_string(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))).collect();
-    if !texts.is_empty() || !named.is_empty() {
+    if !texts.is_empty() || !named.is_empty() || edited.is_some() {
         let mut seen = 0usize;
         for o in objs.iter_mut() {
-            replace_fixed(o, 1.0, &texts, &named, &mut seen, &[], cx);
+            replace_fixed(o, 1.0, &texts, &named, &mut seen, &[], cx, edited.as_deref().map(|key| (n, key)));
         }
         if texts.len() > seen {
             warn.push(format!("{}: 這個積木只有 {} 處文字", n.id, seen));
         }
     }
+    let label_size = n.num("text_pt").filter(|v| (1.0..=144.0).contains(v)).map(|pt| cx.s(pt));
     for o in objs.iter_mut() {
-        fill_label(o, 1.0, &label, cx, &mut drawn);
+        fill_label(o, 1.0, &label, label_size, cx, &mut drawn);
     }
     let node_dash = n.str("dash").and_then(crate::finish::parse_dash);
     let node_alpha = n.num("alpha").map(|a| a.clamp(0.05, 1.0));
@@ -2066,8 +2214,21 @@ fn word_lines(s: &str, size: f64, room: Option<f64>) -> Vec<String> {
         if !cur.is_empty() {
             words.push(cur);
         }
+        // Join operands before the greedy pass so the line can break
+        // *before* an entire expression even when its first token would fit.
+        let mut groups: Vec<String> = Vec::new();
+        for word in words {
+            if let Some(last) = groups.last_mut()
+                && text::joined_at_space(last, &word)
+            {
+                last.push(' ');
+                last.push_str(&word);
+            } else {
+                groups.push(word);
+            }
+        }
         let mut row = String::new();
-        for w in words {
+        for w in groups {
             if row.is_empty() {
                 row = w;
                 continue;
@@ -2129,7 +2290,7 @@ fn own_words(w: &str) -> Option<&str> {
 /// (a run that is not `{{label}}` and not blank) takes `texts[seen]`, and the first fixed text
 /// of an object (or group) named in `named` takes that name's words.
 /// Words given with `\\` or wider than their part break into lines as a label does.
-fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, String)], seen: &mut usize, above: &[String], cx: &Ctx) {
+fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, String)], seen: &mut usize, above: &[String], cx: &Ctx, edited: Option<(&Node, &str)>) {
     let mut path: Vec<String> = above.to_vec();
     path.push(o.name.clone());
     let room = part_room(o, sx);
@@ -2152,9 +2313,23 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
                         if first_here && let Some((_, w)) = named.iter().find(|(k, _)| path.iter().any(|nm| nm == k)) {
                             word = own_words(w).map(str::to_string);
                         }
+                        if let Some((node, key)) = edited
+                            && let Some(value) = parts::word(node, key, *seen) {
+                            word = Some(value);
+                        }
+                        let mut l = r.look.clone();
+                        let mut wrap_size = l.size;
+                        if let Some((node, key)) = edited
+                            && let Some(size) = parts::point_size(node, key, *seen)
+                        {
+                            // Keep the visible point size stable across nested
+                            // groups. Rewrap even when only the size changed.
+                            wrap_size = cx.s(size);
+                            l.size = wrap_size / sx;
+                            word.get_or_insert_with(|| r.text.clone());
+                        }
                         first_here = false;
                         *seen += 1;
-                        let l = r.look.clone();
                         match word {
                             None => i += 1,
                             Some(w) if w.is_empty() => {
@@ -2163,7 +2338,7 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
                             }
                             Some(w) => {
                                 let ty = Type { font: l.font.clone(), ea_font: l.ea_font.clone(), math_font: cx.theme.font.math.clone(), size: l.size, bold: l.bold, italic: l.italic, color: l.color.clone() };
-                                let lines: Vec<Vec<lore_canvas::Run>> = word_lines(&cx.vars.resolve(&w), ty.size, room)
+                                let lines: Vec<Vec<lore_canvas::Run>> = word_lines(&cx.vars.resolve(&w), wrap_size, room)
                                     .iter()
                                     .map(|line| {
                                         let (rs, m) = text::runs(line, &ty, cx.vars, cx.math);
@@ -2186,7 +2361,7 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
         Kind::Group(g) => {
             let k = group_scale(o.frame.w, g.ch.w, sx);
             for c in &mut g.children {
-                replace_fixed(c, k, texts, named, seen, &path, cx);
+                replace_fixed(c, k, texts, named, seen, &path, cx, edited);
             }
         }
         _ => {}
@@ -2249,24 +2424,24 @@ fn own_colours(n: &mut Node, theme: &Theme) -> Own {
 /// A new parameter read anywhere belongs here, else it is reported as unknown.
 pub const PARAMS: &[&str] = &[
     // size, colour, finish (every kind)
-    "w", "h", "size", "grow", "fill", "line", "text", "line_w", "radius", "finish", "dash", "alpha", "bold", "small",
+    "w", "h", "size", "grow", "fill", "line", "text", "line_w", "radius", "finish", "dash", "alpha", "bold", "small", "text_pt",
     // layout
     "col", "lane",
     // box, op, loss, image, icon, chart
-    "shape", "vertical", "look", "src", "srcs", "icon", "chart", "axes", "mu", "sigma", "values", "ellipse", "show_values",
+    "shape", "vertical", "look", "src", "srcs", "icon", "chart", "axes", "mu", "sigma", "centres", "spreads", "gains", "slopes", "series_inks", "curve_fill", "surface_fill", "surface_profile", "steepness", "radius", "values", "ellipse", "show_values",
     // stacks, bars, grids
     "n", "offset", "cell", "dir", "rows", "cols", "highlight",
     // networks
-    "layers", "colors", "through", "filled", "bar_w", "bar_h", "gap", "taper", "solid", "dims", "classes", "fills", "labels", "depth", "latent", "names", "sizes", "inputs", "hidden",
+    "layers", "colors", "through", "through_down", "enclosure", "filled", "bar_w", "bar_h", "gap", "taper", "solid", "dims", "classes", "fills", "labels", "depth", "latent", "names", "sizes", "inputs", "hidden",
     // brace
-    "thick", "ends", "heads",
+    "thick", "ends", "heads", "gathers", "toward",
     // saved drawings
-    "texts",
+    "texts", "outlet",
 ];
 
 /// Whether some kind reads node parameter `k` ([`PARAMS`], `text.<name>`, the crate's `_…`).
 pub fn known_param(k: &str) -> bool {
-    k.starts_with('_') || k.starts_with("text.") || PARAMS.contains(&k)
+    k.starts_with('_') || k.starts_with("text.") || k.starts_with("part.") || PARAMS.contains(&k)
 }
 
 /// A block that may be drawn larger than its natural size to fill its panel: pictures, charts,
@@ -2274,7 +2449,7 @@ pub fn known_param(k: &str) -> bool {
 /// label, brace), and not a block given an exact `w=` / `h=`. A `size=` is the smallest it is
 /// drawn, so such a block still grows.
 pub fn growable(n: &Node) -> bool {
-    !matches!(n.module.as_str(), "box" | "op" | "loss" | "label" | "brace") && n.num("w").is_none() && n.num("h").is_none()
+    !crate::contracts::rigid(n) && !matches!(n.module.as_str(), "box" | "op" | "loss" | "label" | "brace") && n.num("w").is_none() && n.num("h").is_none()
 }
 
 /// Scale an object's frame (and a group's children) by `g` about the origin, leaving line
@@ -2341,7 +2516,7 @@ pub fn label_lines(s: &str, size: f64, picture_w: f64) -> String {
         }
         r += size * 0.5;
     }
-    best.join("\\\\")
+    best.into_iter().reduce(|left, right| text::break_before(&left, &right)).unwrap_or_default()
 }
 
 /// The widest a label under or over a picture is written on one line, in text sizes (a wider
@@ -2438,12 +2613,7 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     };
     let n = &n;
     // a saved drawing of this kind and style wins over the built-in drawing
-    let which = style_name(n, cx.theme);
-    let saved = match cx.lib.templates.get(&n.module) {
-        Some(styles) if !which.is_empty() => styles.get(&which),
-        Some(_) if !crate::spec::MODULES.iter().any(|(m, _)| *m == n.module) => cx.lib.get(&n.module, ""),
-        _ => None,
-    };
+    let saved = saved(n, cx.theme, cx.lib);
     let mut warn: Vec<String> = own.warn;
     // `size` of a picture-like block (a growable kind, a saved drawing) is a length in pt; a small
     // number was meant as a factor
@@ -2513,6 +2683,10 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     if !n.caption.is_empty() {
         below.push((n.caption.clone(), "caption", small));
     }
+    // Keep a symbol above the image and its dimensions below.
+    if n.str("label_at") == Some("split") && below.first().is_some_and(|(_, name, _)| *name == "label") {
+        above.push(below.remove(0));
+    }
     // `label_at=above`: the words written under the picture are written above it, in their
     // order, so a line can leave the picture's bottom without crossing them
     if n.str("label_at") == Some("above") {
@@ -2536,9 +2710,10 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     // and the words above start `label_rise` higher, so they stand on one line over the row's
     // tallest picture
     let rise = if above.is_empty() { 0.0 } else { n.num("label_rise").unwrap_or(0.0).max(0.0) };
-    let strip = if cx.symmetric { (top + rise).max(bottom + drop) } else { top + rise };
+    let symmetric = cx.symmetric && !cx.theme.compact_rows;
+    let strip = if symmetric { (top + rise).max(bottom + drop) } else { top + rise };
     let mut objs = Vec::new();
-    let (w, h) = (core.w, core.h + strip + if cx.symmetric { strip } else { bottom + drop });
+    let (w, h) = (core.w, core.h + strip + if symmetric { strip } else { bottom + drop });
     let mid = main_middle(&core.objs, core.art.unwrap_or((0.0, 0.0, core.w, core.h)));
     // the port: the drawn picture, without the words above and below it, centred on the body's
     // middle line so lines on the left and right meet the picture's middle
@@ -2616,6 +2791,268 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn compact_page_rows_preserve_the_picture_and_reserve_its_label_once() {
+        let measure = |compact_rows| {
+            let mut theme = Theme::classic_bw();
+            theme.compact_rows = compact_rows;
+            let node = Node { module: "image-stack".into(), label: "Input".into(), ..Node::default() };
+            make(&node, &Ctx {
+                theme: &theme, vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k: 1., symmetric: true, image_size: &no_images,
+            })
+        };
+        let (a, b) = (measure(false), measure(true));
+        assert!(a.h > b.h && b.h > b.art.3);
+        assert_eq!((a.w, a.art.2, a.art.3), (b.w, b.art.2, b.art.3));
+        assert!((b.cy - b.art.1 - b.art.3 / 2.).abs() < 0.01);
+        assert_eq!(a.objs.len(), b.objs.len());
+    }
+
+    #[test]
+    fn an_embedded_label_uses_the_node_size_without_resizing_its_frame() {
+        let cx = Ctx {
+            theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+            lib: &Library::default(), k: 1., symmetric: false, image_size: &no_images,
+        };
+        let mut n = Node::default();
+        n.label = "X".into();
+        let mut b = gen_box(&n, &cx);
+        if let Kind::Shape(sp) = &mut b.objs[0].kind {
+            sp.text.as_mut().unwrap().paras[0].runs[0].text = "{{label}}".into();
+        }
+        let t: ModuleTemplate = serde_json::from_value(serde_json::json!({
+            "kind":"custom","style":"sample","w":b.w,"h":b.h,"objects":b.objs
+        })).unwrap();
+        for k in [0.6, 1., 1.5] {
+            let scaled = Ctx { k, ..cx };
+            for pt in [9.5, 12.0] {
+                n.params.insert("text_pt".into(), pt.into());
+                let core = gen_template(&n, &t, &scaled, &mut vec![]);
+                assert!((crate::look::smallest_text(&core.objs, 1., 1.) - pt*k).abs() < 0.001);
+                assert_eq!(core.w, b.w*k);
+            }
+        }
+    }
+
+    #[test]
+    fn local_type_measures_the_same_glyphs_at_each_scale() {
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for kind in ["box", "label", "loss"] {
+                let mut n = crate::sheet::sample(kind, "");
+                n.params.clear();
+                n.label = "Signal level 2".into();
+                n.params.insert("small".into(), true.into());
+                let draw = |n: &Node| match kind {
+                    "box" => gen_box(n, &cx),
+                    "loss" => gen_loss(n, &cx),
+                    _ => gen_label(n, &cx),
+                };
+                let initial = draw(&n);
+                let preset = cx.block_type(&n, "ABCDEF");
+                n.params.insert("text_pt".into(), 36.into());
+                let actual = cx.block_type(&n, "ABCDEF");
+                assert_eq!(actual.size, 36. * k);
+                assert_eq!((actual.font, actual.color), (preset.font, preset.color));
+                assert!(draw(&n).w > initial.w);
+                if kind == "box" {
+                    n.params.insert("vertical".into(), true.into());
+                    assert!(draw(&n).h > initial.w);
+                    n.params.insert("w".into(), 90.into());
+                    assert_eq!(draw(&n).w, 90. * k);
+                }
+                for invalid in [-1, 0, 500] {
+                    n.params.insert("text_pt".into(), invalid.into());
+                    assert_eq!(cx.block_type(&n, "ABCDEF").size, preset.size);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn group_bracket_moves_the_chart_as_a_unit_and_never_stretches_the_bars() {
+        let mut n = crate::sheet::sample("chart", "");
+        n.params.insert("chart".into(), "bars".into());
+        n.params.insert("values".into(), serde_json::json!([0.1,0.03,0.2,0.04]));
+        for k in [0.5, 1., 2.] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for show in [true,false] {
+                n.params.insert("show_values".into(), show.into());
+                n.params.insert("axes".into(), show.into());
+                n.params.remove("bracket");
+                let a = gen_chart(&n,&cx);
+                n.params.insert("bracket".into(), "top".into());
+                let b = gen_chart(&n,&cx);
+                assert_eq!(b.w,a.w);
+                assert!(b.h>a.h);
+                assert_eq!(a.objs.len()+3,b.objs.len());
+                for (old,new) in a.objs.iter().zip(&b.objs) {
+                    let mut moved=old.frame.clone();
+                    moved.y+=emu(b.h-a.h);
+                    assert_eq!(moved,new.frame);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_vertical_labels_reserve_room_even_above_a_through_line() {
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for through in [true, false] {
+                let mut n = Node::default();
+                n.params.insert("layers".into(), serde_json::json!(["Pool","LongTransform"]));
+                for (key, value) in [("text_pt",20),("bar_h",30),("bar_w",22),("gap",10)] {
+                    n.params.insert(key.into(), value.into());
+                }
+                n.params.insert("through".into(), through.into());
+                n.params.insert("taper".into(), true.into());
+                let core = gen_layer_bars(&n, &cx, &mut vec![]);
+                assert!((core.w - 54. * k).abs() < 1e-6);
+                assert!(core.h >= text::width("LongTransform",20.*k) + 19.*k);
+                assert!(core.objs.iter().all(|o| o.frame.y >= 0));
+                assert!(crate::look::check(&core.objs).words_cut.is_empty());
+                if through {
+                    let mut layer = core.objs.iter().find(|o| o.name == "bartext1").unwrap().clone();
+                    let bar = core.objs.iter().find(|o| o.name == "bar1").unwrap();
+                    assert_eq!(layer.frame, bar.frame);
+                    layer.frame.h = emu(20.*k);
+                    assert_eq!(crate::look::check(&[layer]).words_cut.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn network_channels_meet_the_envelope_sites_beneath_the_labels() {
+        let mut n = crate::sheet::sample("layer-bars", "");
+        n.params.insert("through".into(), serde_json::json!(["305A75", "_", "A44562"]));
+        n.params.insert("through_down".into(), 1.into());
+        assert!(known_param("enclosure") && known_param("through_down"));
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for pad in [0., 8.] {
+                n.params.insert("enclosure".into(), pad.into());
+                let mut warnings = vec![];
+                let c = gen_layer_bars(&n, &cx, &mut warnings);
+                assert!(warnings.is_empty(), "{warnings:?}");
+                let obj = |key: &str| c.objs.iter().position(|o| o.name == key).unwrap();
+                let exit = &c.objs[obj("through1-exit")].frame;
+                assert!((exit.x - emu(c.w / 4.)).abs() <= 1);
+                assert!((exit.y + exit.h - emu(c.h)).abs() <= 1);
+                let path = &c.objs[obj("through3")].frame;
+                assert!((path.y - emu(c.h * 0.75)).abs() <= 1);
+                assert!((path.w - emu(c.w)).abs() <= 1);
+                assert!(crate::look::check(&c.objs).through_open.is_empty());
+                assert!(obj("through3") < obj("bar0") && obj("bar0") < obj("bartext0"));
+                assert!(!c.objs.iter().any(|o| o.name == "through2"));
+            }
+            let mut bad = n.clone();
+            bad.params.insert("through_down".into(), 4.into());
+            let mut warnings = vec![];
+            let c = gen_layer_bars(&bad, &cx, &mut warnings);
+            assert!(!warnings.is_empty() && !c.objs.iter().any(|o| o.name.starts_with("through")));
+        }
+    }
+
+    #[test]
+    fn network_enclosure_counts_as_art_and_moves_every_layer() {
+        let mut n = crate::sheet::sample("layer-bars", "");
+        n.params.insert("through".into(), true.into());
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            n.params.remove("enclosure");
+            let a = gen_layer_bars(&n, &cx, &mut vec![]);
+            n.params.insert("enclosure".into(), 8.into());
+            let b = gen_layer_bars(&n, &cx, &mut vec![]);
+            assert!((b.w-a.w-16.*k).abs()<1e-6 && (b.h-a.h-16.*k).abs()<1e-6);
+            assert_eq!(b.objs[0].name, "outline");
+            for (before,after) in a.objs.iter().zip(&b.objs[1..]) {
+                assert_eq!(before.frame.x+emu(8.*k),after.frame.x);
+                assert_eq!(before.frame.y+emu(8.*k),after.frame.y);
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_and_dimensions_can_flank_an_image() {
+        let mut n = crate::sheet::sample("image-stack", "stack");
+        let cx = Ctx {
+            theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+            lib: &Library::default(), k: 1., symmetric: false, image_size: &no_images,
+        };
+        n.label = "x".into();
+        n.caption = "64 × 64".into();
+        n.params.insert("label_at".into(),"split".into());
+        let body = make(&n,&cx);
+        assert_eq!(body.words, (true,true));
+        let part = |name: &str| &body.objs.iter().find(|o| o.name == name).unwrap().frame;
+        assert!(part("label").y + part("label").h <= part("port").y);
+        assert!(part("caption").y >= part("port").y + part("port").h);
+    }
+
+    #[test]
+    fn gallery_keeps_each_slot_in_place_as_photos_arrive() {
+        let mut n = crate::sheet::sample("image-stack", "gallery");
+        n.style = "gallery".into();
+        n.params = serde_json::from_value(serde_json::json!({"n":2, "w":40, "h":46, "gap":8})).unwrap();
+        for scale in [0.6, 1., 1.8] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k: scale, symmetric: false, image_size: &no_images,
+            };
+            for sources in [serde_json::json!([]), serde_json::json!(["one.png"]), serde_json::json!(["one.png","two.png"])] {
+                let count = sources.as_array().unwrap().len();
+                n.params.insert("srcs".into(), sources);
+                let b = gen_image_stack(&n, &cx);
+                assert!((b.w - scale * 88.).abs() < 0.001 && (b.h - scale * 46.).abs() < 0.001);
+                assert_eq!(b.objs.iter().filter(|o| matches!(o.kind, Kind::Picture(_))).count(), count);
+                assert!(b.objs.iter().any(|o| o.frame.x >= emu(48. * scale) - 1));
+                assert!(b.objs.iter().all(|o| o.name != "more"));
+            }
+        }
+    }
+
+    #[test]
+    fn feature_cube_keeps_dimension_labels_inside_and_ports_on_the_tensor() {
+        let mut n = crate::sheet::sample("feature-stack", "cube");
+        n.label = "Channels".into();
+        for (size, scale) in [(8.0, 0.55), (34.0, 1.0), (65.0, 1.7)] {
+            n.params.insert("size".into(), size.into());
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k: scale, symmetric: false, image_size: &no_images,
+            };
+            let b = make(&n, &cx);
+            let part = |name: &str| &b.objs.iter().find(|o| o.name == name).unwrap().frame;
+            let port = part("port");
+            let faces = lore_canvas::geom::bounds(["front", "top", "side"].iter().map(|name| part(name)));
+            assert_eq!((port.x, port.y), (faces.x, faces.y));
+            assert!((port.w - faces.w).abs() <= 1 && (port.h - faces.h).abs() <= 1);
+            for name in ["H", "W", "C"] {
+                let f = part(name);
+                assert!(f.x >= 0 && f.y >= 0 && f.x + f.w <= emu(b.w) + 1, "{name} at {size} pt");
+                assert!(f.y + f.h < part("label").y && f.y + f.h < emu(b.h), "{name} at {size} pt");
+            }
+        }
+    }
 
     #[test]
     fn a_line_and_its_triangle_become_one_arrow() {

@@ -38,6 +38,7 @@ pub mod draw;
 pub mod llm;
 pub mod place;
 pub mod style;
+pub(crate) mod tracks;
 
 // ── what is in it ────────────────────────────────────────────────────────────
 
@@ -97,20 +98,20 @@ impl TimelineSpec {
 
 /// The values each field takes today. [`style::check`] lists anything else in [`Style::cannot`].
 pub mod can {
-    pub const AXIS: [&str; 6] = ["line", "band", "chevrons", "path", "joins", "none"];
+    pub const AXIS: [&str; 7] = ["line", "band", "chevrons", "path", "joins", "none", "bend"];
     pub const AXIS_AT: [&str; 3] = ["middle", "top", "bottom"];
-    pub const MARKER: [&str; 5] = ["dot", "ring", "square", "circle", "block"];
+    pub const MARKER: [&str; 7] = ["dot", "ring", "square", "circle", "block", "flag", "stack"];
     pub const INSIDE: [&str; 4] = ["none", "time", "icon", "number"];
     pub const TIME_AT: [&str; 5] = ["opposite", "with-text", "in-marker", "in-axis", "none"];
     pub const TEXT: [&str; 2] = ["plain", "card"];
     pub const SIDE: [&str; 3] = ["above", "below", "alternate"];
     pub const ALIGN: [&str; 2] = ["left", "center"];
     pub const RULE: [&str; 4] = ["none", "under", "over", "far"];
-    pub const STEM: [&str; 3] = ["none", "line", "drop"];
+    pub const STEM: [&str; 5] = ["none", "line", "drop", "suspended", "pin"];
     pub const STEM_END: [&str; 2] = ["none", "dot"];
     pub const ICON_AT: [&str; 4] = ["none", "in-marker", "opposite", "with-text"];
     pub const COLORS: [&str; 3] = ["per-point", "single", "cycle"];
-    pub const SPACING: [&str; 1] = ["equal"];
+    pub const SPACING: [&str; 2] = ["equal", "date"];
 }
 
 /// One style file. Every field has a default, so a file states only what differs. Sizes are pt
@@ -133,7 +134,7 @@ pub struct Style {
     pub icon: Icon,
     pub colors: Colors,
     pub title: Title,
-    /// `equal` (wave 1). `date` = by [`Point::date`] (not drawn yet).
+    /// Equal spacing or proportional spacing by [`Point::date`].
     pub spacing: String,
     /// Tables this program does not know (`[[track]]`, `[today]` …), kept and reported.
     #[serde(flatten)]
@@ -152,7 +153,7 @@ pub struct Style {
 pub struct Axis {
     /// `line` (thin) · `band` (thick, may hold the times) · `chevrons` (a band cut into arrow
     /// pieces, one per point) · `path` (a thick line that steps up and down through the
-    /// markers when the texts alternate) · `joins` (no axis: dashed joins between the markers)
+    /// markers when the texts alternate) · `bend` (curved arms towards the labels) · `joins` (no axis: dashed joins between the markers)
     /// · `none`.
     pub kind: String,
     /// Line weight, or the band's height (pt).
@@ -171,11 +172,13 @@ pub struct Axis {
 #[serde(default)]
 pub struct Marker {
     /// `dot` · `ring` (a dot with rings round it) · `square` · `circle` (large, holds
-    /// something) · `block` (a rounded block that holds the time).
+    /// something) · `block` (a rounded block that holds the time)
+    /// · `flag` (a block extending from the axis towards its caption)
+    /// · `stack` (a layered label with an ordinal).
     pub kind: String,
     /// Diameter or side (pt); a `block` is as wide as its text asks.
     pub size: f64,
-    /// `point` · `paper` · `RRGGBB`.
+    /// `point` · `paper` · `none` · `RRGGBB`.
     pub fill: String,
     /// Outline: `point` · `none` · `RRGGBB`.
     pub line: String,
@@ -229,6 +232,19 @@ pub struct TextBlock {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Card {
+    /// Whitespace between adjacent, single-sided cards (pt).
+    pub gap: f64,
+    /// Use the point colour for a heading on a plain card.
+    pub accent_heading: bool,
+    /// Weight of a leading vertical rule, in pt; zero for no rule.
+    pub leading_rule: f64,
+    /// Independent from plain text alignment.
+    pub align: String,
+    /// Fraction towards white for the body only. The marker and outline
+    /// retain the point colour. Zero keeps the original card appearance.
+    pub tint: f64,
+    /// Outline in pt. Zero hides it.
+    pub outline: f64,
     /// `point` · `RRGGBB`.
     pub fill: String,
     /// Text colour on the card.
@@ -243,12 +259,16 @@ pub struct Card {
 #[serde(default)]
 pub struct Stem {
     /// From the marker to the text: `none` · `line` · `drop` (a pointer on the marker).
+    /// `suspended` connects the axis to staggered markers on the text side.
     pub kind: String,
     /// `none` · `dot` at the text end.
     pub end: String,
     /// `point` · `RRGGBB`.
     pub color: String,
     pub weight: f64,
+    /// Signed fractions of each cell to shift the anchor on independent
+    /// callouts. Ignored on date, continuous and marker-labelled axes.
+    pub offsets: Vec<f64>,
     /// Shortest stem (pt).
     pub length: f64,
 }
@@ -256,6 +276,10 @@ pub struct Stem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Icon {
+    /// `auto` uses contrasting ink. `point` inherits the milestone colour.
+    pub color: String,
+    /// Draw a circular milestone-coloured background inside the icon slot.
+    pub badge: bool,
     /// `none` · `in-marker` · `opposite` (across the axis from the text) · `with-text`.
     pub at: String,
     pub size: f64,
@@ -334,17 +358,17 @@ impl Default for TextBlock {
 }
 impl Default for Card {
     fn default() -> Self {
-        Card { fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
+        Card { leading_rule: 0., align: "center".into(), gap: 24., accent_heading: false, tint: 0., outline: 0., fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
     }
 }
 impl Default for Stem {
     fn default() -> Self {
-        Stem { kind: "line".into(), end: "none".into(), color: "point".into(), weight: 0.75, length: 18.0 }
+        Stem { offsets: vec![], kind: "line".into(), end: "none".into(), color: "point".into(), weight: 0.75, length: 18.0 }
     }
 }
 impl Default for Icon {
     fn default() -> Self {
-        Icon { at: "none".into(), size: 28.0 }
+        Icon { at: "none".into(), size: 28.0, color: "auto".into(), badge: false }
     }
 }
 impl Default for Colors {
@@ -490,7 +514,13 @@ pub fn render(spec: &TimelineSpec, style: &Style, fonts: &crate::theme::Font, fr
     if spec.points.is_empty() {
         return Err("時間軸沒有任何時間點".into());
     }
+    if style.spacing == "date" {
+        place::fractions(spec).ok_or("時間軸需要有效的 YYYY-MM-DD 日期，依時間由早至晚排列")?;
+    }
     let plan = place::plan(spec, style, frame);
+    if style.spacing == "date" && plan.points.windows(2).any(|w| w[0].marker.overlaps(&w[1].marker)) {
+        return Err("日期過於接近，請增加時間軸寬度或合併相同日期的事件".into());
+    }
     let built = draw::objects(spec, style, &plan, fonts, first_id);
     Ok((plan, built))
 }

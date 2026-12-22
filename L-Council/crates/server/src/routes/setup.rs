@@ -418,7 +418,7 @@ fn choose_clouds(seats: &mut [Seat], experts: &[ExpertIn], clouds: &BTreeMap<Str
 /// twice is one entry, and more than [`files::MAX`] is a 400.
 ///
 /// Every seat's `role.cloud` is what the author chose here: an expert's `cloud`, or the seat's
-/// entry in `clouds`; with neither, the role file's own (Sonnet, high when it says nothing). A
+/// entry in `clouds`; with neither, the role file's own (the configured default when it says nothing). A
 /// `cloud` that lacks a key has the default for it. A seat id that is not in the meeting, or a
 /// cloud that is not a model name with `low`, `medium` or `high`, is a 400 and nothing is made.
 pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Json<Value>> {
@@ -497,6 +497,9 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Jso
             eprintln!("lc-server: 會前閱讀 {} 沒有刪掉：{why}", job.id);
         }
         return Err(e.into());
+    }
+    if let Err(e) = super::portraits::assign(&s, &meeting) {
+        eprintln!("lc-server: 套用圖庫時部分席位改用預設頭像 ({})", e.kind());
     }
     s.jobs.start(&job);
     Ok(Json(json!({ "meeting": meeting, "job": job.id })))
@@ -602,7 +605,7 @@ mod tests {
         assert_eq!((expert["name"].as_str(), expert["kind"].as_str(), expert["picture"].as_str()), (Some("專家"), Some("expert"), Some("picture.png")));
         assert!(body["roles"][0].get("picture").is_none(), "a role without a picture has no picture field");
         assert_eq!(body["roles"][3]["web"], true);
-        assert!(body["roles"].as_array().unwrap().iter().all(|r| r["cloud"] == json!({"model": "sonnet", "effort": "high"})), "every role carries its cloud: {body}");
+        assert!(body["roles"].as_array().unwrap().iter().all(|r| r["cloud"] == json!({"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"})), "every role carries its cloud: {body}");
         let warnings = body["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].as_str().unwrap().contains("long"));
@@ -657,7 +660,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let experts = body["experts"].as_array().unwrap();
         assert_eq!(experts.len(), 4, "more than four: the first four");
-        assert_eq!(experts[0], json!({"name": "微氣候", "field": "都市微氣候", "why": "因為需要", "cloud": {"model": "sonnet", "effort": "high"}}));
+        assert_eq!(experts[0], json!({"name": "微氣候", "field": "都市微氣候", "why": "因為需要", "cloud": {"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"}}));
         assert_eq!(experts[3]["name"], "統計");
         assert!(experts.iter().all(|e| e["name"].as_str().unwrap().chars().count() <= 4));
 
@@ -695,9 +698,9 @@ mod tests {
         assert_eq!(
             body["experts"],
             json!([
-                {"name": "微氣候與", "field": "都市微氣候", "why": "看溫度", "cloud": {"model": "sonnet", "effort": "high"}},
-                {"name": "Heat", "field": "Urban Heat", "why": "x", "cloud": {"model": "sonnet", "effort": "high"}},
-                {"name": "設計", "field": "都市設計", "why": "", "cloud": {"model": "sonnet", "effort": "high"}}
+                {"name": "微氣候與", "field": "都市微氣候", "why": "看溫度", "cloud": {"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"}},
+                {"name": "Heat", "field": "Urban Heat", "why": "x", "cloud": {"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"}},
+                {"name": "設計", "field": "都市設計", "why": "", "cloud": {"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"}}
             ])
         );
 
@@ -863,10 +866,10 @@ mod tests {
         assert_eq!(cloud_of(m, "expert-1"), pair("opus", "high"));
         assert_eq!(cloud_of(m, "expert-2"), pair("claude-sonnet-4.5", "low"), "the model name is stored trimmed");
         assert_eq!(cloud_of(m, "expert-3"), pair("haiku", "medium"), "no choice: the expert role's own");
-        assert_eq!(cloud_of(m, "expert-4"), pair("opus", "high"), "a model without an effort: the default effort");
+        assert_eq!(cloud_of(m, "expert-4"), pair("opus", "medium"), "a model without an effort: the default effort");
         // the seats that were not asked about keep what their role files say (nothing: the default)
         for seat in ["scribe", "search", "user", "echo"] {
-            assert_eq!(cloud_of(m, seat), pair("sonnet", "high"), "{seat}");
+            assert_eq!(cloud_of(m, seat), pair("agy:gemini-4-hydrogen-medium", "medium"), "{seat}");
         }
         // the stored meeting is the same
         let id = m["id"].as_str().unwrap();
@@ -885,8 +888,8 @@ mod tests {
         let m = &reply["meeting"];
         assert_eq!(cloud_of(m, "scribe"), pair("haiku", "low"));
         assert_eq!(cloud_of(m, "search"), pair("opus", "high"));
-        assert_eq!(cloud_of(m, "echo"), pair("sonnet", "medium"), "a missing model is the default");
-        assert_eq!(cloud_of(m, "user"), pair("sonnet", "high"), "a seat not named keeps the default");
+        assert_eq!(cloud_of(m, "echo"), pair("agy:gemini-4-hydrogen-medium", "medium"), "a missing model is the default");
+        assert_eq!(cloud_of(m, "user"), pair("agy:gemini-4-hydrogen-medium", "medium"), "a seat not named keeps the default");
         assert_eq!(cloud_of(m, "expert-1"), pair("opus", "medium"), "a seat id is accepted for an expert too");
         assert_eq!(cloud_of(m, "expert-2"), pair("opus", "high"), "and it wins over the expert's own cloud when both are there");
         let stored = kit.fakes.store.meeting(m["id"].as_str().unwrap()).unwrap();
@@ -896,19 +899,19 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_choice_means_sonnet_high() {
+    async fn no_choice_means_hydrogen_medium() {
         let kit = Kit::with(Fakes::new(), Models::scripted(&[]));
         write_roles(&kit);
         let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(create_body())).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         let all = clouds_of(&reply["meeting"]);
         assert_eq!(all.len(), 7);
-        assert!(all.iter().all(|(_, model, effort)| model == "sonnet" && effort == "high"), "{all:?}");
+        assert!(all.iter().all(|(_, model, effort)| model == "agy:gemini-4-hydrogen-medium" && effort == "medium"), "{all:?}");
         // an empty `clouds`, an empty `cloud`, a null one: the same
         let body = json!({"topic": topic(), "purpose": "p", "clouds": {}, "experts": [{"name": "甲", "field": "一", "cloud": {}}, {"name": "乙", "field": "二", "cloud": null}]});
         let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
-        assert!(clouds_of(&reply["meeting"]).iter().all(|(_, model, effort)| model == "sonnet" && effort == "high"));
+        assert!(clouds_of(&reply["meeting"]).iter().all(|(_, model, effort)| model == "agy:gemini-4-hydrogen-medium" && effort == "medium"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -980,12 +983,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let experts = body["experts"].as_array().unwrap();
         assert_eq!(experts.len(), 3);
-        assert!(experts.iter().all(|e| e["cloud"] == json!({"model": "sonnet", "effort": "high"})), "{body}");
+        assert!(experts.iter().all(|e| e["cloud"] == json!({"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"})), "{body}");
 
         // the expert role says nothing about it: the default
         write_roles(&kit);
         let (_, body) = call(&kit.app(), "POST", "/api/suggest", Some(suggest_body())).await;
-        assert!(body["experts"].as_array().unwrap().iter().all(|e| e["cloud"] == json!({"model": "sonnet", "effort": "high"})), "{body}");
+        assert!(body["experts"].as_array().unwrap().iter().all(|e| e["cloud"] == json!({"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"})), "{body}");
 
         // the expert role says its own: that is what the menu starts from, and what a seat gets without a choice
         expert_role_with(&kit, "model = \"opus\"\neffort = \"low\"\n");
@@ -1123,7 +1126,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{answer}");
         let experts = answer["experts"].as_array().unwrap();
         assert_eq!(experts.len(), 2);
-        assert_eq!(experts[0], json!({"name": "樹冠", "field": "樹冠量測", "why": "因為需要", "cloud": {"model": "sonnet", "effort": "high"}}));
+        assert_eq!(experts[0], json!({"name": "樹冠", "field": "樹冠量測", "why": "因為需要", "cloud": {"model": "agy:gemini-4-hydrogen-medium", "effort": "medium"}}));
 
         // what the model was asked: the 議題 as written, then the titles of the first twenty files
         let sent = kit.shared.models.sent();

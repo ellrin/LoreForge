@@ -220,6 +220,65 @@ pub fn to_latex(text: &str) -> String {
     out
 }
 
+/// A model may spell a numeric ± as the math-only command in running
+/// text. Keep formulas, grouped macro arguments and environments opaque.
+/// Safe to apply again when placing an existing draft into a paper.
+pub fn numeric_pm(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !text.contains(r"\pm") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut env = 0usize;
+    let mut math = None;
+    let mut it = text.char_indices().peekable();
+    while let Some((i, ch)) = it.next() {
+        match ch {
+            '\\' => {
+                let rest = &text[i..];
+                if rest.starts_with(r"\begin{") {
+                    env += 1;
+                } else if rest.starts_with(r"\end{") {
+                    env = env.saturating_sub(1);
+                }
+                match it.next().map(|(_, c)| c) {
+                    Some('(') if math.is_none() => math = Some(')'),
+                    Some('[') if math.is_none() => math = Some(']'),
+                    Some(c @ (')' | ']')) if math == Some(c) => math = None,
+                    Some('p') if depth == 0 && env == 0 && math.is_none() && rest.starts_with(r"\pm")
+                        && text[..i].trim_end().ends_with(|c: char| c.is_ascii_digit())
+                        && rest[3..].trim_start().starts_with(|c: char| c.is_ascii_digit()) => {
+                        out.push_str(&text[start..i]);
+                        out.push_str(r"\ensuremath{\pm}");
+                        start = i + 3;
+                    }
+                    _ => {}
+                }
+            }
+            '$' => {
+                if it.peek().is_some_and(|(_, c)| *c == '$') {
+                    it.next();
+                }
+                if math == Some('$') {
+                    math = None;
+                } else if math.is_none() {
+                    math = Some('$');
+                }
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if start == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[start..]);
+    Cow::Owned(out)
+}
+
 /// Generated prose as LaTeX: [`to_latex`], plus safe escaping of characters models emit bare in
 /// prose that break `pdflatex`:
 /// - bare `%` → `\%` (otherwise comments out the rest of the line)
@@ -227,7 +286,7 @@ pub fn to_latex(text: &str) -> String {
 /// - ASCII `~` immediately before a digit (`~225GB`) → `\ensuremath{\sim}225GB` (while keeping LaTeX ties like `Fig.~\ref`)
 /// Only for text a model wrote: an author's own file may hold real comments or tabular rows.
 pub fn prose_to_latex(text: &str) -> String {
-    let t = to_latex(text);
+    let t = to_latex(&numeric_pm(text));
     let chars: Vec<char> = t.chars().collect();
     let mut out = String::with_capacity(t.len() + 16);
     let mut math: Option<&str> = None;
@@ -351,6 +410,18 @@ mod tests {
         assert_eq!(to_latex("$x ≤ y$ and $λx$"), "$x \\leq y$ and $\\lambda x$");
         assert_eq!(to_latex("\\(a²\\) then b²"), "\\(a^{2}\\) then b\\textsuperscript{2}");
         assert_eq!(to_latex("cost \\$5 ≤ $x$"), "cost \\$5 \\ensuremath{\\leq} $x$");
+    }
+
+    #[test]
+    fn numeric_uncertainty_preserves_formula_and_reference_contexts() {
+        let fixed = r"μ 2.3 \ensuremath{\pm} 0.1 and 4\ensuremath{\pm}2, Fig.~\ref{fig:a_b}";
+        assert_eq!(numeric_pm(r"μ 2.3 \pm 0.1 and 4\pm2, Fig.~\ref{fig:a_b}"), fixed);
+        assert_eq!(numeric_pm(fixed), fixed);
+        let formulas = r"$2\pm3$ $2\pm3$ \(2\pm3\) \[2\pm3\] \begin{equation}2\pm3\end{equation} \ensuremath{2\pm3} 2\pmatrix 5";
+        assert_eq!(numeric_pm(formulas), formulas);
+        let prose = prose_to_latex(r"2 ± 1 and 2 \pm 1");
+        assert_eq!(prose_to_latex(&prose), prose);
+        assert_eq!(prose.matches(r"\ensuremath{\pm}").count(), 2);
     }
 
     #[test]

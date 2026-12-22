@@ -11,7 +11,6 @@
 
 use super::*;
 use crate::draft::candidates::known_ids;
-use crate::draft::figures::Status;
 use crate::draft::session::Session;
 use std::collections::BTreeSet;
 
@@ -88,7 +87,10 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
     for f in sess.figures.iter().flat_map(|p| p.items.iter()) {
         let kind = if f.kind == "table" { "table" } else if f.tool == "flow" { "flow" } else { "figure" };
         let evidence = ev(&f.evidence);
-        if kind == "table" {
+        // Any ResultTable already claimed by a kept planned table OR a kept plottable figure
+        // should not also spawn a duplicate auto-table (which would later cause autofloats
+        // deduplication to skip the planned plot).
+        if f.kept() && (kind == "table" || (f.tool == "plot" && f.plot_review.is_none())) {
             covered_tables.extend(evidence.iter().filter(|e| e.starts_with('R')).cloned());
         }
         taken.insert(f.label.clone());
@@ -96,7 +98,7 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
         let pending = !f.pending.is_empty() || evidence.iter().any(|e| pending_ids.contains(e));
         out.push((
             format!("fig:{}", f.id),
-            Inv { id: String::new(), kind: kind.into(), title: f.title.clone(), note: f.supports.clone(), evidence, label: f.label.clone(), keep: f.status != Status::Removed, by_author: false, pending, tool },
+            Inv { id: String::new(), kind: kind.into(), title: f.title.clone(), note: f.plot_review.clone().unwrap_or_else(||f.supports.clone()), evidence, label: f.label.clone(), keep: f.kept(), by_author: false, pending, tool },
         ));
     }
     for t in &sess.tables {

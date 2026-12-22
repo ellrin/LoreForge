@@ -73,6 +73,11 @@ a.h-box:hover { border-color: var(--line-strong); }
 .h-tags button span { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
 .h-tags button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); }
 .h-mid { overflow: auto; padding: 16px 20px 30px; min-width: 0; }
+.h-trail { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; overflow-wrap: anywhere; margin: 0 0 14px; color: var(--muted); font: 12px var(--sans); }
+.h-trail button { padding: 2px 0; border: 0; font: inherit; color: var(--accent-text); background: none; cursor: pointer; }
+.h-trail button:hover { text-decoration: underline; }
+.h-trail strong { color: var(--text); }
+
 .h-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .h-head h2 { margin: 0; font-size: 18px; white-space: nowrap; }
 .h-head .cnt { color: var(--faint); font: 12px var(--mono); }
@@ -271,7 +276,18 @@ label.h-plus { cursor: pointer; font-weight: 500; font-size: 12px; padding: 6px 
 .h-tags .tr.d2 { padding-left: 34px; font-size: 12px; grid-template-columns: 0 minmax(0, 1fr) auto; }
 .h-tags .tr.zero { color: var(--faint); font-weight: 400; }
 .h-cat { grid-template-columns: 216px minmax(320px, 1fr); }
-.h-cat.open { grid-template-columns: 204px minmax(300px, 1fr) minmax(360px, 38%); }
+/* Let the location column absorb the final few pixels before the single-pane breakpoint. */
+.h-cat.open { grid-template-columns: clamp(144px, 100% - 660px, 204px) minmax(300px, 1fr) minmax(360px, 38%); }
+
+/* Keep the section title readable without pushing the search off screen. */
+.h-head { flex-wrap: wrap; }
+.h-head h2 { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.h-tags button { overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  .h-cat.open, .h-cat.notags.open { grid-template-columns: minmax(0, 1fr); }
+  .h-cat.open .h-detail { grid-column: 1; min-width: 0; }
+}
+
 .h-places { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .h-places button { background: none; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); padding: 3px 9px; font-size: 12px; }
 .h-places button.main { color: var(--text); border-color: var(--line-strong); }

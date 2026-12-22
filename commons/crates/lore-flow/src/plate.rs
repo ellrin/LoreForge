@@ -488,6 +488,14 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
             continue;
         }
         let p = *partners.iter().next().unwrap();
+        // A side branch may still be a declared horizontal model port.
+        // Retain its dependency rank instead of folding it under the model.
+        if crate::contracts::rigid(&g.nodes[p]) && g.edges.iter().any(|e| {
+            (e.from == *id && e.to == g.nodes[p].id && e.to_side == g.port_side(&g.nodes[p], true))
+                || (e.to == *id && e.from == g.nodes[p].id && e.from_side == g.port_side(&g.nodes[p], false))
+        }) {
+            continue;
+        }
         let (pl, pr) = (layer[&p], lane[&p]);
         let taken = |l: i64, r: i64, layer: &BTreeMap<usize, i64>, lane: &BTreeMap<usize, i64>| d.nodes.iter().any(|o| *o != n && layer[o] == l && lane[o] == r);
         if let Some(r) = [pr + 1, pr - 1, pr + 2, pr - 2].into_iter().find(|r| !taken(pl, *r, &layer, &lane)) {
@@ -512,10 +520,24 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
     compact(&mut lane);
     if fold {
         let n_layers = layer.values().max().map_or(0, |m| m + 1);
-        if d.down || d.nodes.iter().any(|n| pinned(&g.nodes[*n])) || n_layers < 4 {
+        if d.down || d.nodes.iter().any(|n| pinned(&g.nodes[*n]) || g.nodes[*n].flag("unfold")) || n_layers < 4 {
             return None;
         }
         let cut = (n_layers + 1) / 2;
+        // A fold makes the last column feed the first. Never break
+        // a rigid stage's only local input or output in doing so.
+        for &n in &d.nodes {
+            if !crate::contracts::rigid(&g.nodes[n]) { continue; }
+            for input in [true, false] {
+                let mut peers = g.edges.iter().filter(|e| crate::contracts::data(e.kind)).filter_map(|e| {
+                    let (this, other) = if input { (&e.to, &e.from) } else { (&e.from, &e.to) };
+                    (this == &g.nodes[n].id).then(|| idx(other)).flatten().filter(|p| layer.contains_key(p))
+                }).peekable();
+                if peers.peek().is_some() && peers.all(|p| (layer[&p] >= cut) != (layer[&n] >= cut)) {
+                    return None;
+                }
+            }
+        }
         let n_lanes = lane.values().max().map_or(0, |m| m + 1);
         for &n in &d.nodes {
             if layer[&n] >= cut {
@@ -585,7 +607,7 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
     // padding and the title
     let ts = m.theme.title_size();
     let has_title = !d.title.is_empty() && !d.bare && d.at != "none";
-    let title_h = if has_title { cells(ts * 1.3 + 2.0) } else { 0 };
+    let title_h = if has_title { cells(panel_band(m.theme)) } else { 0 };
     let outside = m.theme.panel.title.starts_with("outside");
     let (out_top, out_bottom) = if !has_title {
         (0, 0)
@@ -608,7 +630,8 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
     }
     // a title wider than the blocks widens the panel
     if has_title {
-        let tw = cells(text::width(&d.title, ts) * 1.06) + 2 * (FRAME_PAD + 1);
+        let gap = heading_inset(ts, m.theme.panel.line_w);
+        let tw = cells(text::width(&d.title, ts) * 1.06) + 2 * (FRAME_PAD + 1).max(cells(gap));
         let w = gr.w();
         if tw > w {
             gr.pad[0] += (tw - w) / 2;
@@ -616,6 +639,17 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
         }
     }
     Some(gr)
+}
+
+/// Keep a visible gutter even when the packer reduces the free space
+/// between nodes. Use the same amount to reserve and draw a heading.
+pub(crate) fn heading_inset(size: f64, stroke: f64) -> f64 {
+    size * 0.35 + stroke.max(0.0) * 0.5
+}
+
+pub(crate) fn panel_band(theme: &crate::theme::Theme) -> f64 {
+    let size = theme.title_size();
+    size * 1.3 + 2.0 * heading_inset(size, theme.panel.line_w)
 }
 
 /// A region's title as `build` draws it (the drawing's font size, bold; `layout` measures it at
@@ -629,7 +663,7 @@ pub(crate) fn reg_title(r: &crate::spec::Region, theme: &crate::theme::Theme) ->
     let lines: Vec<&str> = t.split("\\\\").collect();
     let w = lines.iter().map(|l| text::width(l.trim(), size)).fold(0.0, f64::max) * 1.12;
     let h = size * 1.3 * lines.len() as f64;
-    (w, h, h + 2.0)
+    (w, h, h + 2.0 * heading_inset(size, theme.region.line_w))
 }
 
 /// A region title wider than this many font sizes is written on two lines.
@@ -643,8 +677,12 @@ pub fn title_lines(title: &str, size: f64) -> String {
         return title.to_string();
     }
     let mid = title.len() / 2;
-    match title.char_indices().filter(|(_, c)| *c == ' ').min_by_key(|(i, _)| i.abs_diff(mid)) {
-        Some((i, _)) => format!("{}\\\\{}", title[..i].trim_end(), title[i + 1..].trim_start()),
+    let mut math = false;
+    match title.char_indices().filter(|&(i, c)| {
+        if c == '$' && !title[..i].ends_with('\\') { math = !math; }
+        c == ' ' && !math && !text::joined_at_space(&title[..i], &title[i+1..])
+    }).min_by_key(|(i, _)| i.abs_diff(mid)) {
+        Some((i, _)) => crate::text::break_before(title[..i].trim_end(), title[i + 1..].trim_start()),
         None => title.to_string(),
     }
 }
@@ -1485,13 +1523,13 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
     let (g, m) = (me.g, me.m);
     let st = steps(me, p);
     let ts = m.theme.title_size();
-    let pad = (FRAME_PAD + 1) as f64 * CELL;
+    let gap = heading_inset(ts, m.theme.panel.line_w);
     let outside = m.theme.panel.title.starts_with("outside");
     let mut panels = Vec::new();
     for (pi, d) in me.defs.iter().enumerate() {
         let a = rect_of(p.areas.get(pi).copied().unwrap_or_default(), CELL);
         let has_title = !d.title.is_empty() && !d.bare && d.at != "none";
-        let th_cells = if has_title { cells(ts * 1.3 + 2.0) as f64 * CELL } else { 0.0 };
+        let th_cells = if has_title { cells(panel_band(m.theme)) as f64 * CELL } else { 0.0 };
         let out_top = has_title && (d.at == "above" || (d.at.is_empty() && outside));
         let out_bottom = has_title && d.at == "below";
         let frame = Rect::new(a.x, a.y + if out_top { th_cells } else { 0.0 }, a.w, a.h - if out_top || out_bottom { th_cells } else { 0.0 });
@@ -1499,14 +1537,14 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
             let tw = text::width(&d.title, ts) * 1.06;
             let th = ts * 1.3;
             match d.at.as_str() {
-                "above" => Rect::new(frame.cx() - tw / 2.0, a.y, tw, th),
-                "below" => Rect::new(frame.cx() - tw / 2.0, frame.bottom() + 1.0, tw, th),
-                "top" => Rect::new(frame.cx() - tw / 2.0, frame.y + 1.0, tw, th),
-                "top-left" | "left" => Rect::new(frame.x + pad * 0.6, frame.y + 1.0, tw, th),
+                "above" => Rect::new(frame.cx() - tw / 2.0, a.y + gap, tw, th),
+                "below" => Rect::new(frame.cx() - tw / 2.0, frame.bottom() + gap, tw, th),
+                "top" => Rect::new(frame.cx() - tw / 2.0, frame.y + gap, tw, th),
+                "top-left" | "left" => Rect::new(frame.x + gap, frame.y + gap, tw, th),
                 _ => {
                     let centre = m.theme.panel.title.ends_with("center");
-                    let x = if centre { frame.cx() - tw / 2.0 } else if outside { frame.x } else { frame.x + pad * 0.6 };
-                    let y = if outside { a.y } else { frame.y + 1.0 };
+                    let x = if centre { frame.cx() - tw / 2.0 } else if outside { frame.x } else { frame.x + gap };
+                    let y = if outside { a.y + gap } else { frame.y + gap };
                     Rect::new(x, y, tw, th)
                 }
             }
@@ -1539,6 +1577,14 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
             nodes[n].lane = lane;
         }
     }
+    // Reflect occupied rooms, never their contents. Retain the logical
+    // layer order, so chain analysis still follows the original arrows.
+    for n in &mut nodes {
+        let panel = &panels[n.panel];
+        if g.leftward(&panel.id) {
+            n.shift(2. * (panel.rect.cx() - n.rect.cx()), 0.);
+        }
+    }
     let regions: Vec<RegionBox> = if g.regions.is_empty() {
         Vec::new()
     } else {
@@ -1557,16 +1603,20 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
                         return b;
                     }
                     let r = &g.regions[i];
-                    let f = rect_of(c, CELL);
+                    let mut f = rect_of(c, CELL);
+                    if let Some(panel) = panels.iter().find(|p| p.rect.contains(&f) && g.leftward(&p.id)) {
+                        f.x += 2. * (panel.rect.cx() - f.cx());
+                    }
                     let (tw, th, band) = reg_title(r, m.theme);
+                    let inset = (band - th) / 2.0;
                     b.rect = f;
                     b.title = title_lines(&r.title, m.theme.font.size);
                     b.title_rect = (!r.title.is_empty()).then(|| match layout::title_at(r) {
-                        "top" => Rect::new(f.cx() - tw / 2.0, f.y + 1.0, tw, th),
-                        "above" => Rect::new(f.cx() - tw / 2.0, f.y - band + 1.0, tw, th),
-                        "below" => Rect::new(f.cx() - tw / 2.0, f.bottom() + 1.0, tw, th),
-                        "left" => Rect::new(f.x + 1.0, f.cy() - tw / 2.0, th, tw),
-                        _ => Rect::new(f.x + layout::REG_PAD, f.y + 1.0, tw, th),
+                        "top" => Rect::new(f.cx() - tw / 2.0, f.y + inset, tw, th),
+                        "above" => Rect::new(f.cx() - tw / 2.0, f.y - band + inset, tw, th),
+                        "below" => Rect::new(f.cx() - tw / 2.0, f.bottom() + inset, tw, th),
+                        "left" => Rect::new(f.x + inset, f.cy() - tw / 2.0, th, tw),
+                        _ => Rect::new(f.x + layout::REG_PAD, f.y + inset, tw, th),
                     });
                     b
                 })
@@ -1585,6 +1635,45 @@ pub fn rect_of(c: Cells, cell: f64) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_space_survives_resizing_the_page() {
+        use crate::figure::{Catalogue, FlowSpec, PageSpec, render};
+        let cat = Catalogue::builtin();
+        for width in [180., 460.] {
+            let spec = FlowSpec {
+                dsl: "fig test\npanel p \"Stage\" title=top-left\nregion r \"Before\"\na: box \"First\"\nb: box \"Second\"\nend\nc: box \"Third\"\na -> b\nb -> c\nend".into(),
+                page: Some(PageSpec { width_pt: width, ratio: [2, 1], arrangement: String::new() }),
+                ..Default::default()
+            };
+            let (fig, _) = render(&spec, &cat, None, &crate::NoMath, spec.frame_rect(), 2).unwrap();
+            let p = &fig.layout.panels[0];
+            let r = &fig.layout.regions[0];
+            let title = p.title_rect.unwrap();
+            assert!(title.x - p.rect.x >= title.h * 0.24);
+            for (frame, t) in [(p.rect, title), (r.rect, r.title_rect.unwrap())] {
+                assert!(t.y - frame.y >= t.h * 0.24, "{frame:?} {t:?}");
+                assert!(frame.contains(&t));
+                assert!(fig.layout.nodes.iter().all(|n| !n.reserve.overlaps(&t)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_explicit_function_port_keeps_a_side_input_on_the_left() {
+        use crate::figure::{Catalogue, FlowSpec, PageSpec, render};
+        let cat = Catalogue::builtin();
+        for mid in ["unet", "box object_type=function"] {
+            let spec = FlowSpec {
+                dsl: format!("fig test\nm: {mid}\nx: box \"Source\"\ny: box \"Result\"\nx -> m : side to=left\nm -> y : side from=right"),
+                page: Some(PageSpec { width_pt: 460., ratio: [2, 1], arrangement: String::new() }),
+                ..Default::default()
+            };
+            let (fig, _) = render(&spec, &cat, None, &crate::NoMath, spec.frame_rect(), 2).unwrap();
+            let n = &fig.layout.nodes;
+            assert!(n[1].art.right() < n[0].art.x && n[0].art.right() < n[2].art.x, "{mid}");
+        }
+    }
 
     #[test]
     fn a_ratio_fixes_the_shape_and_the_need_fixes_the_size() {

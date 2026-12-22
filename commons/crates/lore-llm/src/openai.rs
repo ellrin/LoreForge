@@ -107,6 +107,23 @@ impl OpenAiCompat {
         Ok(Self { http, cfg })
     }
 
+    /// A private second reader. Never pass the manuscript to a proxy or
+    /// follow a redirect, even to another port on the same machine.
+    pub fn loopback(port: u16, model: &str, timeout: Duration) -> Result<Self, String> {
+        if port == 0 || model.trim().is_empty() || timeout.is_zero() {
+            return Err("請設定本機查證模型與連接埠".into());
+        }
+        let mut cfg = OpenAiCompatConfig::llama_server(format!("http://127.0.0.1:{port}/v1"), model.trim());
+        cfg.timeout = timeout;
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .map_err(|_| "無法初始化本機連線".to_owned())?;
+        Ok(Self { http, cfg })
+    }
+
     pub fn config(&self) -> &OpenAiCompatConfig {
         &self.cfg
     }
@@ -296,6 +313,23 @@ mod tests {
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn private_reader_refuses_redirection() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let touched = Arc::new(AtomicBool::new(false));
+        let hit = touched.clone();
+        let app = Router::new()
+            .route("/v1/chat/completions", post(|| async { axum::response::Redirect::temporary("/elsewhere") }))
+            .route("/elsewhere", post(move || async move { hit.store(true, Ordering::SeqCst); "unexpected" }));
+        let base = serve(app).await;
+        let port = base.rsplit(':').next().unwrap().parse().unwrap();
+        let p = OpenAiCompat::loopback(port, "reader", Duration::from_secs(3)).unwrap();
+        assert_eq!(p.config().url, format!("{base}/v1"));
+        assert!(p.send(&LlmRequest::prompt("test", "synthetic")).await.is_err());
+        assert!(!touched.load(Ordering::SeqCst));
+        assert!(OpenAiCompat::loopback(0, "reader", Duration::from_secs(3)).is_err());
     }
 
     #[tokio::test]

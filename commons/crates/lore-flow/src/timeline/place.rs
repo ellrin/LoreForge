@@ -14,9 +14,6 @@ const EPS: f64 = 1e-6;
 /// Rule places this file knows: `can::RULE` plus `far` (beyond the block, away from the axis).
 const RULES: [&str; 4] = ["none", "under", "over", "far"];
 
-/// Axis kinds this file knows: `can::AXIS` plus `chevrons` and `path`.
-const AXES: [&str; 6] = ["line", "band", "joins", "none", "chevrons", "path"];
-
 /// Place `spec` in `style` inside `frame` (pt). Pure geometry: no objects, no colours but the
 /// resolved colour of each point. Values the program cannot draw ([`Style::cannot`]) fall back
 /// to the field's default, so a plan always comes back.
@@ -50,7 +47,7 @@ fn pos(v: f64, d: f64) -> f64 {
 fn norm(s: &Style) -> Style {
     let d = Style::default();
     let mut o = s.clone();
-    o.axis.kind = pick(&s.axis.kind, &AXES, &d.axis.kind);
+    o.axis.kind = pick(&s.axis.kind, &can::AXIS, &d.axis.kind);
     o.axis.at = pick(&s.axis.at, &can::AXIS_AT, &d.axis.at);
     o.axis.weight = pos(s.axis.weight, d.axis.weight);
     o.marker.kind = pick(&s.marker.kind, &can::MARKER, &d.marker.kind);
@@ -168,6 +165,99 @@ enum K {
     Body,
 }
 
+// Ordinal day in the proleptic Gregorian calendar. Parsing is intentionally
+// independent of time zones, local formats, daylight saving and clock time.
+fn ordinal(date: &str) -> Option<u32> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10
+        || !bytes.iter().enumerate().all(|(i, &b)| {
+            if matches!(i, 4 | 7) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return None;
+    }
+    let y = date[..4].parse::<u32>().ok()?;
+    let m = date[5..7].parse::<usize>().ok()?.checked_sub(1)?;
+    let d = date[8..].parse::<u32>().ok()?;
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if d == 0 || d > *months.get(m)? {
+        return None;
+    }
+    let prev = y.checked_sub(1)?;
+    Some(365 * prev + prev / 4 - prev / 100 + prev / 400 + months[..m].iter().sum::<u32>() + d)
+}
+
+pub(super) fn fractions(spec: &TimelineSpec) -> Option<Vec<f64>> {
+    let days = spec
+        .points
+        .iter()
+        .map(|p| ordinal(&p.date))
+        .collect::<Option<Vec<_>>>()?;
+    if days.windows(2).any(|w| w[1] <= w[0]) {
+        return None;
+    }
+    let first = *days.first()?;
+    let span = days.last()? - first;
+    if span == 0 {
+        return Some(vec![0.5]);
+    }
+    Some(days.iter().map(|d| f64::from(d - first) / f64::from(span)).collect())
+}
+
+// Extend the stem only for collisions on the same side. The date position
+// stays fixed. Cards and opposite-side time labels have separate geometry.
+fn stagger(points: &mut [PointGeom], gap: f64) {
+    for i in 0..points.len() {
+        let (before, rest) = points.split_at_mut(i);
+        let p = &mut rest[0];
+        let mut bounds = Bb::default();
+        for t in [&p.time, &p.title, &p.body].into_iter().flatten() {
+            bounds.rect(t.rect);
+        }
+        let Some(r) = bounds.get() else { continue };
+        let mut dy: f64 = 0.;
+        let above = p.side == Side::Above;
+        let mut occupied = Vec::new();
+        for q in before.iter().filter(|q| q.side == p.side) {
+            for t in [&q.time, &q.title, &q.body].into_iter().flatten() {
+                let a = t.rect.inflate(gap);
+                if a.x < r.right() && a.right() > r.x {
+                    occupied.push(a);
+                }
+            }
+        }
+        // Reuse the first free level, so a sequence of close pairs
+        // does not form an ever taller staircase.
+        occupied.sort_by(|a, b| {
+            if above {
+                b.bottom().total_cmp(&a.bottom())
+            } else {
+                a.y.total_cmp(&b.y)
+            }
+        });
+        for a in occupied {
+            if r.y + dy < a.bottom() && r.bottom() + dy > a.y {
+                dy = if above { a.y - r.bottom() } else { a.bottom() - r.y };
+            }
+        }
+        for t in [&mut p.time, &mut p.title, &mut p.body].into_iter().flatten() {
+            t.rect.y += dy;
+        }
+        if let Some(line) = p.stem.as_mut() {
+            line[1].1 += dy;
+        }
+        if let Some(rule) = p.rule.as_mut() {
+            rule[0].1 += dy;
+            rule[1].1 += dy;
+        }
+    }
+}
+
 fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan, bool) {
     let s = u * k;
     let pad = 12.0 * s;
@@ -196,11 +286,23 @@ fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan,
     }
     let region = Rect::new(frame.x + pad, top + pad, (frame.w - 2.0 * pad).max(0.0), (frame.bottom() - pad - (top + pad)).max(0.0));
     let col = region.w / n as f64;
-    let thick = if matches!(st.axis.kind.as_str(), "line" | "band" | "chevrons" | "path") { st.axis.weight * s } else { 0.0 };
+    let thick = if matches!(st.axis.kind.as_str(), "line" | "band" | "chevrons" | "path" | "bend") { st.axis.weight * s } else { 0.0 };
     let swing = if st.axis.kind == "path" && st.text.side == "alternate" { 14.0 * s } else { 0.0 };
     let env = Env { st, s, gap, region, col, thick, swing };
 
-    let mut pts: Vec<PointGeom> = spec.points.iter().enumerate().map(|(i, p)| point(&env, p, i, region.x + col * (i as f64 + 0.5))).collect();
+    let dated = (st.spacing == "date").then(|| fractions(spec)).flatten();
+    let mut pts: Vec<PointGeom> = spec.points.iter().enumerate().map(|(i, p)| {
+        let x = if let Some(days) = &dated {
+            region.x + col / 2. + days[i] * (region.w - col)
+        } else {
+            region.x + col * (i as f64 + 0.5)
+        };
+        point(&env, p, i, x)
+    }).collect();
+    if dated.is_some() && st.text.kind != "card" && st.time.at == "with-text"
+        && st.icon.at != "with-text" && st.stem.kind == "line" {
+        stagger(&mut pts, gap);
+    }
 
     // cards of one side are equally tall: each grows away from the axis to the tallest
     for side in [Side::Above, Side::Below] {
@@ -229,7 +331,8 @@ fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan,
         _ if alt => region.cy(),
         _ => region.y + (region.h - (na + nb)) / 2.0 + na,
     };
-    let fits = y - na >= region.y - EPS && y + nb <= region.bottom() + EPS;
+    let fits = y - na >= region.y - EPS && y + nb <= region.bottom() + EPS
+        && (dated.is_none() || pts.windows(2).all(|p| !p[0].marker.overlaps(&p[1].marker)));
     for p in pts.iter_mut() {
         shift(p, y);
     }
@@ -346,19 +449,48 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let ts = st.time.size * s;
     let time_txt = p.time.trim();
     let mh = st.marker.size * s;
-    let mw = if st.marker.kind == "block" { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
+    let mw = if matches!(st.marker.kind.as_str(), "block" | "flag" | "stack") { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
+    let mw = match st.marker.kind.as_str() {
+        "flag" => mw.max(mh * 1.7),
+        "stack" => mw.max(mh * 1.45),
+        _ => mw,
+    };
     // in a band the marker bites its edge; on a swinging path it sits away from its text
-    let mc = if in_axis { -d * e.thick / 2.0 } else { -d * e.swing };
-    let marker = Rect::new(x - mw / 2.0, mc - mh / 2.0, mw, mh);
+    // Only change the perpendicular coordinate. Keep the same day anchors,
+    // including for date-spaced charts, and let normal fitting measure the
+    // marker, icon, labels and stem together.
+    let suspended = st.stem.kind == "suspended" && !in_axis && e.swing == 0.;
+    let mc = if suspended {
+        let offset = if i.is_multiple_of(2) { st.stem.length * s } else { 0. };
+        d * (e.thick / 2. + st.stem.length * s + offset + mh / 2.)
+    } else if in_axis {
+        -d * e.thick / 2.0
+    } else if st.marker.kind == "flag" && e.swing == 0. {
+        d * (e.thick + mh) / 2.
+    } else {
+        -d * e.swing
+    };
+    // Displace the anchoring dot only. Neither a true date nor a centred
+    // label may move, even for styles reused with a different point count.
+    let mut anchor = x;
+    if st.axis.kind == "none" && st.spacing == "equal" && st.stem.kind == "line"
+        && st.time.at == "none" && st.marker.inside == "none" && st.icon.at == "none"
+        && let Some(&f) = st.stem.offsets.get(i)
+        && (-0.5..=0.5).contains(&f) {
+        let limit = ((col - mw) / 2. - gap).max(0.);
+        anchor += (f * col).clamp(-limit, limit);
+    }
+    let marker = Rect::new(anchor - mw / 2.0, mc - mh / 2.0, mw, mh);
     // where the stem (or the text) leaves: the marker's edge, or with times in the band the
     // band's edge on the text side
     let edge_t = if in_axis { d * e.thick / 2.0 } else { mc + d * mh / 2.0 };
-    let edge_o = mc - d * mh / 2.0;
+    let edge_o = if suspended { -d * e.thick / 2. } else { mc - d * mh / 2.0 };
 
     // stem
     let stem_len = match st.stem.kind.as_str() {
         "line" => st.stem.length * s,
         "drop" => 0.4 * mh,
+        "pin" => 0.4 * mh + st.stem.length * s,
         _ => 0.0,
     };
     // on a path the marker swings away from its text, so the way to the text crosses the other
@@ -366,7 +498,13 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let cross = if in_axis { 0.0 } else { 2.0 * e.swing };
     let stem_len = if st.stem.kind == "line" { stem_len + cross } else { stem_len };
     let clear = if st.stem.kind == "line" { 0.0 } else { cross };
-    let stem: Option<Line> = if st.stem.kind == "none" { None } else { Some([(x, edge_t), (x, edge_t + d * stem_len)]) };
+    let stem: Option<Line> = if suspended {
+        Some([(x, d * e.thick / 2.), (x, mc - d * mh / 2.)])
+    } else if st.stem.kind == "none" || st.stem.kind == "suspended" {
+        None
+    } else {
+        Some([(anchor, edge_t), (x, edge_t + d * stem_len)])
+    };
     let start = edge_t + d * (stem_len + clear + gap);
 
     // the other side of the axis: icon, then the time label beyond it
@@ -395,6 +533,9 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
                 let dx = clamp_dx(l, other_w, rl, rr);
                 time = Some(time_slot(Rect::new(l + dx, y, other_w, h)));
             }
+            "in-marker" if st.marker.kind == "stack" => {
+                time = Some(time_slot(Rect::new(marker.x + mh * 0.08, marker.y + mh * 0.08, mw - mh * 0.08, mh * 0.68)));
+            }
             "in-marker" => time = Some(time_slot(marker)),
             "in-axis" => {
                 let w = (col - 2.0 * gap).max(1.0);
@@ -412,7 +553,7 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     // text column width
     let card = st.text.kind == "card";
     // cards keep a clear gap between neighbours
-    let base = if alt { 2.0 * col - 3.0 * gap } else if card { col - 6.0 * gap } else { col - 2.0 * gap };
+    let base = if alt { 2.0 * col - 3.0 * gap } else if card { col - st.card.gap.max(0.0) * s } else { col - 2.0 * gap };
     let base = if st.text.width > 0.0 { base.min(st.text.width * s) } else { base };
     let centred = card || st.text.align == "center";
     // left-aligned text: every block starts the same distance left of its stem, far enough that
@@ -556,6 +697,36 @@ mod tests {
     }
     fn parts(p: &PointGeom) -> Vec<Rect> {
         rects(p)
+    }
+
+    #[test]
+    fn suspended_icons_keep_their_own_anchors_and_text_clearance() {
+        for side in ["below","above"] {
+            let mut st = Style::default();
+            st.text.side = side.into();
+            st.icon.at = "in-marker".into();
+            st.time.at = "with-text".into();
+            st.stem.kind = "suspended".into();
+            st.stem.length = 50.;
+            st.marker.size = 29.;
+            st.axis.kind = "band".into();
+            st.axis.weight = 7.;
+            let p = plan(&spec(10), &st, frame());
+            let d = if side == "below" { 1. } else { -1. };
+            assert!(d * (p.points[0].marker.cy() - p.points[1].marker.cy()) > 0.);
+            for g in &p.points {
+                let [(x, start), (u, end)] = g.stem.unwrap();
+                assert_eq!(x, u);
+                assert_eq!(x, g.x);
+                assert!((start - p.axis.y - d * p.axis.thickness / 2.).abs() < EPS);
+                assert!((end - g.marker.cy() + d * g.marker.h / 2.).abs() < EPS);
+                assert!(g.marker.contains(&g.icon.unwrap()));
+                for slot in [&g.time, &g.title, &g.body].into_iter().flatten() {
+                    assert!(!slot.rect.overlaps(&g.marker));
+                    assert!(frame().contains(&slot.rect));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1150,5 +1321,104 @@ mod tests {
                 assert!(inside(q.marker, f));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+
+    fn schedule(days: &[&str]) -> TimelineSpec {
+        let points = days
+            .iter()
+            .map(|day| super::super::Point {
+                title: "Event".into(),
+                date: day.to_string(),
+                time: "Day".into(),
+                ..Default::default()
+            })
+            .collect();
+        TimelineSpec {
+            points,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dates_use_elapsed_days_and_keep_authored_order() {
+        let spec = schedule(&["2024-02-28", "2024-03-01", "2024-03-05"]);
+        assert_eq!(fractions(&spec).unwrap(), vec![0., 1. / 3., 1.]);
+        assert!(ordinal("1900-02-29").is_none());
+        assert!(ordinal("2000-02-29").is_some());
+        for bad in [
+            "2025-02-29",
+            "2026-00-01",
+            "2026-04-31",
+            "2026-01-00",
+            "2026-1-01",
+            "日-1-2",
+            "",
+        ] {
+            assert_eq!(ordinal(bad), None);
+        }
+        assert!(fractions(&schedule(&["2026-11-16", "2026-11-15"])).is_none());
+        assert!(fractions(&schedule(&["2026-11-16", "2026-11-16"])).is_none());
+        assert_eq!(fractions(&schedule(&["2026-11-16"])).unwrap(), vec![0.5]);
+    }
+
+    #[test]
+    fn explicitly_dated_clusters_move_labels_but_keep_markers() {
+        let spec = schedule(&["2024-02-28", "2024-03-01", "2024-03-18"]);
+        let mut st = Style::default();
+        st.text.side = "above".into();
+        st.time.at = "with-text".into();
+        st.stem.kind = "line".into();
+        let f = Rect::new(0., 0., 900., 420.);
+        let a = plan(&spec, &st, f);
+        st.spacing = "date".into();
+        let b = plan(&spec, &st, f);
+        let ratio = |p: &Plan| (p.points[1].x - p.points[0].x) / (p.points[2].x - p.points[0].x);
+        assert!((ratio(&a) - 0.5).abs() < 1e-8);
+        assert!((ratio(&b) - 2. / 19.).abs() < 1e-8);
+        let labels = |p: &PointGeom| p.title.as_ref().unwrap().rect;
+        assert!(!labels(&b.points[0]).overlaps(&labels(&b.points[1])));
+    }
+}
+
+#[cfg(test)]
+mod card_spacing {
+    use super::*;
+    use crate::timeline::Point;
+    #[test]
+    fn offset_callouts_keep_their_labels_in_place_and_do_not_shift_dates() {
+        let spec = TimelineSpec { points: vec![Point { title: "A".into(), date: "2026-01-01".into(), ..Default::default() }], ..Default::default() };
+        let mut st = Style::default();
+        st.axis.kind = "none".into();
+        st.time.at = "none".into();
+        st.stem.offsets = vec![0.25];
+        let f = Rect::new(0., 0., 672., 357.);
+        let p = plan(&spec, &st, f);
+        let line = p.points[0].stem.unwrap();
+        assert_eq!(line[0].0, p.points[0].marker.cx());
+        assert!(line[0].0 > f.cx());
+        assert_eq!(line[1].0, f.cx());
+        st.spacing = "date".into();
+        assert_eq!(plan(&spec, &st, f).points[0].marker.cx(), f.cx());
+        st.stem.offsets.push(1.);
+        assert!(!crate::timeline::style::check(&mut st).is_empty());
+    }
+
+    #[test]
+    fn card_gap_is_scaled_and_does_not_move_anchors() {
+        let spec = TimelineSpec { points: vec![Point { title: "Label".into(), ..Default::default() }; 3], ..Default::default() };
+        let mut style = Style::default();
+        style.text.kind = "card".into();
+        let frame = Rect::new(0., 0., 1344., 714.);
+        let before = plan(&spec, &style, frame);
+        style.card.gap = 6.;
+        let after = plan(&spec, &style, frame);
+        assert_eq!(before.points[0].marker.cx(), after.points[0].marker.cx());
+        assert_eq!(after.points[1].card.unwrap().x - after.points[0].card.unwrap().right(), 12.);
+        assert_eq!(before.points[1].card.unwrap().x - before.points[0].card.unwrap().right(), 48.);
     }
 }

@@ -403,7 +403,7 @@
       const my = ++tok;
       let r;
       try {
-        r = await LP.render(S.spec, { styles: S.styleList, macros: opts.macros });
+        r = await LP.render(S.spec, { target: opts.target, styles: S.styleList, macros: opts.macros });
       } catch (e) {
         warn.textContent = e.message;
         return;
@@ -621,14 +621,9 @@
           change((sp) => {
             const dt = sp.data[id];
             if (!dt) return;
-            const n = dt.rows.length + 1;
-            const next = dt.columns.map((_, ci) => {
-              const vals = dt.rows.map((row) => row[ci]).filter((v) => v != null && v !== "");
-              const allNum = vals.length > 0 && vals.every((v) => isNum(v));
-              if (allNum) return 0;
-              return ci === 0 ? `項目 ${n}` : "";
-            });
-            dt.rows.push(next);
+            // A fresh row is not an observation. In particular, zero is a
+            // real measurement and [0, 0] is not an unspecified interval.
+            dt.rows.push(dt.columns.map(() => null));
           }, "structure");
           o.onStruct?.();
         },
@@ -670,9 +665,9 @@
     function renameColumn(sp, id, from, to) {
       const t = sp.data[id];
       t.columns = t.columns.map((c) => (c === from ? to : c));
-      for (const p of sp.panels.filter((q) => q.data === id)) {
+      for (const p of sp.panels.filter((q) => (q.data ?? Object.keys(sp.data)[0]) === id)) {
         for (const k of ["x", "y", "group", "size", "event"]) if (p[k] === from) p[k] = to;
-        for (const s of p.series ?? []) for (const k of ["y", "err", "x", "y2", "score", "truth"]) if (s[k] === from) s[k] = to;
+        for (const s of p.series ?? []) for (const k of ["y", "err", "err_low", "err_high", "x", "y2", "score", "truth"]) if (s[k] === from) s[k] = to;
       }
     }
     async function importFile(f) {
@@ -1244,7 +1239,28 @@
           bland: [["y", "方法 A"], ["y2", "方法 B"]],
           line: [["y", "y 欄"], ["err", "誤差欄"]], bar: [["y", "數值欄"], ["err", "誤差欄"]],
         }[p.type] ?? [["y", "數值欄"]];
-        for (const [k, label] of fields) box.append(row(label, colSel(p, () => s[k], (v) => (s[k] = v ?? undefined))));
+        for (const [k, label] of fields) {
+          box.append(row(label, colSel(p, () => s[k], (v) => {
+            s[k] = v ?? undefined;
+            if (k === "err" && v && p.type === "bar") {
+              delete s.err_low;
+              delete s.err_high;
+            }
+          })));
+        }
+        if (p.type === "bar") {
+          const limits = h("details", { class: "lp-interval" }, h("summary", {}, "不對稱區間"));
+          limits.open = !!(s.err_low || s.err_high);
+          for (const [key, title] of [["err_low", "下界欄"], ["err_high", "上界欄"]]) {
+            const control = colSel(p, () => s[key], (v) => {
+              s[key] = v ?? undefined;
+              if (v) delete s.err;
+            });
+            control.setAttribute("aria-label", title);
+            limits.append(row(title, control));
+          }
+          box.append(limits);
+        }
         box.append(row("名稱", text(() => s.label, (v) => (s.label = v), "可寫 $…$")));
         box.append(h("div", { class: "lp-row" }, check(() => s.ours, (v) => (s.ours = v || undefined), "我們的（強調色）"), p.type === "radar" ? check(() => s.ref, (v) => (s.ref = v || undefined), "參考（灰虛線）") : null));
         if (isSingleBar) {
@@ -1612,7 +1628,7 @@
             use.onclick = () => change((sp) => replaceAll(sp, { ...a.spec, caption: sp.caption ?? "" }), "structure");
             card.append(pic, h("p", {}, a.why), use);
             grid.append(card);
-            LP.render(a.spec, { styles: S.styleList, macros: opts.macros }).then((r) => { pic.innerHTML = r.svg; }).catch((e) => { pic.textContent = e.message; });
+            LP.render(a.spec, { target: opts.target, styles: S.styleList, macros: opts.macros }).then((r) => { pic.innerHTML = r.svg; }).catch((e) => { pic.textContent = e.message; });
           }
           syncQuick();
         } catch (e) { toast(e.message, { err: true, ms: 7000 }); }
@@ -1631,7 +1647,7 @@
 
     // ── export / done ──
     async function finalSvg() {
-      const r = await LP.render(S.spec, { styles: S.styleList, macros: opts.macros });
+      const r = await LP.render(S.spec, { target: opts.target, styles: S.styleList, macros: opts.macros });
       return r;
     }
     function exportMenu(anchor) {

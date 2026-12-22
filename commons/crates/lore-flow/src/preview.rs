@@ -135,8 +135,19 @@ fn text_svg(out: &mut String, tb: &TextBody, x: f64, y: f64, w: f64, h: f64, sca
     let (bw, bh) = if matches!(vert, Some("vert270") | Some("vert")) { (h, w) } else { (w, h) };
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let (bx, by) = (cx - bw / 2.0, cy - bh / 2.0);
-    let sizes: Vec<f64> = tb.paras.iter().map(|p| p.runs.iter().map(|r| r.look.size).fold(p.end.as_ref().map(|e| e.size).unwrap_or(0.0), f64::max) * scale).collect();
-    let total: f64 = sizes.iter().map(|s| s * 1.2).sum();
+    // PPTX import resolves a missing paragraph mark to the default font size
+    // (often 18 pt). It sets the height of a blank line, not of a printed label.
+    let lines: Vec<_> = tb.paras.iter().map(|p| {
+        let printed = p.runs.iter().filter(|r| match r.kind.as_str() {
+            "br" => false,
+            "math" => !r.latex.as_deref().unwrap_or(&r.text).trim().is_empty(),
+            _ => !r.text.trim().is_empty(),
+        }).map(|r| r.look.size).reduce(f64::max);
+        let size = printed.or_else(|| p.end.as_ref().map(|e| e.size))
+            .unwrap_or_else(|| p.runs.iter().map(|r| r.look.size).fold(0.0, f64::max));
+        (size * scale, printed.is_some())
+    }).collect();
+    let total: f64 = lines.iter().map(|(size, _)| size * 1.2).sum();
     let ins: Vec<f64> = tb.insets.iter().map(|v| *v as f64 / EMU_PT * scale).collect();
     let mut ty = match tb.anchor.as_str() {
         "ctr" => by + (bh - total) / 2.0,
@@ -148,7 +159,7 @@ fn text_svg(out: &mut String, tb: &TextBody, x: f64, y: f64, w: f64, h: f64, sca
         Some("vert") => format!(" transform=\"rotate(90 {} {})\"", n(cx), n(cy)),
         _ => String::new(),
     };
-    for (p, size) in tb.paras.iter().zip(&sizes) {
+    for (p, (size, visible)) in tb.paras.iter().zip(&lines) {
         let (anchor, tx) = match p.align.as_str() {
             "ctr" => ("middle", bx + bw / 2.0),
             "r" => ("end", bx + bw - ins[2]),
@@ -156,7 +167,7 @@ fn text_svg(out: &mut String, tb: &TextBody, x: f64, y: f64, w: f64, h: f64, sca
         };
         let base = ty + size * 0.92;
         ty += size * 1.2;
-        if p.runs.is_empty() {
+        if !visible {
             continue;
         }
         // a line holding LaTeX maths says so (its source, size, font, colour), so a page can set it
@@ -346,6 +357,20 @@ fn flow_node_id(name: &str) -> Option<&str> {
     Some(after)
 }
 
+/// A slot is local to a node. Child shapes (e.g. the sun on a photo
+/// placeholder) share its index, so replacing the slot hides them together.
+fn photo_attr(name: &str, rect: (f64, f64, f64, f64)) -> Option<String> {
+    let (parent, part) = name.rsplit_once("/photo:")?;
+    flow_node_id(parent)?;
+    let (id, decoration) = part.split_once(':').map_or((part, false), |(a, _)| (a, true));
+    let id = id.parse::<u8>().ok().filter(|i| (1..=64).contains(i))?;
+    if decoration {
+        return Some(format!(r#" data-photo-detail="{id}""#));
+    }
+    let (x, y, w, h) = rect;
+    Some(format!(r#" data-photo-slot="{id}" data-photo-box="{} {} {} {}""#, n(x), n(y), n(w), n(h)))
+}
+
 fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
     if o.hidden {
         return;
@@ -357,7 +382,7 @@ fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
         tf.push_str(&format!(" transform=\"rotate({} {} {})\"", n(f.rot), n(x + w / 2.0), n(y + h / 2.0)));
     }
     let node_id = flow_node_id(&o.name);
-    let node_attr = node_id.map(|id| format!(" data-node-id=\"{}\"", esc(id))).unwrap_or_default();
+    let node_attr = node_id.map(|id| format!(" data-node-id=\"{}\"", esc(id))).or_else(|| photo_attr(&o.name, (x, y, w, h))).unwrap_or_default();
     match &o.kind {
         Kind::Text(sp) | Kind::Shape(sp) => {
             if !node_attr.is_empty() && !tf.is_empty() {
@@ -511,7 +536,68 @@ pub fn svg_with(objects: &[Object], w: f64, h: f64, zoom: f64, pictures: &dyn Fn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lore_canvas::Geom;
+    use lore_canvas::{Geom, Look, Para, Run};
+
+    fn run(text: &str, size: f64) -> Run {
+        Run::text(text, "body", Look { size, ..Look::default() })
+    }
+
+    #[test]
+    fn photo_slots_are_indexed_in_local_drawing_order() {
+        use crate::figure::{Catalogue, FlowSpec, render, preview_svg};
+        let spec = FlowSpec {
+            dsl: "fig test\nx: image \"Input\"\ny: image-stack \"Pair\" style=gallery n=2\nx -> y".into(),
+            ..Default::default()
+        };
+        let (fig, _) = render(&spec, &Catalogue::builtin(), None, &crate::NoMath, spec.frame_rect(), 2).unwrap();
+        let svg = preview_svg(&fig, 600.);
+        assert_eq!(svg.matches("data-photo-slot=").count(), 3);
+        assert_eq!(svg.matches("data-photo-detail=").count(), 6);
+        assert_eq!(svg.matches("data-photo-box=").count(), 3);
+        assert_eq!(svg.matches(r#"data-photo-slot="1""#).count(), 2);
+        assert!(super::photo_attr("flow:test/x/photo:0", (0.,0.,0.,0.)).is_none());
+        assert!(super::photo_attr("flow:test/edge:a-b/photo:1", (0.,0.,0.,0.)).is_none());
+    }
+    #[test]
+    fn small_labels_keep_their_baseline_after_pptx_import() {
+        for anchor in ["t", "ctr", "b"] {
+            let tb = TextBody {
+                insets: [0; 4], anchor: anchor.into(),
+                paras: vec![Para::new(vec![run("Layer", 10.0)])],
+                ..TextBody::default()
+            };
+            let mut o = crate::modules::shape("layer", "rect", 8.0, 8.0, 60.0, 20.0, Paint::None, None);
+            o.id = 2;
+            o.kind.sp_mut().unwrap().text = Some(tb);
+            let before = svg(std::slice::from_ref(&o), 100.0, 80.0, 1.0);
+            let bytes = crate::pptx::single_slide(&[o], 100.0, 80.0).unwrap();
+            let deck = crate::pptx::read(&bytes).unwrap();
+            let after = svg(&deck.slides[0].objects, 100.0, 80.0, 1.0);
+            assert_eq!(before, after, "anchor={anchor}");
+        }
+    }
+
+    #[test]
+    fn empty_line_uses_its_mark_and_printed_line_uses_its_largest_run() {
+        let mut blank = Para::new(vec![]);
+        blank.end = Some(Look { size: 15.0, ..Look::default() });
+        let mut br = run("", 28.0);
+        br.kind = "br".into();
+        let mut math = run("", 10.0);
+        math.kind = "math".into();
+        math.latex = Some("x".into());
+        let mut line = Para::new(vec![run("Value ", 8.0), math, run(" ", 24.0), br]);
+        line.end = Some(Look { size: 18.0, ..Look::default() });
+        for runs in [vec![], vec![run("", 10.0)]] {
+            blank.runs = runs;
+            let tb = TextBody { insets: [0; 4], paras: vec![blank.clone(), line.clone()], ..TextBody::default() };
+            let mut out = String::new();
+            text_svg(&mut out, &tb, 0.0, 0.0, 100.0, 80.0, 1.0);
+            // Blank line 15 × 1.2, then the 10 pt formula's baseline at 10 × 0.92.
+            assert_eq!(out.matches("<text ").count(), 1);
+            assert!(out.contains(r#"y="27.2""#) && out.contains(r#"data-size="10""#), "{out}");
+        }
+    }
 
     #[test]
     fn flow_node_id_matches_only_top_level_nodes() {

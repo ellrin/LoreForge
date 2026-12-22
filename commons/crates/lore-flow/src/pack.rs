@@ -561,12 +561,21 @@ impl Ctx2<'_> {
         Shape { w: geo.w.max(tw + pad) + 2.0 * pad, h: geo.h + band + if band > 0.0 { pad } else { 2.0 * pad }, ends: vec![], kids: vec![] }
     }
 
+    // On the compact packing path the bottom padding already consumes
+    // part of the available height. Reserve a smaller gutter on both
+    // sides of the line without changing the overall inter-node pitch.
+    fn title_band(&self, size: f64) -> f64 {
+        let stroke = self.m.theme.panel.line_w.max(0.0);
+        let gutter = (size / 8.0 + stroke / 2.0).max(1.0);
+        size * 1.3 + 2.0 * gutter
+    }
+
     fn area_title(&self, a: &Area) -> (f64, f64) {
         if a.bare || a.title.is_empty() {
             return (0.0, 0.0);
         }
         let ts = self.m.theme.title_size();
-        (ts * 1.3 + 2.0, text::width(&a.title, ts) * 1.06)
+        (self.title_band(ts), text::width(&a.title, ts) * 1.06)
     }
 
     /// The shapes a frame can take at one enlargement: every way of breaking its items into
@@ -1355,7 +1364,7 @@ fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, b
         .map(|(i, a)| {
             let r = rects[i];
             let (band, tw) = cx.area_title(a);
-            let title_rect = (band > 0.0).then(|| Rect::new(r.x + cx.pad(), r.y + 1.0, tw, ts * 1.3));
+            let title_rect = (band > 0.0).then(|| Rect::new(r.x + cx.pad(), r.y + (band - ts * 1.3) / 2.0, tw, ts * 1.3));
             PanelBox { id: a.id.clone(), title: a.title.clone(), rect: r, title_rect, bare: a.bare, down: a.down }
         })
         .collect();
@@ -1368,9 +1377,9 @@ fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, b
             .into_iter()
             .map(|(i, mut b, _)| {
                 if let Some(r) = reg_rect[i] {
-                    let (tw, th, _) = crate::plate::reg_title(&g.regions[i], m.theme);
+                    let (tw, th, band) = crate::plate::reg_title(&g.regions[i], m.theme);
                     b.title = crate::plate::title_lines(&g.regions[i].title, m.theme.font.size);
-                    b.title_rect = (!g.regions[i].title.is_empty()).then(|| Rect::new(r.x + cx.pad(), r.y + 1.0, tw, th));
+                    b.title_rect = (!g.regions[i].title.is_empty()).then(|| Rect::new(r.x + cx.pad(), r.y + (band - th) / 2.0, tw, th));
                     b.rect = r;
                 }
                 b

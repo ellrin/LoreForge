@@ -353,8 +353,18 @@ pub fn pdf(tools: &Tools, svg_doc: &str, w_mm: f64, h_mm: f64) -> Result<Vec<u8>
 /// `GET /plot/api/styles` answers as `styles`) and the DOM is read back. For jobs on the server
 /// (L-Paper's 寫書) that make figures with no editor open.
 pub fn render_spec(tools: &Tools, spec_json: &str, styles: &serde_json::Value) -> Result<String, ExportError> {
+    render_for(tools, spec_json, styles, false)
+}
+
+/// Use the same print limits as the manuscript editor, independent of venue.
+pub fn render_paper_spec(tools: &Tools, spec_json: &str, styles: &serde_json::Value) -> Result<String, ExportError> {
+    render_for(tools, spec_json, styles, true)
+}
+
+fn render_for(tools: &Tools, spec_json: &str, styles: &serde_json::Value, paper: bool) -> Result<String, ExportError> {
+    let target = if paper { "'paper'" } else { "null" };
     serde_json::from_str::<serde_json::Value>(spec_json).map_err(|e| ExportError::Failed(format!("規格不是 JSON：{e}")))?;
-    let out = run_page(tools, &format!("(async()=>{{const r=await LorePlot.render({spec_json},{{styles:__S,macros:__M}});return r.svg;}})()"), styles, &serde_json::json!({}))?;
+    let out = run_page(tools, &format!("(async()=>{{const r=await LorePlot.render({spec_json},{{target:{target},styles:__S,macros:__M}});return r.svg;}})()"), styles, &serde_json::json!({}))?;
     let svg = out.as_str().unwrap_or("").to_string();
     if !svg.trim_start().starts_with("<svg") {
         return Err(ExportError::Failed("Chrome 沒有畫出圖".into()));
