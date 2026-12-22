@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src @HASHES@; base-uri 'none'; form-action 'none'">
+<title>L-Council　會議室選樣</title>
+<style>@STYLE@</style>@THEME@</head>
+<body>
+<div id="bar">
+ <b>L<span>/</span>COUNCIL</b>
+ <nav aria-label="環境" id="places"><button data-room="0">原版</button><button data-room="1">星環</button><button data-room="2">藏書殿</button><button data-room="3">雨城</button></nav>
+ <span id="status">離線試作</span>
+ <select id="layout" aria-label="排版"><option value="base">原排版</option><option value="pair" selected>並讀</option><option value="solo">專注</option></select>
+ <button id="review" hidden>看修訂</button><button id="hands">舉手</button><button id="echo">Echo</button>
+ <button id="poolOpen">會前準備</button><button id="portraits">投影</button><button id="appearance"><i></i>配色</button><button id="more" aria-label="操作與動態設定">操作</button>
+</div>
+<main class="stage" id="stage"></main>
+<dialog id="options"><div class="topline"><strong id="title"></strong><button class="btn" id="close">關閉</button></div><div id="body"></div></dialog>
+<dialog id="library" aria-labelledby="libTitle">
+ <div class="topline"><h2 id="libTitle">會前頭像庫</h2><button class="btn" id="cancelPool">先看會場</button></div>
+ <p id="poolGuide">先放圖片。確認本場名單後，才會隨機配對。</p>
+ <div id="dropzone">
+ <button id="browse" class="btn primary">＋ 加入圖片</button>
+ <button id="folder" class="btn">從資料夾加入</button>
+ <div>可多選或拖曳圖片到這裡　·　PNG、JPEG、WebP，每張最多 5 MB</div>
+ <input hidden type="file" id="files" multiple accept="image/png,image/jpeg,image/webp">
+ <input hidden type="file" id="directory" multiple webkitdirectory accept="image/png,image/jpeg,image/webp">
+ </div>
+ <div id="tray"></div>
+ <div class="between"><span id="poolCount"></span><span role="status" id="poolNote"></span></div>
+ <div class="between"><b>本場抽選</b><label><input id="includeCrew" type="checkbox"> 加入書記與搜尋</label></div>
+ <div id="lineup"></div>
+ <p id="drawNote"></p>
+ <div class="between actions"><small>只在本機讀取，重新整理後清除。你和 Echo 保留自己的頭像。</small>
+ <button id="reroll" class="btn">預抽</button><button id="start" class="btn primary">隨機分配並開會</button></div>
+</dialog>
+<dialog id="faces" aria-label="席位投影">
+ <div><label>席位 <select id="which"></select></label><button id="chooseFile" class="btn primary">選擇圖片</button>
+ <input hidden id="photo" type="file" accept="image/png,image/jpeg,image/webp">
+ <button class="btn" id="restore">移除圖片</button>
+ <label>全場投影 <select id="effect"><option value="holo">光束</option><option value="iris">光環</option><option value="color">原色</option></select></label>
+ <button class="btn" id="done">完成</button></div>
+ <div><label>縮放 <input type="range" id="zoom" min="100" max="250"></label>
+ <label>水平 <input type="range" id="x"></label><label>垂直 <input type="range" id="y"></label></div>
+ <small><span id="message" role="status"></span>　PNG、JPEG、WebP，最多 5 MB。只在本機預覽，重新整理即清除。</small>
+</dialog>
+<template id="guide">
+<p>這是一場離線的模擬會議，發言和查找都用範例。切換渲染或排版不會重開會議。</p>
+<p><b>1 / 2 / 3</b>　請專家發言。按「舉手」可測試插話請求。</p>
+<p><b>Q / W / O / P</b>　書記、搜尋、改述、Echo。輸入時請加 Option 或 Alt。Esc 收起對話。</p>
+<p>在桌面空白處拖曳改變 3D 視角，放開回正。少於 900 px 沿用原來的窄版。會議內容與材質都只存在此頁。</p>
+<label><input type="checkbox" id="quiet"> 減少動態（待機時停止重繪 3D）</label>
+<p><button class="btn" id="full">只看會場 · 再按 Esc 返回</button></p>
+<details><summary>Three.js 授權</summary><pre>@LICENSE@</pre></details>
+</template>
+@JS@</body></html>

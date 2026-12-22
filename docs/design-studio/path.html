@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>LoreForge · 會議與找檔試作</title>
+<link rel="stylesheet" href="../../commons/ui/theme.css">
+<link rel="stylesheet" href="../../commons/ui/base.css">
+<link rel="stylesheet" href="../../L-Council/web/room.css">
+<link rel="stylesheet" href="path.css">
+<script src="../../commons/ui/theme.js"></script>
+<script src="../../commons/ui/icons.js"></script>
+<script src="../../L-Council/web/room.js"></script>
+</head>
+<body>
+<div id="study">
+<div class="rail">
+<strong>L<span>/</span> FORGE</strong>
+<nav id="sections"><button data-tab="room">Council</button><button data-tab="shelf">Shelf</button><button data-tab="brain">Brain</button><button data-tab="merge">資料夾整合</button></nav>
+<span class="grow"></span><small>離線試作</small><button id="appearance">整體顏色</button><button id="help">怎麼試</button>
+</div>
+<div id="cnav" class="rail">
+<nav id="versions"><button data-art="0">V0 原版</button><button data-art="1">V1 精修</button><button data-art="2">V2 環形艙</button><button data-art="3">V3 夜航</button></nav><span class="grow"></span>
+<span id="guide">按 1–3 換人發言 · P 找 Echo</span>
+<button id="echoButton">Echo</button>
+</div>
+<main id="room" class="stage"></main>
+<div id="library" hidden>
+<div class="rail"><button id="prev">← 上一步</button><input id="term" type="search" autocomplete="off" placeholder="找名稱、資料夾、用途或內容" aria-label="搜尋範例"><button id="clearAll">清除條件</button><span class="grow"></span><button id="seat">Echo 留位</button></div>
+<div id="desk"><div id="panel"></div><aside id="echoSeat"></aside></div>
+</div>
+</div>
+<dialog id="popup"><div class="rail"><b id="heading"></b><span class="grow"></span><button id="done">關閉</button></div><section id="content"></section></dialog>
+<script src="path.js"></script>
+</body></html>
