@@ -218,7 +218,8 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   mkdir -p "$(dirname "$BIN")"
   cp "$BUILT" "$BIN.new" && mv "$BIN.new" "$BIN"
 elif [[ ! -x "$BIN" ]]; then
-  echo "注意：找不到執行檔 ${BIN}（因為加了 --skip-build）；請先編譯再執行排程。" >&2
+  echo "還沒有安裝過執行檔（${BIN}），不能用 --skip-build；請拿掉它再裝一次。" >&2
+  exit 1
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
