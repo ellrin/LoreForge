@@ -3,7 +3,7 @@
 L-Brain 的個人 space：只有你看得到，放在你自己的 private repo。
 
 ```
-space.toml        id、名稱、kind = personal、成員、圖片位置（iCloud Drive）
+space.toml        id、名稱、kind = personal、成員（第一次建立時填 profile 的 id）、圖片位置（iCloud Drive）
 kinds.toml        知識卡種類與額外欄位
 apps.toml         各 App 宣告的種類與連結型別
 tags.json         領域（domains）與標籤階層（deep-learning/cnn）

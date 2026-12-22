@@ -82,16 +82,39 @@ impl Home {
     }
 
     /// `private/<app>`, created from `private-example/<app>` the first time:
-    /// copies files that are missing, never overwrites one.
+    /// copies files that are missing, never overwrites one. A space copied that
+    /// way (`space.toml`) lists the profile's id as its member.
     pub fn seed_app(&self, app: &str) -> std::io::Result<Option<PathBuf>> {
         let Some(dir) = self.app_dir(app) else { return Ok(None) };
         if !dir.exists() {
             match self.example_dir(app) {
-                Some(ex) => copy_missing(&ex, &dir)?,
+                Some(ex) => {
+                    copy_missing(&ex, &dir)?;
+                    self.claim_space(&dir)?;
+                }
                 None => std::fs::create_dir_all(&dir)?,
             }
         }
         Ok(Some(dir))
+    }
+
+    /// The example's space lists the example's user, and whoever is not a member gets no
+    /// review schedule: a fresh copy lists the profile's id. `scripts/setup.sh` does the same.
+    fn claim_space(&self, dir: &Path) -> std::io::Result<()> {
+        let file = dir.join("space.toml");
+        let valid = |id: &String| !id.is_empty() && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        let Some(id) = self.prefs().profile.id.filter(valid) else { return Ok(()) };
+        if !file.is_file() {
+            return Ok(());
+        }
+        let text: String = std::fs::read_to_string(&file)?
+            .split_inclusive('\n')
+            .map(|line| match (line.starts_with("members"), line.find('['), line.find(']')) {
+                (true, Some(a), Some(b)) if a < b => format!("{}[\"{id}\"]{}", &line[..a], &line[b + 1..]),
+                _ => line.to_string(),
+            })
+            .collect();
+        std::fs::write(file, text)
     }
 
     /// `private/shared` (may not exist).
@@ -258,6 +281,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(t.path().join("private-example/App/notes/a.txt")).unwrap(), "example");
         // an app without an example still gets an empty folder
         assert!(h.seed_app("New").unwrap().unwrap().is_dir());
+    }
+
+    #[test]
+    fn a_fresh_space_lists_the_profile_id_and_an_existing_one_is_left_alone() {
+        let (t, h) = layout();
+        let example = "id = \"personal\"\nmembers = [\"ellrin\"]          # you\n\n[assets]\nbackend = \"icloud\"\n";
+        std::fs::create_dir_all(t.path().join("private-example/KnowledgeBase")).unwrap();
+        std::fs::write(t.path().join("private-example/KnowledgeBase/space.toml"), example).unwrap();
+        std::fs::create_dir_all(t.path().join("private/shared")).unwrap();
+        std::fs::write(t.path().join("private/shared/profile.toml"), "id = \"daidai\"\n").unwrap();
+        let space = h.seed_app("KnowledgeBase").unwrap().unwrap().join("space.toml");
+        assert_eq!(std::fs::read_to_string(&space).unwrap(), example.replace("ellrin", "daidai"));
+        // a space someone already has keeps its members
+        std::fs::write(&space, example).unwrap();
+        h.seed_app("KnowledgeBase").unwrap();
+        assert_eq!(std::fs::read_to_string(&space).unwrap(), example);
     }
 
     #[test]

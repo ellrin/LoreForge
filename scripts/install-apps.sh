@@ -1,12 +1,15 @@
 #!/bin/zsh
 # 編譯 LoreForge 的 Mac App、安裝並放進 Dock。
 #
-#   scripts/install-apps.sh                     全部：L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck
+#   scripts/install-apps.sh                     全部 11 個：L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck
+#                                               L-Chron L-Council L-Course L-Lab
 #   scripts/install-apps.sh L-Slide ...   只做指定的 App
 #   scripts/install-apps.sh --no-dock ...       不動 Dock
 #
-# Tauri App（L-Paper、L-Slide、L-Brain、L-Reader、L-Echo、L-Shelf）裝到 /Applications，
+# Tauri App（L-Deck 以外的全部）裝到 /Applications（LOREFORGE_APPS_DIR 可換位置），
 # L-Deck 用它自己的 build.sh 裝到 ~/Applications。安裝前會先結束正在執行的舊版。
+# L-Course 會先編譯網頁（L-Course/web 的 npm ci、npm run build）。
+# 一個 App 失敗不會停下其他的；最後列出失敗的。
 # Dock：每個 App 一個項目；名稱相同但指向別的位置（例如舊的編譯資料夾）的項目會被換掉，
 # 其他項目不動。
 # 簽章：鑰匙圈裡有「LoreForge Local」簽章憑證（本機自己做的，見 README「Quick start」）就用它簽，
@@ -20,7 +23,7 @@ apps=()
 for a in "$@"; do
   case $a in
     --no-dock) dock=0 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set /{/^#/p;}' "$0"; exit 0 ;;
     L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck|L-Chron|L-Council|L-Course|L-Lab) apps+=$a ;;
     *) echo "不認得的 App：$a" >&2; exit 2 ;;
   esac
@@ -48,29 +51,52 @@ quit() { osascript -e "tell application id \"$1\" to quit" >/dev/null 2>&1 || tr
 # 改名前的 App 名稱：同一個 App（bundle id 沒變），安裝新名稱時把舊的那份移掉，Dock 上的舊圖示原地換成新的。
 typeset -A old_name=(L-Paper PaperComposer L-Slide SlideComposer L-Brain KnowledgeBase L-Reader LoreReader L-Echo LoreEcho L-Shelf LoreShelf L-Deck NeonDeck L-Chron LoreChron L-Council LoreCouncil L-Course LoreCourse L-Lab LoreLab)
 
-installed=()
-for a in $apps; do
-  echo "== $a"
+apps_dir=${LOREFORGE_APPS_DIR:-/Applications}
+
+# 編譯並安裝一個 App。在自己的子 shell 裡跑，失敗只停這一個。
+install_one() {
+  local a=$1 id
   if [[ $a == L-Deck ]]; then
     (cd "$root/L-Deck" && ./build.sh install)
     rm -rf "$HOME/Applications/${old_name[$a]}.app"
-    installed+="$HOME/Applications/L-Deck.app"
-    continue
+    return
+  fi
+  if [[ $a == L-Course ]]; then
+    (cd "$root/$a/web" && npm ci && npm run build)
   fi
   id=$(sed -n 's/.*"identifier": *"\([^"]*\)".*/\1/p' "$root/$a/apps/desktop/tauri.conf.json")
   (cd "$root/$a/apps/desktop" && cargo tauri build --bundles app)
   quit "$id"
   sleep 1
-  rm -rf "/Applications/$a.app"
-  rm -rf "/Applications/${old_name[$a]}.app"
-  cp -R "$root/$a/target/release/bundle/macos/$a.app" /Applications/
-  sign_app "/Applications/$a.app"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$a.app" >/dev/null 2>&1 || true
-  echo "✔ /Applications/$a.app"
-  installed+="/Applications/$a.app"
+  rm -rf "$apps_dir/$a.app"
+  rm -rf "$apps_dir/${old_name[$a]}.app"
+  cp -R "$root/$a/target/release/bundle/macos/$a.app" "$apps_dir/"
+  sign_app "$apps_dir/$a.app"
+  [[ $apps_dir != /Applications ]] ||
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$apps_dir/$a.app" >/dev/null 2>&1 || true
+  echo "✔ $apps_dir/$a.app"
+}
+
+installed=()
+failed=()
+for a in $apps; do
+  echo "== $a"
+  # 不能寫在 if 或 || 裡：那樣子 shell 裡的 set -e 不會生效。
+  set +e
+  (set -e; install_one $a)
+  rc=$?
+  set -e
+  if (( rc )); then
+    echo "✘ $a 失敗" >&2
+    failed+=$a
+  elif [[ $a == L-Deck ]]; then
+    installed+="$HOME/Applications/L-Deck.app"
+  else
+    installed+="$apps_dir/$a.app"
+  fi
 done
 
-if (( dock )); then
+if (( dock && ${#installed} )); then
   # Dock 的設定是 plist：匯出、改 persistent-apps、匯入、重新啟動 Dock。
   defaults export com.apple.dock - | python3 -I -c '
 import plistlib, sys, urllib.parse, os
@@ -80,7 +106,7 @@ items = d.setdefault("persistent-apps", [])
 def url(p): return "file://" + urllib.parse.quote(p.rstrip("/") + "/")
 def name(it): return it.get("tile-data", {}).get("file-label", "")
 old = {"L-Paper": "PaperComposer", "L-Slide": "SlideComposer", "L-Brain": "KnowledgeBase", "L-Reader": "LoreReader",
-    "L-Echo": "LoreEcho", "L-Shelf": "LoreShelf", "L-Deck": "NeonDeck", "L-Chron": "LoreChron", "L-Course": "LoreCourse", "L-Lab": "LoreLab"}
+    "L-Echo": "LoreEcho", "L-Shelf": "LoreShelf", "L-Deck": "NeonDeck", "L-Chron": "LoreChron", "L-Council": "LoreCouncil", "L-Course": "LoreCourse", "L-Lab": "LoreLab"}
 def tile(label, u): return {"tile-type": "file-tile", "tile-data": {"file-label": label,
     "file-data": {"_CFURLString": u, "_CFURLStringType": 15}}}
 for path in apps:
@@ -106,5 +132,9 @@ for path in apps:
 sys.stdout.buffer.write(plistlib.dumps(d))
 ' $installed | defaults import com.apple.dock -
   killall Dock
+fi
+if (( ${#failed} )); then
+  echo "失敗：$failed（看上面的訊息，修好後只裝這幾個：scripts/install-apps.sh $failed）" >&2
+  exit 1
 fi
 echo "完成。"

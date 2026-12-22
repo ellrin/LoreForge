@@ -8,7 +8,7 @@ papers/<sha256>/chat.json          問 Claude 的對話
 papers/<sha256>/export.json        上一次「另存新檔（含筆記）」存到哪裡、當時的註記版本
 papers/<sha256>/nouns.json         名詞清單的模型分類（快取，一篇一次）
 ignore-words.txt                   忽略清單：不要列進「名詞」、不要標紅的字（右鍵「這不是術語」會寫進來）
-models.json                        「模型」選單：每個工作用地端或 Claude 的哪一個
+models.json                        舊版的模型選擇（有就仍會讀；現在的選擇在 齒輪 → 模型）
 ```
 
 PDF 存在書庫（預設 `~/Documents/LoreReader/library`，在任何 git repo 之外），以 sha256 命名。

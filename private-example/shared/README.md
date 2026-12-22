@@ -1,6 +1,6 @@
 # shared（所有 App 共用的私人設定，起始範本）
 
-複製到 `private/shared/` 再改；那裡是自己的私人 repo，不在公開 repo 裡。
+`scripts/setup.sh` 會寫好 `private/shared/` 的 `profile.toml` 和 `deny-words.txt`；其他要改哪個，就複製過去再改。
 
 ```
 profile.toml     你是誰（id、name），field = 你的領域與程度（名詞分類判斷「基礎」用），

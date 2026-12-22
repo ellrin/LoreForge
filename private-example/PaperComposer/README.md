@@ -1,7 +1,7 @@
 # Workspace template
 
-Copy this whole folder into your **private** repository. It is the one place the
-app reads and writes your personal material.
+The one place L-Paper reads and writes your personal material. `scripts/setup.sh`
+copies it to `private/PaperComposer/`, and L-Paper uses it from there.
 
 ```
 your-private-repo/
@@ -19,15 +19,9 @@ your-private-repo/
   prompts/          your own prompt overrides (optional)
 ```
 
-Point the app at the repository root, in either way:
-
-- environment variable `PAPERCOMPOSER_WORKSPACE=/path/to/your-private-repo`
-- or `workspace_path = "/path/to/your-private-repo"` in the app config file
-  (`%APPDATA%\L-Paper\config.toml` on Windows,
-  `~/Library/Application Support/PaperComposer/config.toml` on macOS,
-  `~/.config/PaperComposer/config.toml` on Linux)
-
-The config file sits outside every repository, so the path is never committed.
+To keep the workspace somewhere else, choose it in the app's settings, or set
+`PAPERCOMPOSER_WORKSPACE=/path/to/your-private-repo`. Your choice wins over
+`private/PaperComposer/`. The choice is stored outside every repository.
 
 Publisher files may carry their own licences. Keeping them in your private
 repository avoids redistributing them.

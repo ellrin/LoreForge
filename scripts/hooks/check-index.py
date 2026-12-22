@@ -1,5 +1,6 @@
 """Check staged blobs without printing matched paths, private words or lines."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -32,13 +33,16 @@ def check():
         if int(git("cat-file", "-s", oid)) > 5 * 1024 * 1024:
             stop("a staged blob exceeds 5 MiB.")
 
-    deny = Path("private/shared/deny-words.txt")
+    private = Path(os.environ.get("LOREFORGE_PRIVATE") or "private")
+    deny = private / "shared/deny-words.txt"
     if not deny.exists():
-        deny = Path("private/deny-words.txt")
-    if not deny.exists() or not paths:
+        deny = private / "deny-words.txt"
+    if not paths:
         return
-    words = [s for s in deny.read_bytes().splitlines() if s.strip() and not s.lstrip().startswith(b"#")]
+    words = [s for s in deny.read_bytes().splitlines() if s.strip() and not s.lstrip().startswith(b"#")] if deny.exists() else []
     if not words:
+        print("pre-commit: private-word check is off (add words to private/shared/deny-words.txt, "
+              "or run scripts/setup.sh).", file=sys.stderr)
         return
     # Distinct indicator avoids confusing +++ file headers with additions beginning in '+'.
     patch = git(*diff, "--text", "--output-indicator-new=>", "-U0")

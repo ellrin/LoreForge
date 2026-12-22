@@ -427,26 +427,31 @@ async fn prefs_css() -> impl IntoResponse {
 /// config workspace_path, config profile_path, LoreForge private/PaperComposer,
 /// bundled demo workspace.
 fn locate(paths: &Paths) -> (PathBuf, Option<PathBuf>, bool) {
-    let env = |k| std::env::var(k).ok().map(PathBuf::from);
-    if let Some(ws) = env("PAPERCOMPOSER_WORKSPACE") {
-        return (ws.join("profile"), Some(ws), false);
-    }
-    if let Some(p) = env("PAPERCOMPOSER_PROFILE") {
-        return (p, None, false);
-    }
-    let cfg = read_config();
-    if let Some(ws) = cfg.workspace_path {
-        return (ws.join("profile"), Some(ws), false);
-    }
-    if let Some(p) = cfg.profile_path {
-        return (p, None, false);
-    }
-    // LoreForge: private/PaperComposer when it exists (the setup page creates it otherwise).
-    if let Some(ws) = loreforge_home().app_dir("PaperComposer").filter(|d| d.join("profile").is_dir()) {
-        return (ws.join("profile"), Some(ws), false);
+    let env = |k: &str| std::env::var(k).ok().map(PathBuf::from);
+    if let Some((profile, ws)) = chosen_workspace(env, read_config(), &loreforge_home()) {
+        return (profile, ws, false);
     }
     let ws = demo_workspace(paths);
     (ws.join("profile"), Some(ws), true)
+}
+
+/// `(profile folder, workspace)`: what was chosen (environment, then config.toml), else
+/// LoreForge's private/PaperComposer (`scripts/setup.sh` creates it); `None` = the demo.
+fn chosen_workspace(env: impl Fn(&str) -> Option<PathBuf>, cfg: Config, home: &lore_home::Home) -> Option<(PathBuf, Option<PathBuf>)> {
+    let of = |ws: PathBuf| (ws.join("profile"), Some(ws));
+    if let Some(ws) = env("PAPERCOMPOSER_WORKSPACE") {
+        return Some(of(ws));
+    }
+    if let Some(p) = env("PAPERCOMPOSER_PROFILE") {
+        return Some((p, None));
+    }
+    if let Some(ws) = cfg.workspace_path {
+        return Some(of(ws));
+    }
+    if let Some(p) = cfg.profile_path {
+        return Some((p, None));
+    }
+    home.app_dir("PaperComposer").filter(|d| d.join("profile").is_dir()).map(of)
 }
 
 fn load(paths: &Paths) -> Loaded {
@@ -4305,6 +4310,30 @@ pub async fn bind(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_workspace_is_used_when_nothing_else_was_chosen() {
+        let t = tempfile::tempdir().unwrap();
+        let home = lore_home::Home::at(t.path());
+        let none = |_: &str| None;
+        assert!(super::chosen_workspace(none, Default::default(), &home).is_none(), "no private folder: the demo");
+
+        // the example, seeded as scripts/setup.sh does, is a workspace that loads
+        let mine = t.path().join("private/PaperComposer");
+        lore_home::copy_missing(&super::Paths::from_repo().demo_workspace, &mine).unwrap();
+        let (profile, ws) = super::chosen_workspace(none, Default::default(), &home).unwrap();
+        assert_eq!(ws, Some(mine.clone()));
+        assert!(pc_core::profile::Profile::load(&profile).is_ok());
+
+        // an existing choice wins
+        let other = std::path::PathBuf::from("/synthetic/chosen");
+        let cfg = super::Config { workspace_path: Some(other.clone()), ..Default::default() };
+        assert_eq!(super::chosen_workspace(none, cfg, &home).unwrap().1, Some(other.clone()));
+        let cfg = super::Config { profile_path: Some(other.clone()), ..Default::default() };
+        assert_eq!(super::chosen_workspace(none, cfg, &home).unwrap(), (other.clone(), None));
+        let env = |k: &str| (k == "PAPERCOMPOSER_WORKSPACE").then(|| other.clone());
+        assert_eq!(super::chosen_workspace(env, Default::default(), &home).unwrap().1, Some(other.clone()));
+    }
+
     use super::*;
 
     #[test]
