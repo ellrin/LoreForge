@@ -3,6 +3,8 @@ import {
   InteriorGuidance, objectiveLight, updateLabGuidance, type SceneObjectiveTarget, type SceneProximityTarget,
 } from "./CampusAtmosphere";
 import * as THREE from "three";
+import { activeLook } from "./look";
+import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 
@@ -21,7 +23,7 @@ export interface DataCenterBaySpec {
 
 export interface DataCenterNpcSpec {
   id: string;
-  name: string;        // e.g. "Kelsey Hightower" | "小安 · 菜鳥工程師"
+  name: string;        // e.g. "塔台教授" | "小安 · 菜鳥工程師"
   role: "junior" | "senior" | "master";
   homeGridX: number;
   homeGridZ: number;
@@ -619,6 +621,7 @@ export class DataCenterScene {
   private readonly camera = new THREE.PerspectiveCamera(OVERVIEW_FOV, 1, .08, 260);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
+  private readonly stage: Stage;
   private readonly ambient = new THREE.AmbientLight(0xffffff, 1.15);
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x334155, .95);
   private readonly key = new THREE.DirectionalLight(0xf4faff, 1.4);
@@ -662,7 +665,7 @@ export class DataCenterScene {
 
   constructor(private host: HTMLElement, private callbacks: DataCenterCallbacks) {
     const renderer = this.renderer;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.stage = new Stage(renderer, this.scene, this.camera, { centre: [WIDTH / 2, DEPTH / 2], reach: 23, sun: this.key, indoor: true, open: [this.ceiling, this.back, this.south, ...this.sides] });
     renderer.domElement.style.cssText = "display:block;width:100%;height:100%;touch-action:none";
     host.appendChild(renderer.domElement);
     const generator = new THREE.PMREMGenerator(renderer);
@@ -685,7 +688,7 @@ export class DataCenterScene {
       const scale = Math.max(1, 1.55 / this.camera.aspect);
       this.camera.fov = radToDeg(2 * Math.atan(Math.tan(degToRad(OVERVIEW_FOV / 2)) * scale));
       this.camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      this.stage.setSize(w, h);
     };
     this.resize = new ResizeObserver(fit);
     this.resize.observe(host);
@@ -730,6 +733,7 @@ export class DataCenterScene {
   }
 
   public applyTheme(dark: boolean): void {
+    this.stage.theme(dark);
     this.dark = dark;
     this.guidance.applyTheme(dark);
     this.horizon.applyTheme(dark);
@@ -844,6 +848,12 @@ export class DataCenterScene {
     bay.refresh(this.dark);
     bay.updateFront(this.atlas);
     this.placeJuniors();
+  }
+
+  /** The bay came back to life: light runs out across the floor from it. */
+  public celebrate(bayId: string): void {
+    const bay = this.bays.get(bayId);
+    if (bay) this.stage.pulse(bay.center.x, bay.center.y, activeLook().accent, 14);
   }
 
   private placeJuniors() {
@@ -1203,7 +1213,7 @@ export class DataCenterScene {
     this.overlaysOpen = open;
     if (!open) this.selectedBayId = null;
     this.updateCamera();
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   public teleportForTest(gx: number, gz: number, yaw = 0, distance = 10, pitch = .36): void {
@@ -1221,7 +1231,7 @@ export class DataCenterScene {
     this.updateActors(0, performance.now());
     this.updateCamera();
     this.updateNearbyTarget(performance.now());
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   public getDebugState() {
@@ -1255,7 +1265,7 @@ export class DataCenterScene {
     }
     this.updateCamera();
     this.updateNearbyTarget(now);
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render(this.paused);
   };
 
   public dispose(): void {
@@ -1270,6 +1280,7 @@ export class DataCenterScene {
     this.echo.dispose();
     this.horizon.dispose();
     release(this.scene);
+    this.stage.dispose();
     this.environment.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

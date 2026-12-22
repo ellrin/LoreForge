@@ -3200,6 +3200,16 @@ function mountShell() {
   // 寫 review (commons/ui/makebook.js): L-Paper's 寫書 reads this PDF; the red terms, the
   // paragraphs without 懂了 and the questions of 問答紀錄 go along (L-Paper also reads them from disk)
   LoreMakeBook.mount({ before: "header.top .slot-primary #actAsk", source: async () => (S.sha ? { kind: "lr", sha: S.sha, title: S.meta?.title ?? S.paper?.title ?? "" } : null), extras: readingExtras });
+  // 送到 L-Course: the paper becomes a station on the street it belongs to
+  const toCourse = h("button", { type: "button", class: "ico", id: "actCourse", "data-icon": "cap", "aria-label": "送到 L-Course", title: "送到 L-Course", onclick: async () => {
+    if (!S.sha) { toast("先開一篇論文"); return; }
+    toCourse.disabled = true;
+    try {
+      const at = await api(`/api/papers/${S.sha}/course`, { method: "POST" });
+      LoreShell.toast(`已放到「${at.title}」`, { action: { label: "過去看", run: () => LoreLinks.open("crs", { district: at.districtId }) } });
+    } catch (e) { fail(e); } finally { toCourse.disabled = false; }
+  } });
+  shell.el.querySelector(".slot-primary #actAsk")?.before(toCourse);
   paintIcons(shell.el);
   // the drawer toggles: 段落 chips are measured once the right panel is visible
   shell.el.querySelector(".slot-primary .narrow-only")?.addEventListener("click", () => requestAnimationFrame(foldChips));

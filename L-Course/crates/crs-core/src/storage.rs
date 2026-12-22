@@ -127,10 +127,9 @@ impl CourseStore {
     }
 
     /// Writes `<root>/summary.json` guaranteed to stay <= 4,096 bytes for zero-cost L-Deck reads.
-    pub fn write_deck_summary(&self, state: &PlayerState, alerts: Vec<AlertBuildingSummary>) -> Result<DeckSummary, StorageError> {
+    pub fn write_deck_summary(&self, state: &PlayerState, alerts: Vec<AlertBuildingSummary>, lit_this_week: usize, frontier: Option<(String, String)>) -> Result<DeckSummary, StorageError> {
         let mut trimmed_alerts = alerts;
         trimmed_alerts.truncate(6);
-        let total_lit: usize = state.district_progress.values().map(|d| d.lit_buildings.len()).sum();
         let summary = DeckSummary {
             schema: "lore.course.summary/1".into(),
             updated_at: Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
@@ -140,9 +139,12 @@ impl CourseStore {
             low_slots_left: state.focus_dice.low_slots_left,
             alert_count: trimmed_alerts.len(),
             alert_buildings: trimmed_alerts,
-            weekly_clock_filled: (total_lit.min(6)) as u8,
+            weekly_clock_filled: lit_this_week.min(6) as u8,
             weekly_clock_total: 6,
             streak_days: state.clock.streak_days,
+            next_step: state.next_step.clone(),
+            frontier_title: frontier.as_ref().map(|(t, _)| t.chars().take(80).collect()),
+            frontier_link: frontier.map(|(_, link)| link),
         };
         let mut bytes = serde_json::to_vec(&summary)?;
         if bytes.len() > MAX_SUMMARY_BYTES {
@@ -154,6 +156,24 @@ impl CourseStore {
         }
         write_atomic(&safe_join(&self.root, "summary.json")?, &bytes)?;
         Ok(summary)
+    }
+
+    /// Every journal line of the last `days` days: `(day, the line)`, oldest first.
+    pub fn journal_since(&self, member_id: &str, since: chrono::NaiveDate) -> Vec<(chrono::NaiveDate, serde_json::Value)> {
+        let Ok(dir) = safe_join(&self.root, &format!("journal/{member_id}")) else { return vec![] };
+        let mut files: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
+        files.sort();
+        let first = since.format("%Y-%m").to_string();
+        files
+            .iter()
+            .filter(|p| p.file_stem().and_then(|s| s.to_str()).is_some_and(|m| m >= first.as_str()))
+            .filter_map(|p| fs::read_to_string(p).ok())
+            .flat_map(|t| t.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).collect::<Vec<_>>())
+            .filter_map(|v| {
+                let day: chrono::NaiveDate = v["at"].as_str()?.get(..10)?.parse().ok()?;
+                (day >= since).then_some((day, v))
+            })
+            .collect()
     }
 
     /// Appends one JSONL event to monthly journal `journal/<member>/YYYY-MM.jsonl`.
@@ -266,7 +286,7 @@ mod tests {
                 deep_link: format!("lore-crs://district/k8s-campaign/building/bldg-{i}"),
             })
             .collect();
-        store.write_deck_summary(&s, alerts).unwrap();
+        store.write_deck_summary(&s, alerts, 2, None).unwrap();
         let size = fs::metadata(dir.path().join("summary.json")).unwrap().len() as usize;
         assert!(size <= MAX_SUMMARY_BYTES, "summary.json too large: {size}");
     }

@@ -1,3 +1,4 @@
+import { campus } from "./campus";
 import type {
   BlueprintValidationReport,
   BuildingInteriorAnchor,
@@ -32,42 +33,7 @@ export interface DistrictOption {
   }>;
 }
 
-export const DEFAULT_DISTRICTS: DistrictOption[] = [
-  {
-    id: "k8s-campaign",
-    title: "Kubernetes 容器調度",
-    shortTitle: "Kubernetes",
-    topicSummary: "控制平面 · YAML · Pod · 自癒 · Service · DNS",
-    domain: "systems",
-    defaultLayout: "linear-avenue",
-    accent: "#38BDF8",
-    hexCoord: [-1, 0],
-    buildings: [
-      { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", topic: "控制平面與工作節點架構", powerState: "alert" },
-      { id: "d02", stageId: "k8s-02-yaml-declarative-apply", title: "宣告工坊", topic: "宣告式 YAML 與 apply", powerState: "lit" },
-      { id: "d03", stageId: "k8s-04-pod-anatomy", title: "容器機房", topic: "Pod 最小調度與共享網路", powerState: "lit" },
-      { id: "d04", stageId: "k8s-07-replicaset-healing-scale", title: "自癒實驗室", topic: "ReplicaSet 自癒與擴縮", powerState: "dim" },
-      { id: "d05", stageId: "k8s-10-service-clusterip-endpoints", title: "閘道橋", topic: "Service 固定入口與 Endpoints", powerState: "dim" },
-      { id: "d06", stageId: "k8s-12-coredns-microservices", title: "邊界穹頂", topic: "CoreDNS 微服務名稱解析", powerState: "dim" },
-    ],
-  },
-  {
-    id: "kuberay-campaign",
-    title: "KubeRay 分散式算力",
-    shortTitle: "KubeRay",
-    topicSummary: "RayCluster · 物件儲存 · 自動伸縮 · 推論服務",
-    domain: "systems",
-    defaultLayout: "linear-avenue",
-    accent: "#A3FF12",
-    hexCoord: [1, 0],
-    buildings: [
-      { id: "r01", stageId: "ray-01", title: "主節點港塔", topic: "RayCluster 與 Head 節點架構", powerState: "alert" },
-      { id: "r02", stageId: "ray-02", title: "物件儲存艙", topic: "Plasma 共享記憶體零拷貝", powerState: "lit" },
-      { id: "r03", stageId: "ray-03", title: "自動伸縮塢", topic: "Worker 群組自動擴縮調度", powerState: "dim" },
-      { id: "r04", stageId: "ray-04", title: "推論服務橋", topic: "Ray Serve 線上推論部署", powerState: "dim" },
-    ],
-  },
-];
+export const DEFAULT_DISTRICTS: DistrictOption[] = campus.districts;
 
 export const COURSE_TEMPLATES: DistrictOption[] = [
   {

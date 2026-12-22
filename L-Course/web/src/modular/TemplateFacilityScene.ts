@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 import {
@@ -229,6 +230,7 @@ export class TemplateFacilityScene {
   private readonly camera = new THREE.PerspectiveCamera(50, 1, .08, 260);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
+  private readonly stage: Stage;
   private readonly horizon = createCampusHorizon({ originOffset: [WIDTH / 2, DEPTH / 2] });
   private readonly back = new THREE.Group();
   private readonly south = new THREE.Group();
@@ -267,7 +269,7 @@ export class TemplateFacilityScene {
 
   constructor(private host: HTMLElement, private callbacks: TemplateFacilityCallbacks) {
     const renderer = this.renderer;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.stage = new Stage(renderer, this.scene, this.camera, { centre: [WIDTH / 2, DEPTH / 2], reach: 21, sun: this.key, indoor: true, open: [this.ceiling, this.back, this.south, ...this.sides] });
     renderer.domElement.style.cssText = "display:block;width:100%;height:100%;touch-action:none";
     host.appendChild(renderer.domElement);
     const generator = new THREE.PMREMGenerator(renderer);
@@ -290,7 +292,7 @@ export class TemplateFacilityScene {
       this.camera.aspect = w / h;
       this.camera.fov = clamp(73 / this.camera.aspect, 50, 82);
       this.camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      this.stage.setSize(w, h);
     };
     this.resize = new ResizeObserver(fit);
     this.resize.observe(host);
@@ -371,14 +373,16 @@ export class TemplateFacilityScene {
   }
 
   applyTheme(dark: boolean) {
+    this.stage.theme(dark);
     this.dark = dark;
     this.horizon.applyTheme(dark);
     this.guidance.applyTheme(dark);
     this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xdce8f4);
     this.floor.color.setHex(dark ? 0x314050 : this.kind === "generic-seminar" ? 0xbac8d2 : 0xd5cab6);
-    this.key.intensity = dark ? 1.3 : 1.7;
-    this.sky.intensity = dark ? 1.48 : 2.18;
-    this.scene.environmentIntensity = dark ? .47 : .68;
+    // by day the floor must stay under the glow threshold, or it veils the whole room
+    this.key.intensity = dark ? 1.3 : 1.15;
+    this.sky.intensity = dark ? 1.48 : 1.5;
+    this.scene.environmentIntensity = dark ? .47 : .5;
   }
 
   applyOutfitAccent(outfitId: string) {
@@ -625,7 +629,7 @@ export class TemplateFacilityScene {
   public setOverlaysOpen(open: boolean): void {
     this.overlaysOpen = open;
     this.updateCamera();
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   teleportForTest(x: number, z: number, yaw?: number, dist?: number, pitch?: number) {
@@ -647,7 +651,7 @@ export class TemplateFacilityScene {
     this.updateActors(0, performance.now());
     this.updateCamera();
     this.updateNearbyTarget(performance.now());
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   getDebugState() {
@@ -672,7 +676,7 @@ export class TemplateFacilityScene {
     this.updateActors(dt, now);
     this.updateCamera();
     this.updateNearbyTarget(now);
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   };
 
   public dispose(): void {
@@ -686,6 +690,7 @@ export class TemplateFacilityScene {
     this.echo.dispose();
     this.horizon.dispose();
     release(this.scene);
+    this.stage.dispose();
     this.environment.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

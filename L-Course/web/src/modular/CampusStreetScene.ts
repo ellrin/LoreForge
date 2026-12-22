@@ -4,15 +4,29 @@ import {
 } from "./CampusAtmosphere";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { buildArchive, buildLandmark, buildOpenQuestions, buildPaperStation } from "./frontierRow";
+import { activeLook } from "./look";
+import { skin, tinted } from "./skins";
+import { Stage } from "./stage";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 
 export type CampusFacilityId = "datacenter" | "lecture" | "robotics" | "homebase";
+
+/** A paper waiting on the street. Its station is only drawn in lines until the lesson can be opened. */
+export type StreetPaper = { id: string; title: string; ready: boolean; accent: string };
+type SiteId = CampusFacilityId | "template" | "archive" | `frontier:${string}`;
+const HALLS = new Set<string>(["datacenter", "lecture", "robotics", "homebase"]);
+const isHall = (id: string): id is CampusFacilityId => HALLS.has(id);
+// Seen between and above the halls from where the walk begins.
+const STATION_SPOTS: [number, number, number][] = [[-7.6, -20.5, .22], [7.6, -20.5, -.22], [0, -23.5, 0]];
 
 type CustomFacility = { id: string; title: string; accentHex: string; templateKind: string };
 
 export interface CampusStreetCallbacks {
   onNearbyTargetChange?: (target: SceneProximityTarget | null) => void;
   onEnterCustomFacility?: (id: string) => void;
+  onEnterStation?: (paperId: string) => void;
+  onEnterArchive?: () => void;
   onEnterFacility: (facilityId: CampusFacilityId) => void;
   onNearFacilityChange?: (facilityId: CampusFacilityId | null) => void;
   onClickEcho: () => void;
@@ -22,9 +36,10 @@ const { clamp, smoothstep, radToDeg, degToRad } = THREE.MathUtils;
 const point = (x: number, z: number) => new THREE.Vector2(x, z);
 type Point = THREE.Vector2;
 const origin = point(0, 0);
-const bounds = new THREE.Box2(point(-18, -14), point(18, 14));
+const bounds = new THREE.Box2(point(-18, -29.5), point(18, 14));
 const standbyAmber = new THREE.Color(0xc99049);
 const HOME_LIGHT = .78;
+const PUSH_MS = 480;
 const daylight: Record<CampusFacilityId, number> = {
   datacenter: 0x247ca7, lecture: 0x537bb8, robotics: 0xb56d27, homebase: 0xb98a47,
 };
@@ -50,9 +65,14 @@ class Site {
   readonly front: number;
   readonly door: Point;
   readonly body: THREE.Box2;
+  readonly f = new Finishes();
+  /** Something learned here is due: the lights are down until it is answered. */
+  dimmed = false;
+  /** Everything here is learned: the roof line lights up. */
+  learned = false;
   alert = false;
 
-  constructor(readonly id: CampusFacilityId | "template", readonly title: string, readonly center: Point,
+  constructor(readonly id: SiteId, readonly title: string, readonly center: Point,
     readonly width: number, readonly depth: number, readonly height: number,
     readonly accent: number, readonly yaw = 0) {
     this.root.name = id;
@@ -84,8 +104,9 @@ class Site {
 
   illuminate(distance: number, now: number) {
     const approach = 1 - smoothstep(distance, 0, 3);
-    this.edge.color.copy(this.tint).multiplyScalar(.62 + .18 * approach);
-    this.frost.emissiveIntensity = (.06 + .13 * approach) * (this.id === "homebase" ? HOME_LIGHT : 1);
+    const power = this.dimmed ? .12 : 1;
+    this.edge.color.copy(this.tint).multiplyScalar((.62 + .18 * approach) * power * (this.f.dark ? 1.25 : 1));
+    this.frost.emissiveIntensity = (.06 + .13 * approach) * (this.id === "homebase" ? HOME_LIGHT : 1) * power;
     this.entrance.opacity = .84 + .12 * Math.sin(now * Math.PI / 1600);
     if (this.alert && !this.entrance.visible) this.edge.color.lerp(standbyAmber, .18);
   }
@@ -215,16 +236,30 @@ class Finishes {
   readonly lamp = flat(0xffdf9d);
   readonly blue = stroke(0x5ce1ff, .72);
   readonly gold = stroke(0xfcd34d, .79);
-  readonly grid = stroke(0x5ce1ff, .14);
-  theme(dark: boolean) {
+  readonly crown = flat(0xffffff);
+  dark = true;
+  theme(dark: boolean, dimmed = false, learned = false, tint = new THREE.Color(0x9ceaff)) {
+    this.dark = dark;
     if (this.chalkboard) paintChalkboard(this.chalkboard, dark);
-    this.honey.color.setHex(0xc48b59);
-    this.stone.color.setHex(dark ? 0x627d97 : 0xdde5ee);
-    this.steel.color.setHex(dark ? 0x90a8bc : 0xabbfd1);
-    this.slate.color.setHex(dark ? 0x1e3043 : 0x435c74);
+    const { facade } = activeLook(), day = dimmed ? .3 : 1, lamp = dimmed ? .02 : dark ? 1.35 : 1;
+    this.honey.color.setHex(0xc48b59).multiplyScalar(day);
+    this.oak.color.setHex(0xd69b64).multiplyScalar(day);
+    this.birch.color.setHex(0xdcb88c).multiplyScalar(day);
+    this.stone.color.setHex(dark ? 0x4d6479 : 0xdde5ee).multiplyScalar(dimmed ? .55 : 1);
+    this.glass.color.setHex(0x8fd7f1).multiplyScalar(dimmed ? .12 : 1);
+    this.steel.color.setHex(dark ? 0x90a8bc : 0xabbfd1).multiplyScalar(day);
+    this.slate.color.copy(tinted(dark ? 0x22364a : 0x5a738b, facade, dark));
+    this.ice.color.setHex(0x9ceaff).multiplyScalar(lamp);
+    this.lamp.color.setHex(0xffdf9d).multiplyScalar(lamp);
     this.blue.color.setHex(dark ? 0x5ce1ff : 0x247ca7);
     this.gold.color.setHex(dark ? 0xf3cc84 : 0xb98a47);
-    this.grid.color.copy(this.blue.color);
+    this.blue.opacity = dimmed ? .08 : .72;
+    this.gold.opacity = dimmed ? .08 : .79;
+    // The roof line is dark until everything here is learned.
+    this.crown.color.copy(tint).multiplyScalar(dimmed || !learned ? .12 : dark ? 1.9 : 1);
+    skin(this.slate, facade);
+    skin(this.stone, "panel", .8);
+    skin(this.birch, "wood", .45);
   }
 }
 
@@ -232,8 +267,7 @@ function buildFacility(site: Site, f: Finishes) {
   const { id, root, width: w, depth: d, height: h, front } = site;
   const home = id === "homebase", lecture = id === "lecture", compute = id === "datacenter";
   const warm = home || lecture;
-  const light = compute ? f.ice : home ? f.lamp.clone() : f.lamp;
-  if (home) light.color.multiplyScalar(HOME_LIGHT);
+  const light = compute ? f.ice : f.lamp;
   const trim = flat(site.accent);
   const wire = home ? f.gold : f.blue;
   const b = new Assembly();
@@ -248,9 +282,13 @@ function buildFacility(site: Site, f: Finishes) {
   b.box(f.slate, span, h - clear - .14, d, mid, (h + clear - .14) / 2, 0);
   b.box(warm ? f.oak : f.steel, span + 2 * roof - .08, .12, d + 2 * roof - .08, mid, h - .24, 0);
   b.box(f.stone, span + 2 * roof, .18, d + 2 * roof, mid, h - .09, 0);
+  for (const side of [-1, 1]) {
+    b.box(f.crown, span + 2 * roof + .04, .05, .05, mid, h + .02, side * (d / 2 + roof));
+    b.box(f.crown, .05, .05, d + 2 * roof + .04, mid + side * (span / 2 + roof), h + .02, 0);
+  }
   if (compute || home) outline(root, wire, span + 2 * roof, .19, d + 2 * roof, mid, h - .09, 0);
   if (id !== "robotics") outline(root, wire, span, clear, d, mid, clear / 2, 0);
-  const code = { datacenter: "01", lecture: "02", robotics: "03", homebase: "04", template: "05" }[id];
+  const code = { datacenter: "01", lecture: "02", robotics: "03", homebase: "04" }[id as CampusFacilityId] ?? "05";
   const emblem = buildChassisBadge(code, "#" + new THREE.Color(site.accent).getHexString());
   emblem.position.set(-1.16, clear + .34, front + .017);
   emblem.scale.setScalar(1.25);
@@ -290,7 +328,8 @@ function buildFacility(site: Site, f: Finishes) {
   }
   b.box(f.bezel, 3.44, .024, 1.64, 0, .012, front + .9);
   b.box(site.frost, 3.32, .008, 1.56, 0, .027, front + .9);
-  const wash = new THREE.PointLight(site.accent, home ? 12 * HOME_LIGHT : warm ? 12 : 9, 6, 2);
+  const wash = new THREE.PointLight(site.accent, home ? 6 : warm ? 6.5 : 9, 6, 2);
+  wash.userData.full = wash.intensity;
   wash.position.set(0, clear * .61, front - 1.32);
   root.add(wash);
 
@@ -380,31 +419,39 @@ function buildFacility(site: Site, f: Finishes) {
   b.mount(root);
 }
 
-function buildPlaza(parent: THREE.Scene, f: Finishes) {
+const PLAZA = { north: -36, south: 20 };
+function buildPlaza(parent: THREE.Scene) {
   const base = flat(0x1e2832);
   const apron = ground(parent, base, 330, 330, -.012);
-  const map = canvasMap(3072, 2560);
-  ground(parent, flat(0xffffff, map), 48, 40, 0);
-  const grid: number[] = [];
-  for (let x = -22; x <= 22; x += 2) grid.push(x, .004, -20, x, .004, 20);
-  for (let z = -18; z <= 18; z += 2) grid.push(-24, .004, z, 24, .004, z);
-  lines(parent, f.grid, grid);
-  return { base, map, apron };
+  const depth = PLAZA.south - PLAZA.north;
+  const map = canvasMap(3072, depth * 64);
+  const paving = flat(0xffffff, map);
+  ground(parent, paving, 48, depth, 0).position.z = (PLAZA.north + PLAZA.south) / 2;
+  const grid: number[] = [], rule = stroke(0x5ce1ff, .055);
+  for (let x = -22; x <= 22; x += 2) grid.push(x, .004, PLAZA.north, x, .004, PLAZA.south);
+  for (let z = PLAZA.north + 2; z < PLAZA.south; z += 2) grid.push(-24, .004, z, 24, .004, z);
+  lines(parent, rule, grid);
+  return { base, map, apron, paving, rule };
 }
+
+const pavingColor = (dark: boolean) => tinted(dark ? 0x1b2530 : 0xd8e2eb, activeLook().floor, dark).getStyle();
 
 // Bake the soft spill and recessed luminous strips in metres. Keeping the wash
 // on the paving avoids transparent planes competing with the glass and shoes.
 function paintPlaza(map: THREE.CanvasTexture, sites: Site[], dark: boolean) {
   const ctx = map.image.getContext("2d")!;
-  ctx.setTransform(64, 0, 0, 64, 1536, 1280);
+  ctx.setTransform(64, 0, 0, 64, 1536, -PLAZA.north * 64);
+  const edge = pavingColor(dark), depth = PLAZA.south - PLAZA.north;
+  ctx.fillStyle = edge;
+  ctx.fillRect(-24, PLAZA.north, 48, depth);
   const stone = ctx.createRadialGradient(0, 2, 1, 0, 2, 19);
-  stone.addColorStop(0, dark ? "#39536a" : "#f6f6f2");
-  stone.addColorStop(1, dark ? "#1e2832" : "#d8e2eb");
+  stone.addColorStop(0, tinted(dark ? 0x32495d : 0xf6f6f2, activeLook().floor, dark).getStyle());
+  stone.addColorStop(1, edge);
   ctx.fillStyle = stone;
-  ctx.fillRect(-24, -20, 48, 40);
+  ctx.fillRect(-24, -17, 48, 37);
   ctx.fillStyle = dark ? "#9ddcff0c" : "#6085a20b";
-  for (let x = -22; x <= 20; x += 2) for (let z = -18; z <= 16; z += 2) {
-    if ((x * 7 + z * 3) % 10 === 0) ctx.fillRect(x, z, 2, 2);
+  for (let x = -22; x <= 20; x += 2) for (let z = PLAZA.north + 2; z <= 16; z += 2) {
+    if (Math.abs(x * 7 + z * 3) % 10 === 0) ctx.fillRect(x, z, 2, 2);
   }
   function inlay(color: string) {
     ctx.save();
@@ -440,8 +487,18 @@ function paintPlaza(map: THREE.CanvasTexture, sites: Site[], dark: boolean) {
     ctx.lineTo(side * 1.64, 4);
     inlay(dark ? "#58d9f5" : "#247ca7");
   }
+  // Past the halls the street leads on to the newest work.
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(side * 5.35, -4.6);
+    ctx.lineTo(side * 5.35, -12.8);
+    ctx.bezierCurveTo(side * 5.35, -15.4, side * 3.1, -15.6, side * 3.1, -17.6);
+    ctx.lineTo(side * 3.1, -30);
+    inlay(dark ? "#58d9f5" : "#247ca7");
+  }
   for (const site of sites) {
     const { center, front, id, body } = site;
+    const far = !isHall(id) && id !== "template";
     const color = "#" + site.tint.getHexString();
     // End the curve outside the sill, then run straight along its local normal.
     const sill = site.world(0, front + 1.79);
@@ -456,7 +513,7 @@ function paintPlaza(map: THREE.CanvasTexture, sites: Site[], dark: boolean) {
       ctx.bezierCurveTo(side * 5.6, home ? 6.8 : -.36, tangent.x, tangent.y, approach.x, approach.y);
     }
     ctx.lineTo(sill.x, sill.y);
-    inlay(color);
+    if (!far) inlay(color);
     ctx.save();
     ctx.translate(center.x, center.y);
     ctx.rotate(-site.yaw);
@@ -470,7 +527,7 @@ function paintPlaza(map: THREE.CanvasTexture, sites: Site[], dark: boolean) {
     ctx.translate(0, front);
     ctx.scale(1.28, 1);
     const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 3.95);
-    glow.addColorStop(0, color + (dark ? "55" : "29"));
+    glow.addColorStop(0, color + (site.dimmed ? "10" : dark ? "55" : "29"));
     glow.addColorStop(1, "#fffffe00");
     ctx.fillStyle = glow;
     ctx.fillRect(-4, 0, 8, 4);
@@ -605,16 +662,20 @@ export class CampusStreetScene {
   private readonly environment: THREE.WebGLRenderTarget;
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x8596ab);
   private readonly key = new THREE.DirectionalLight(0xfff4df);
-  private readonly finishes = new Finishes();
-  private readonly plaza = buildPlaza(this.scene, this.finishes);
+  private readonly plaza = buildPlaza(this.scene);
   private readonly horizon = createCampusHorizon();
   private readonly ribbon = new GuidancePulseRibbon();
   private readonly proximity = new ProximitySelector();
   private objective: SceneObjectiveTarget | null = null;
   private custom?: CustomFacility;
-  private customFinishes?: Finishes;
+  private papers: [StreetPaper[], boolean] = [[], false];
+  private papersKey = "";
+  private end = new THREE.Group();
+  private stage!: Stage;
+  /** Stepping through a door: the camera follows for a moment before the room opens. */
+  private entering?: { site: Site; at: number };
   private dark = true;
-  private readonly sites = [
+  private readonly sites: Site[] = [
     new Site("datacenter", "超級運算機房", point(-10.5, -7.2), 7.6, 5.4, 4.6, 0x58d9f5),
     new Site("lecture", "數位講堂", point(0, -9.2), 8.2, 5.4, 5, 0xa6c9ff),
     new Site("robotics", "機器人全端工廠", point(10.5, -7.2), 7.6, 5.4, 4.8, 0xedae5d),
@@ -627,8 +688,8 @@ export class CampusStreetScene {
   private cast?: Cast;
   private outfitId = "academy-cadet";
   private yaw = 0;
-  private distance = 10.6;
-  private pitch = .38;
+  private distance = 11.6;
+  private pitch = .3;
   private path: Point[] = [];
   private near: CampusFacilityId | null = null;
   private entered?: Site;
@@ -647,7 +708,6 @@ export class CampusStreetScene {
 
   constructor(host: HTMLElement, private callbacks: CampusStreetCallbacks) {
     const renderer = this.renderer;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.domElement.style.cssText = "display:block;width:100%;height:100%;touch-action:none";
     host.appendChild(renderer.domElement);
     const generator = new THREE.PMREMGenerator(renderer);
@@ -656,30 +716,19 @@ export class CampusStreetScene {
     this.scene.environment = this.environment.texture;
     room.dispose();
     generator.dispose();
-    this.key.position.set(-12, 24, 16);
+    this.key.position.set(-15, 26, 17);
+    this.stage = new Stage(renderer, this.scene, this.camera, { centre: [0, -7], reach: 27, sun: this.key, painted: true });
     this.echoHit.position.y = .97;
     this.echo.root.add(this.echoHit);
     this.scene.add(this.horizon.group, this.ribbon, this.hemi, this.key, this.player.root, this.echo.root);
     for (const site of this.sites) {
-      buildFacility(site, this.finishes);
+      buildFacility(site, site.f);
       this.scene.add(site.root);
     }
     this.applyTheme(true);
-    const fit = () => {
-      const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
-      const aspect = w / h;
-      // Extend only the plain apron on ultrawide displays. The tiled promenade
-      // and its doorway guides must stay fixed in world space.
-      this.plaza.apron.scale.setScalar(Math.max(1, aspect / 2));
-      this.camera.fov = radToDeg(2 * Math.atan(Math.tan(degToRad(57.5 / 2)) * Math.max(1, 1.6 / aspect)));
-      // Shift the principal point to balance the western terrace against the east wing.
-      this.camera.setViewOffset(w, h, -Math.min(w / 1.6, h) * .14, 0, w, h);
-      renderer.setSize(w, h, false);
-      this.updateCamera();
-    };
-    this.resize = new ResizeObserver(fit);
+    this.resize = new ResizeObserver(() => this.fit());
     this.resize.observe(host);
-    fit();
+    this.fit();
     this.spawnOutside();
     this.bindEvents();
     this.raf = requestAnimationFrame(this.frame);
@@ -691,28 +740,124 @@ export class CampusStreetScene {
     }).catch(error => console.warn("Campus character load failed", error));
   }
 
+  private fit() {
+    const host = this.renderer.domElement.parentElement;
+    if (!host) return;
+    const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
+    const aspect = w / h;
+    // Extend only the plain apron on ultrawide displays. The tiled promenade
+    // and its doorway guides must stay fixed in world space.
+    this.plaza.apron.scale.setScalar(Math.max(1, aspect / 2));
+    this.camera.fov = radToDeg(2 * Math.atan(Math.tan(degToRad(57.5 / 2)) * Math.max(1, 1.6 / aspect)));
+    // Shift the principal point to balance the western terrace against the east wing; a fifth hall does that itself.
+    this.camera.setViewOffset(w, h, this.custom ? 0 : -Math.min(w / 1.6, h) * .14, 0, w, h);
+    this.stage.setSize(w, h);
+    this.updateCamera();
+  }
+
   public applyTheme(dark: boolean): void {
-    const sky = dark ? 0x1c2938 : 0xdce8f4;
-    this.scene.background = new THREE.Color(sky);
     this.dark = dark;
     this.horizon.applyTheme(dark);
-    this.renderer.toneMapping = dark ? THREE.NoToneMapping : THREE.LinearToneMapping;
-    this.renderer.toneMappingExposure = dark ? 1 : .86;
-    this.scene.environmentIntensity = dark ? .45 : .51;
-    this.hemi.intensity = dark ? 1.24 : 1.42;
-    this.key.intensity = dark ? 1.25 : 1.49;
-    this.key.color.setHex(dark ? 0xcde6ff : 0xfff1d9);
-    this.finishes.theme(dark);
-    this.customFinishes?.theme(dark);
-    this.player.shadow.opacity = this.echo.shadow.opacity = dark ? 1 : .6;
-    this.plaza.base.color.setHex(dark ? 0x1e2832 : 0xd8e2eb);
-    for (const site of this.sites) {
-      site.tint.setHex(dark || site.id === "template" ? site.accent : daylight[site.id]);
-      site.frost.color.setHex(dark ? 0x344a59 : 0xb4c4ce).lerp(site.tint, .27);
-      site.frost.emissive.copy(site.tint);
-      site.illuminate(site.mat.distanceToPoint(site.local(this.player.pos)), performance.now());
-    }
+    this.stage.theme(dark);
+    this.scene.environmentIntensity = dark ? .38 : .5;
+    this.hemi.intensity = dark ? .85 : 1.2;
+    this.key.intensity = dark ? 1.7 : 2.3;
+    this.player.shadow.opacity = this.echo.shadow.opacity = dark ? .7 : .4;
+    const { floor } = activeLook();
+    // Asphalt is for the night; by day the same street is pale, clean paving.
+    const paving = !dark && floor === "wet" ? "tiles" : floor;
+    skin(this.plaza.paving, paving, dark ? .7 : .45);
+    skin(this.plaza.base, paving, dark ? .7 : .45);
+    this.plaza.base.color.setStyle(pavingColor(dark));
+    this.plaza.rule.color.setHex(dark ? 0x5ce1ff : 0x247ca7);
+    for (const site of this.sites) this.dressSite(site);
+    this.setFrontier(...this.papers);
     paintPlaza(this.plaza.map, this.sites, dark);
+    release(this.end);
+    this.end = new THREE.Group();
+    const site = buildOpenQuestions(dark), landmark = buildLandmark(dark);
+    site.position.set(0, 0, -33.5);
+    landmark.position.set(0, 0, -58);
+    this.end.add(site, landmark);
+    this.scene.add(this.end);
+  }
+
+  private dressSite(site: Site) {
+    const { dark } = this;
+    site.tint.setHex(dark || !isHall(site.id) ? site.accent : daylight[site.id]);
+    site.f.theme(dark, site.dimmed, site.learned, site.tint);
+    site.frost.color.setHex(dark ? 0x344a59 : 0xb4c4ce).lerp(site.tint, .27).multiplyScalar(site.dimmed ? .35 : 1);
+    site.frost.emissive.copy(site.tint);
+    site.root.traverse(obj => {
+      if (obj instanceof THREE.PointLight && obj.userData.full) obj.intensity = obj.userData.full * (site.dimmed ? .02 : 1);
+    });
+    site.illuminate(site.mat.distanceToPoint(site.local(this.player.pos)), performance.now());
+  }
+
+  /** The newest papers, at most three, and the archive once it holds something. */
+  public setFrontier(papers: StreetPaper[], archive: boolean): void {
+    const key = JSON.stringify([papers, archive, this.dark, activeLook()]);
+    if (key === this.papersKey) return;
+    this.papersKey = key;
+    this.papers = [papers, archive];
+    for (let i = this.sites.length - 1; i >= 0; i--) {
+      const site = this.sites[i];
+      if (isHall(site.id) || site.id === "template") continue;
+      this.sites.splice(i, 1);
+      release(site.root);
+      if (this.entered === site) this.entered = undefined;
+    }
+    papers.slice(0, STATION_SPOTS.length).forEach((paper, i) => {
+      const [x, z, yaw] = STATION_SPOTS[i];
+      const site = new Site(`frontier:${paper.id}`, paper.title, point(x, z), 4.6, 3.6, 3.6, new THREE.Color(paper.accent).getHex(), yaw);
+      buildPaperStation(site.root, site.accent, paper.ready, this.dark);
+      this.addMat(site);
+    });
+    if (archive) {
+      const site = new Site("archive", "檔案館", point(-13.6, -26), 6, 4, 3.4, 0xf3cc84, .5);
+      buildArchive(site.root, this.dark, 6, 4, 3.4);
+      this.addMat(site);
+    }
+    this.path = [];
+    this.player.pos.copy(this.safePoint(this.player.pos));
+    paintPlaza(this.plaza.map, this.sites, this.dark);
+    this.setActiveObjective(this.objective);
+  }
+
+  private addMat(site: Site) {
+    const b = new Assembly();
+    b.box(site.frost, 3.32, .02, 1.56, 0, .014, site.front + .9);
+    for (const side of [-1, 1]) {
+      b.box(site.edge, .032, .008, 1.58, side * 1.68, .031, site.front + .9);
+      b.box(site.edge, 3.39, .008, .032, 0, .031, site.front + .9 + side * .799);
+      b.box(site.entrance, .072, .016, 1.6, side * 1.68, .046, site.front + .9);
+      b.box(site.entrance, .076, 3, .035, side * 1.5, 1.5, site.front + .04);
+    }
+    b.mount(site.root);
+    this.sites.push(site);
+    this.scene.add(site.root);
+    this.dressSite(site);
+  }
+
+  /** Halls where something is due go dark; halls learned to the end light their roof line. */
+  public setHalls(dimmed: Set<string>, learned: Set<string>): void {
+    let changed = false;
+    for (const site of this.sites) {
+      if (!isHall(site.id) && site.id !== "template") continue;
+      const d = dimmed.has(site.id), l = learned.has(site.id);
+      if (d === site.dimmed && l === site.learned) continue;
+      if (site.dimmed && !d) this.stage.pulse(site.center.x, site.center.y, site.tint, 9);
+      site.dimmed = d;
+      site.learned = l;
+      this.dressSite(site);
+      changed = true;
+    }
+    if (changed) paintPlaza(this.plaza.map, this.sites, this.dark);
+  }
+
+  /** A stage was cleared: light runs out along the street from where the learner stands. */
+  public celebrate(): void {
+    this.stage.pulse(this.player.pos.x, this.player.pos.y, activeLook().accent, 20);
   }
 
   public setCustomFacility(spec: CustomFacility | null) {
@@ -722,18 +867,17 @@ export class CampusStreetScene {
       release(site.root);
       if (this.entered === site) this.entered = undefined;
     }
-    this.customFinishes = undefined;
     this.custom = spec ?? undefined;
     if (spec) {
       const site = new Site("template", spec.title, point(12.8, 2.6), 6.4, 4.6, 4.1,
         new THREE.Color(spec.accentHex).getHex(), -Math.PI * .32);
       site.root.userData.facility = spec;
-      this.customFinishes = new Finishes();
-      buildFacility(site, this.customFinishes);
+      buildFacility(site, site.f);
       this.sites.push(site);
       this.scene.add(site.root);
     }
     this.path = [];
+    this.fit();
     this.player.pos.copy(this.safePoint(this.player.pos));
     this.applyTheme(this.dark);
     this.setActiveObjective(this.objective);
@@ -790,12 +934,13 @@ export class CampusStreetScene {
   private updateNear() {
     const candidates = this.sites.map(site => ({
       approach: site.door,
-      target: { kind: "facility-entrance" as const, id: site.id, label: site.title, actionLabel: "進入" },
+      target: { kind: "facility-entrance" as const, id: site.id, label: site.title,
+        actionLabel: site.dimmed ? "巡修" : isHall(site.id) || site.id === "template" ? "進入" : "進去看" },
     }));
     const target = this.proximity.update(candidates, this.player.pos, this.player.facing, this.camera,
       this.objective, this.callbacks.onNearbyTargetChange);
     const id = this.sites.find(site => site.id === target?.id)?.id;
-    const near = id && id !== "template" ? id : null;
+    const near = id && isHall(id) ? id : null;
     if (near === this.near) return;
     this.near = near;
     this.callbacks.onNearFacilityChange?.(near);
@@ -804,13 +949,14 @@ export class CampusStreetScene {
   public spawnOutside(facilityId?: CampusFacilityId | "template"): void {
     const site = this.sites.find(s => s.id === facilityId);
     const pos = site ? site.world(0, site.front + 2.85) : point(0, 8.8);
-    this.teleportForTest(pos.x, pos.y, site?.yaw);
+    this.teleportForTest(pos.x, pos.y, site?.yaw, this.custom ? 13.4 : 11.6);
     if (site) this.exitGraceUntil = performance.now() + 650;
   }
 
-  public teleportForTest(x: number, z: number, yaw = 0, distance = 10.6, pitch = .38): void {
+  public teleportForTest(x: number, z: number, yaw = 0, distance = 11.6, pitch = .3): void {
     this.cancelInput();
     this.entered = undefined;
+    this.entering = undefined;
     this.exitGraceUntil = 0;
     this.yaw = yaw;
     this.distance = clamp(distance, 6, 20);
@@ -824,7 +970,7 @@ export class CampusStreetScene {
     }
     this.updateCamera();
     this.updateNear();
-    this.renderer.render(this.scene, this.camera);
+    this.stage.render();
   }
 
   public walkToFacility(facilityId: string): void {
@@ -878,16 +1024,22 @@ export class CampusStreetScene {
     echo.facing = this.player.facing;
     echo.pose(dt, previous.distanceTo(echo.pos));
     this.updateNear();
-    if (arrival?.id === "template" && this.custom) this.callbacks.onEnterCustomFacility?.(this.custom.id);
-    else if (arrival && arrival.id !== "template") this.callbacks.onEnterFacility(arrival.id);
+    if (arrival) this.entering = { site: arrival, at: now };
+  }
+
+  private arrive({ id }: Site) {
+    if (id === "template") { if (this.custom) this.callbacks.onEnterCustomFacility?.(this.custom.id); }
+    else if (id === "archive") this.callbacks.onEnterArchive?.();
+    else if (isHall(id)) this.callbacks.onEnterFacility(id);
+    else this.callbacks.onEnterStation?.(id.slice("frontier:".length));
   }
 
   private updateCamera() {
     const { x, y: z } = this.player.pos;
     const camera = this.camera;
     const horizontal = Math.cos(this.pitch) * this.distance;
-    const overview = smoothstep(this.distance, 6, 10.6) * smoothstep(this.pitch, .16, .38);
-    const lift = 7.2 * overview;
+    const overview = smoothstep(this.distance, 6, 11.6) * smoothstep(this.pitch, .16, .3);
+    const lift = 5.2 * overview;
     camera.position.set(x + Math.sin(this.yaw) * horizontal, 1.65 + lift + Math.sin(this.pitch) * this.distance,
       z + Math.cos(this.yaw) * horizontal);
     camera.lookAt(x, 1.65 + lift * .655, z);
@@ -1007,11 +1159,18 @@ export class CampusStreetScene {
     if (open) this.cancelInput();
   }
 
+  /** A picture of the street as it looks now, for choosing between two looks. */
+  public snapshot(): string {
+    this.teleportForTest(0, 8.8, 0, 13, .3);
+    return this.renderer.domElement.toDataURL("image/webp", .85);
+  }
+
   public getDebugState() {
     const playerPos: [number, number] = [this.player.pos.x, this.player.pos.y];
     return {
       castReady: !!this.player.handle && !!this.echo.handle,
-      playerPos, nearFacilityId: this.near, facilityCount: this.sites.length,
+      playerPos, nearFacilityId: this.near, facilityCount: this.sites.filter(s => isHall(s.id) || s.id === "template").length,
+      frontier: this.sites.filter(s => !isHall(s.id) && s.id !== "template").map(s => s.id),
       cameraYaw: this.yaw, cameraPitch: this.pitch,
     };
   }
@@ -1022,7 +1181,15 @@ export class CampusStreetScene {
     const dt = clamp((now - this.lastTime) / 1000, 0, .15);
     this.lastTime = now;
     if (this.paused) return;
-    if (this.active) this.move(dt, now);
+    if (this.entering) {
+      // Papers and the archive open as a card over the street, so they need no camera move.
+      const { site, at } = this.entering;
+      const room = isHall(site.id) || site.id === "template";
+      if (!room || now - at > PUSH_MS || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        this.entering = undefined;
+        this.arrive(site);
+      }
+    } else if (this.active) this.move(dt, now);
     if (this.disposed) return;
     for (const site of this.sites) {
       site.illuminate(site.mat.distanceToPoint(site.local(this.player.pos)), now);
@@ -1031,7 +1198,16 @@ export class CampusStreetScene {
     this.ribbon.update(this.player.pos, destination?.door,
       (a, b) => route(this.sites, a, b, destination), now / 1000);
     this.updateCamera();
-    this.renderer.render(this.scene, this.camera);
+    if (this.entering) {
+      const t = smoothstep(now - this.entering.at, 0, PUSH_MS), { site } = this.entering;
+      const inside = site.world(0, site.front - 1.2);
+      this.camera.position.lerp(new THREE.Vector3(inside.x, 1.9, inside.y), t * .82);
+      const deep = site.world(0, -site.front);
+      const from = this.camera.quaternion.clone();
+      this.camera.lookAt(deep.x, 1.7, deep.y);
+      this.camera.quaternion.slerpQuaternions(from, this.camera.quaternion.clone(), t);
+    }
+    this.stage.render();
   };
 
   public dispose(): void {
@@ -1040,6 +1216,7 @@ export class CampusStreetScene {
     cancelAnimationFrame(this.raf);
     this.resize.disconnect();
     this.events.abort();
+    this.stage.dispose();
     this.horizon.dispose();
     this.player.undress();
     this.echo.undress();

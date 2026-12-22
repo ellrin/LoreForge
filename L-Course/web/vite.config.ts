@@ -80,6 +80,6 @@ export default defineConfig({
       },
     },
     strictPort: true,
-    fs: { allow: [path("./"), path("../contracts"), path("../docs/art/assets"), path("../../commons/ui/theme.css")] },
+    fs: { allow: [path("./"), path("../contracts"), path("../packs"), path("../docs/art/assets"), path("../../commons/ui/theme.css")] },
   },
 });

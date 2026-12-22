@@ -18,7 +18,85 @@ pub fn apply_command(current: &PlayerState, cmd: GameCommand) -> CommandResult {
     let mut next = current.clone();
     let mut events = Vec::new();
 
+    let fail = |msg: &str| CommandResult { ok: false, error: Some(msg.into()), state: current.clone(), events: vec![] };
+    let today = chrono::Local::now().date_naive();
+
     match cmd {
+        GameCommand::CompleteLecture { district_id, lecture_id, title } => {
+            if district_id.trim().is_empty() || lecture_id.trim().is_empty() {
+                return fail("districtId 與 lectureId 不可為空");
+            }
+            let l = next.learning.entry(district_id.clone()).or_default();
+            let first = !l.completed_lectures.contains(&lecture_id);
+            push_unique(&mut l.completed_lectures, lecture_id.clone());
+            if first {
+                next.xp = next.xp.saturating_add(60);
+            }
+            events.push(DomainEvent { kind: "LECTURE_COMPLETED".into(), payload: json!({ "districtId": district_id, "lectureId": lecture_id, "title": title, "first": first }) });
+        }
+        GameCommand::ConfirmReport { district_id, npc_id } => {
+            push_unique(&mut next.learning.entry(district_id.clone()).or_default().confirmed_reports, npc_id.clone());
+            events.push(DomainEvent { kind: "REPORT_CONFIRMED".into(), payload: json!({ "districtId": district_id, "npcId": npc_id }) });
+        }
+        GameCommand::LearnConcepts { district_id, concepts } => {
+            let l = next.learning.entry(district_id.clone()).or_default();
+            let before = l.concepts.len();
+            let terms: Vec<String> = concepts.iter().map(|c| c.term.clone()).collect();
+            for c in concepts {
+                l.learn(c, today);
+            }
+            events.push(DomainEvent { kind: "CONCEPTS_LEARNED".into(), payload: json!({ "districtId": district_id, "terms": terms, "new": l.concepts.len() - before }) });
+        }
+        GameCommand::TryLink { district_id, link_id, right } => {
+            let l = next.learning.entry(district_id.clone()).or_default();
+            l.link_tries.add(right);
+            if right {
+                push_unique(&mut l.links, link_id.clone());
+            }
+            events.push(DomainEvent { kind: "LINK_TRIED".into(), payload: json!({ "districtId": district_id, "linkId": link_id, "right": right }) });
+        }
+        GameCommand::RecordPrediction { district_id, prediction_id, closeness } => {
+            let l = next.learning.entry(district_id.clone()).or_default();
+            l.predictions.entry(prediction_id.clone()).or_insert(closeness.min(100));
+            events.push(DomainEvent { kind: "PREDICTION_MADE".into(), payload: json!({ "districtId": district_id, "predictionId": prediction_id, "closeness": closeness.min(100) }) });
+        }
+        GameCommand::RecordTeachBack { district_id, topic_id, covered, total } => {
+            if total == 0 || covered > total {
+                return fail("teach-back 的重點數不合理");
+            }
+            let l = next.learning.entry(district_id.clone()).or_default();
+            let now = crate::learning::Tally { right: covered, total };
+            let best = l.teach_backs.entry(topic_id.clone()).or_insert_with(|| now.clone());
+            if now.pct() > best.pct() {
+                *best = now;
+            }
+            events.push(DomainEvent { kind: "TAUGHT_BACK".into(), payload: json!({ "districtId": district_id, "topicId": topic_id, "covered": covered, "total": total }) });
+        }
+        GameCommand::RecordDiagnosis { district_id, stage_id, right, total } => {
+            if right > total {
+                return fail("診斷的次數不合理");
+            }
+            let l = next.learning.entry(district_id.clone()).or_default();
+            l.diagnosis.right = l.diagnosis.right.saturating_add(right);
+            l.diagnosis.total = l.diagnosis.total.saturating_add(total);
+            events.push(DomainEvent { kind: "DIAGNOSED".into(), payload: json!({ "districtId": district_id, "stageId": stage_id, "right": right, "total": total }) });
+        }
+        GameCommand::RecordReview { district_id, term, kind, remembered } => {
+            let l = next.learning.entry(district_id.clone()).or_default();
+            let Some(c) = l.concept_mut(&term) else { return fail("這門課沒有這個概念") };
+            c.asked = c.asked.saturating_add(1);
+            if c.card_id.is_none() {
+                c.first_check_on = Some(today);
+            }
+            l.reviews.entry(kind.clone()).or_default().add(remembered);
+            events.push(DomainEvent { kind: "REVIEWED".into(), payload: json!({ "districtId": district_id, "term": term, "questionKind": kind, "remembered": remembered }) });
+        }
+        GameCommand::SetNextStep { step } => {
+            if next.next_step == step {
+                return CommandResult { ok: true, error: None, state: next, events };
+            }
+            next.next_step = step;
+        }
         GameCommand::SetFocusMode { mode } => {
             let (hi, lo) = mode.default_slots();
             next.focus_dice = FocusDiceState { mode, high_slots_left: hi, low_slots_left: lo };

@@ -3,7 +3,9 @@
     {
       "termId": "program",
       "kind": "axiom",
-      "surfaceForms": ["程式"],
+      "surfaceForms": [
+        "程式"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
@@ -12,25 +14,20 @@
     {
       "termId": "server-machine",
       "kind": "axiom",
-      "surfaceForms": ["伺服器"],
+      "surfaceForms": [
+        "伺服器"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
       "plainDefinition": "用來提供網路服務的實體或雲端電腦。"
     },
     {
-      "termId": "network-address",
-      "kind": "axiom",
-      "surfaceForms": ["網路位址", "IP"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "電腦或程式在網路上的位址（如同門牌號碼，例如 IP）。"
-    },
-    {
       "termId": "plain-text-file",
       "kind": "axiom",
-      "surfaceForms": ["純文字檔"],
+      "surfaceForms": [
+        "純文字檔"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
@@ -39,52 +36,20 @@
     {
       "termId": "indentation",
       "kind": "axiom",
-      "surfaceForms": ["縮排"],
+      "surfaceForms": [
+        "縮排"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
       "plainDefinition": "文字檔中每行開頭用來表達層級從屬關係的空白。"
     },
     {
-      "termId": "folder",
-      "kind": "axiom",
-      "surfaceForms": ["資料夾"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "電腦中用來存放與分類檔案的獨立目錄。"
-    },
-    {
-      "termId": "port-number",
-      "kind": "axiom",
-      "surfaceForms": ["連接埠", "埠號"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "區分同一台電腦上不同網路服務的數字窗口（如 80、443）。"
-    },
-    {
-      "termId": "memory-ram",
-      "kind": "axiom",
-      "surfaceForms": ["記憶體", "RAM"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "程式執行時暫存資料用的記憶體空間。"
-    },
-    {
-      "termId": "cpu-compute",
-      "kind": "axiom",
-      "surfaceForms": ["CPU", "算力"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "電腦處理運算指令的核心算力。"
-    },
-    {
       "termId": "crash",
       "kind": "axiom",
-      "surfaceForms": ["當機"],
+      "surfaceForms": [
+        "當機"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
@@ -93,7 +58,9 @@
     {
       "termId": "command-line",
       "kind": "axiom",
-      "surfaceForms": ["終端機"],
+      "surfaceForms": [
+        "終端機"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
@@ -102,45 +69,26 @@
     {
       "termId": "key-value-pair",
       "kind": "axiom",
-      "surfaceForms": ["鍵值對"],
+      "surfaceForms": [
+        "鍵值對"
+      ],
       "dependsOnTerms": [],
       "introducedInStage": null,
       "introducedInTurn": null,
       "plainDefinition": "由名稱與對應內容組成的資料表示方式（例如 role: web）。"
     },
     {
-      "termId": "operating-system",
-      "kind": "axiom",
-      "surfaceForms": ["作業系統"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "管理電腦硬體資源並讓程式執行的底層系統（如 Linux）。"
-    },
-    {
-      "termId": "domain-name",
-      "kind": "axiom",
-      "surfaceForms": ["網域名稱"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "方便人類記憶、用來對應網路位址的文字名稱。"
-    },
-    {
-      "termId": "disk-storage",
-      "kind": "axiom",
-      "surfaceForms": ["硬碟"],
-      "dependsOnTerms": [],
-      "introducedInStage": null,
-      "introducedInTurn": null,
-      "plainDefinition": "程式關閉後仍能長期保留檔案的硬碟空間。"
-    },
-
-    {
       "termId": "kubernetes",
       "kind": "definition",
-      "surfaceForms": ["Kubernetes", "K8s"],
-      "dependsOnTerms": ["server-machine", "program", "crash"],
+      "surfaceForms": [
+        "Kubernetes",
+        "K8s"
+      ],
+      "dependsOnTerms": [
+        "server-machine",
+        "program",
+        "crash"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d1",
       "plainDefinition": "負責在多台伺服器上自動調度、監控與重啟程式的系統。"
@@ -148,8 +96,14 @@
     {
       "termId": "cluster",
       "kind": "definition",
-      "surfaceForms": ["Cluster", "叢集"],
-      "dependsOnTerms": ["server-machine", "kubernetes"],
+      "surfaceForms": [
+        "Cluster",
+        "叢集"
+      ],
+      "dependsOnTerms": [
+        "server-machine",
+        "kubernetes"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d2",
       "plainDefinition": "由多台交給 Kubernetes 統一調度的伺服器組成的整體。"
@@ -157,8 +111,14 @@
     {
       "termId": "control-plane",
       "kind": "definition",
-      "surfaceForms": ["Control Plane", "控制平面"],
-      "dependsOnTerms": ["cluster", "server-machine"],
+      "surfaceForms": [
+        "Control Plane",
+        "控制平面"
+      ],
+      "dependsOnTerms": [
+        "cluster",
+        "server-machine"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d3",
       "plainDefinition": "叢集中負責接收指令、記錄狀態與做決策的中樞區域。"
@@ -166,8 +126,15 @@
     {
       "termId": "worker-node",
       "kind": "definition",
-      "surfaceForms": ["Worker Node", "工作節點"],
-      "dependsOnTerms": ["cluster", "server-machine", "program"],
+      "surfaceForms": [
+        "Worker Node",
+        "工作節點"
+      ],
+      "dependsOnTerms": [
+        "cluster",
+        "server-machine",
+        "program"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d4",
       "plainDefinition": "叢集中真正負責執行應用程式的伺服器。"
@@ -175,8 +142,13 @@
     {
       "termId": "kubectl",
       "kind": "definition",
-      "surfaceForms": ["kubectl"],
-      "dependsOnTerms": ["command-line", "cluster"],
+      "surfaceForms": [
+        "kubectl"
+      ],
+      "dependsOnTerms": [
+        "command-line",
+        "cluster"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d5",
       "plainDefinition": "開發者用來向叢集送出操作指令的終端機工具。"
@@ -184,8 +156,14 @@
     {
       "termId": "kube-apiserver",
       "kind": "definition",
-      "surfaceForms": ["kube-apiserver", "apiserver"],
-      "dependsOnTerms": ["control-plane", "kubectl"],
+      "surfaceForms": [
+        "kube-apiserver",
+        "apiserver"
+      ],
+      "dependsOnTerms": [
+        "control-plane",
+        "kubectl"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d6",
       "plainDefinition": "控制平面的唯一對外總入口，所有指令與狀態查詢都經過它。"
@@ -193,8 +171,14 @@
     {
       "termId": "etcd",
       "kind": "definition",
-      "surfaceForms": ["etcd"],
-      "dependsOnTerms": ["control-plane", "kube-apiserver", "key-value-pair"],
+      "surfaceForms": [
+        "etcd"
+      ],
+      "dependsOnTerms": [
+        "control-plane",
+        "kube-apiserver",
+        "key-value-pair"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d7",
       "plainDefinition": "控制平面用來持久化儲存整個叢集狀態的鍵值資料庫。"
@@ -202,8 +186,15 @@
     {
       "termId": "kube-scheduler",
       "kind": "definition",
-      "surfaceForms": ["kube-scheduler", "scheduler"],
-      "dependsOnTerms": ["control-plane", "worker-node", "kube-apiserver"],
+      "surfaceForms": [
+        "kube-scheduler",
+        "scheduler"
+      ],
+      "dependsOnTerms": [
+        "control-plane",
+        "worker-node",
+        "kube-apiserver"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d8",
       "plainDefinition": "負責決定新任務要分配到哪一台工作節點的排程元件。"
@@ -211,8 +202,14 @@
     {
       "termId": "kubelet",
       "kind": "definition",
-      "surfaceForms": ["kubelet"],
-      "dependsOnTerms": ["worker-node", "kube-apiserver", "program"],
+      "surfaceForms": [
+        "kubelet"
+      ],
+      "dependsOnTerms": [
+        "worker-node",
+        "kube-apiserver",
+        "program"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d9",
       "plainDefinition": "駐守在每台工作節點上、向總入口領取任務並實際啟動程式的代理。"
@@ -220,8 +217,15 @@
     {
       "termId": "desired-state",
       "kind": "lemma",
-      "surfaceForms": ["期望狀態", "desired state"],
-      "dependsOnTerms": ["etcd", "kube-apiserver", "kubelet"],
+      "surfaceForms": [
+        "期望狀態",
+        "desired state"
+      ],
+      "dependsOnTerms": [
+        "etcd",
+        "kube-apiserver",
+        "kubelet"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d10",
       "plainDefinition": "寫進 etcd 的目標樣貌；系統元件會持續把工作節點現況拉齊到目標。"
@@ -229,18 +233,33 @@
     {
       "termId": "control-plane-flow",
       "kind": "theorem",
-      "surfaceForms": ["完整指令流"],
-      "dependsOnTerms": ["kubectl", "kube-apiserver", "etcd", "kube-scheduler", "kubelet", "desired-state"],
+      "surfaceForms": [
+        "完整指令流"
+      ],
+      "dependsOnTerms": [
+        "kubectl",
+        "kube-apiserver",
+        "etcd",
+        "kube-scheduler",
+        "kubelet",
+        "desired-state"
+      ],
       "introducedInStage": "k8s-01-why-k8s-architecture",
       "introducedInTurn": "d11",
       "plainDefinition": "kubectl → apiserver → 寫入 etcd → scheduler 分配節點 → kubelet 實際執行。"
     },
-
     {
       "termId": "yaml",
       "kind": "definition",
-      "surfaceForms": ["YAML", ".yaml"],
-      "dependsOnTerms": ["plain-text-file", "indentation", "key-value-pair"],
+      "surfaceForms": [
+        "YAML",
+        ".yaml"
+      ],
+      "dependsOnTerms": [
+        "plain-text-file",
+        "indentation",
+        "key-value-pair"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d1",
       "plainDefinition": "用縮排與鍵值配對來描述設定結構的純文字格式。"
@@ -248,8 +267,14 @@
     {
       "termId": "yaml-indentation",
       "kind": "lemma",
-      "surfaceForms": ["空格縮排", "兩格空白"],
-      "dependsOnTerms": ["yaml", "indentation"],
+      "surfaceForms": [
+        "空格縮排",
+        "兩格空白"
+      ],
+      "dependsOnTerms": [
+        "yaml",
+        "indentation"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d2",
       "plainDefinition": "YAML 只允許用空白字元縮排（慣例兩格），禁止混用 Tab。"
@@ -257,8 +282,13 @@
     {
       "termId": "api-version",
       "kind": "definition",
-      "surfaceForms": ["apiVersion"],
-      "dependsOnTerms": ["yaml", "kube-apiserver"],
+      "surfaceForms": [
+        "apiVersion"
+      ],
+      "dependsOnTerms": [
+        "yaml",
+        "kube-apiserver"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d3",
       "plainDefinition": "YAML 頂層欄位，告訴總入口這份設定使用哪一個版本的規格。"
@@ -266,8 +296,13 @@
     {
       "termId": "kind-field",
       "kind": "definition",
-      "surfaceForms": ["kind:"],
-      "dependsOnTerms": ["yaml", "api-version"],
+      "surfaceForms": [
+        "kind:"
+      ],
+      "dependsOnTerms": [
+        "yaml",
+        "api-version"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d4",
       "plainDefinition": "YAML 頂層欄位，宣告你要建立的是哪一種資源類型。"
@@ -275,8 +310,13 @@
     {
       "termId": "metadata-field",
       "kind": "definition",
-      "surfaceForms": ["metadata:"],
-      "dependsOnTerms": ["yaml", "key-value-pair"],
+      "surfaceForms": [
+        "metadata:"
+      ],
+      "dependsOnTerms": [
+        "yaml",
+        "key-value-pair"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d5",
       "plainDefinition": "YAML 頂層欄位，用來存放資源的名稱與附加標記。"
@@ -284,8 +324,13 @@
     {
       "termId": "spec-field",
       "kind": "definition",
-      "surfaceForms": ["spec:"],
-      "dependsOnTerms": ["yaml", "desired-state"],
+      "surfaceForms": [
+        "spec:"
+      ],
+      "dependsOnTerms": [
+        "yaml",
+        "desired-state"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d6",
       "plainDefinition": "YAML 頂層欄位，描述你希望這份資源達到的具體期望狀態。"
@@ -293,8 +338,15 @@
     {
       "termId": "declarative-approach",
       "kind": "lemma",
-      "surfaceForms": ["聲明式", "declarative"],
-      "dependsOnTerms": ["desired-state", "yaml", "spec-field"],
+      "surfaceForms": [
+        "聲明式",
+        "declarative"
+      ],
+      "dependsOnTerms": [
+        "desired-state",
+        "yaml",
+        "spec-field"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d7",
       "plainDefinition": "只寫出目標結果，交由叢集自己決定該建立或修補什麼步驟。"
@@ -302,8 +354,14 @@
     {
       "termId": "kubectl-create",
       "kind": "definition",
-      "surfaceForms": ["kubectl create", "AlreadyExists"],
-      "dependsOnTerms": ["kubectl", "yaml"],
+      "surfaceForms": [
+        "kubectl create",
+        "AlreadyExists"
+      ],
+      "dependsOnTerms": [
+        "kubectl",
+        "yaml"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d8",
       "plainDefinition": "命令式建立指令；同名資源已存在時再次執行會回報 AlreadyExists 錯誤。"
@@ -311,8 +369,14 @@
     {
       "termId": "kubectl-apply",
       "kind": "definition",
-      "surfaceForms": ["kubectl apply"],
-      "dependsOnTerms": ["kubectl", "yaml", "declarative-approach"],
+      "surfaceForms": [
+        "kubectl apply"
+      ],
+      "dependsOnTerms": [
+        "kubectl",
+        "yaml",
+        "declarative-approach"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d9",
       "plainDefinition": "聲明式套用指令；沒有就新建、已存在就只套用差異。"
@@ -320,18 +384,30 @@
     {
       "termId": "apply-idempotency",
       "kind": "theorem",
-      "surfaceForms": ["冪等", "idempotent"],
-      "dependsOnTerms": ["kubectl-create", "kubectl-apply", "declarative-approach"],
+      "surfaceForms": [
+        "冪等",
+        "idempotent"
+      ],
+      "dependsOnTerms": [
+        "kubectl-create",
+        "kubectl-apply",
+        "declarative-approach"
+      ],
       "introducedInStage": "k8s-02-yaml-declarative-apply",
       "introducedInTurn": "d10",
       "plainDefinition": "對同一份 YAML 重複執行 kubectl apply 結果一致且不報錯，適合納入版本控管。"
     },
-
     {
       "termId": "dry-run-server",
       "kind": "definition",
-      "surfaceForms": ["--dry-run=server", "--dry-run"],
-      "dependsOnTerms": ["kubectl-apply", "kube-apiserver"],
+      "surfaceForms": [
+        "--dry-run=server",
+        "--dry-run"
+      ],
+      "dependsOnTerms": [
+        "kubectl-apply",
+        "kube-apiserver"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d1",
       "plainDefinition": "送給總入口驗證格式與欄位合法性，但不實際寫入叢集的旗標。"
@@ -339,8 +415,14 @@
     {
       "termId": "preflight-before-apply",
       "kind": "lemma",
-      "surfaceForms": ["server dry run", "伺服器預檢"],
-      "dependsOnTerms": ["dry-run-server", "kubectl-apply"],
+      "surfaceForms": [
+        "server dry run",
+        "伺服器預檢"
+      ],
+      "dependsOnTerms": [
+        "dry-run-server",
+        "kubectl-apply"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d2",
       "plainDefinition": "先用 --dry-run=server 確認通過再正式套用，可攔截拼字與縮排錯誤。"
@@ -348,8 +430,13 @@
     {
       "termId": "kubectl-get",
       "kind": "definition",
-      "surfaceForms": ["kubectl get"],
-      "dependsOnTerms": ["kubectl", "kube-apiserver"],
+      "surfaceForms": [
+        "kubectl get"
+      ],
+      "dependsOnTerms": [
+        "kubectl",
+        "kube-apiserver"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d3",
       "plainDefinition": "列出資源的摘要清單與目前所處狀態。"
@@ -357,8 +444,13 @@
     {
       "termId": "kubectl-describe",
       "kind": "definition",
-      "surfaceForms": ["kubectl describe"],
-      "dependsOnTerms": ["kubectl", "kube-apiserver"],
+      "surfaceForms": [
+        "kubectl describe"
+      ],
+      "dependsOnTerms": [
+        "kubectl",
+        "kube-apiserver"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d4",
       "plainDefinition": "檢視單一資源的完整設定細節與系統操作紀錄。"
@@ -366,8 +458,14 @@
     {
       "termId": "events-section",
       "kind": "definition",
-      "surfaceForms": ["Events:"],
-      "dependsOnTerms": ["kubectl-describe", "worker-node", "kubelet"],
+      "surfaceForms": [
+        "Events:"
+      ],
+      "dependsOnTerms": [
+        "kubectl-describe",
+        "worker-node",
+        "kubelet"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d5",
       "plainDefinition": "kubectl describe 最底部的時間軸紀錄，顯示系統調度與啟動時卡在哪一步。"
@@ -375,8 +473,13 @@
     {
       "termId": "kubectl-logs",
       "kind": "definition",
-      "surfaceForms": ["kubectl logs"],
-      "dependsOnTerms": ["kubectl", "program"],
+      "surfaceForms": [
+        "kubectl logs"
+      ],
+      "dependsOnTerms": [
+        "kubectl",
+        "program"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d6",
       "plainDefinition": "讀取應用程式自己印出的標準輸出與錯誤訊息。"
@@ -384,598 +487,18 @@
     {
       "termId": "debug-triangle",
       "kind": "theorem",
-      "surfaceForms": ["除錯三角"],
-      "dependsOnTerms": ["kubectl-get", "kubectl-describe", "events-section", "kubectl-logs"],
+      "surfaceForms": [
+        "除錯三角"
+      ],
+      "dependsOnTerms": [
+        "kubectl-get",
+        "kubectl-describe",
+        "events-section",
+        "kubectl-logs"
+      ],
       "introducedInStage": "k8s-03-kubectl-debug-triangle",
       "introducedInTurn": "d7",
       "plainDefinition": "先用 get 看狀態、再 describe 看底部 Events 查卡點、最後 logs 看程式輸出。"
-    },
-
-    {
-      "termId": "container-image",
-      "kind": "definition",
-      "surfaceForms": ["映像檔", "Image"],
-      "dependsOnTerms": ["program", "folder", "operating-system"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d1",
-      "plainDefinition": "把程式碼與執行所需的檔案環境打包成的唯讀模板。"
-    },
-    {
-      "termId": "container",
-      "kind": "definition",
-      "surfaceForms": ["Container", "容器"],
-      "dependsOnTerms": ["container-image", "program", "folder"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d2",
-      "plainDefinition": "由映像檔啟動起來、與外界隔離的執行中程式實例。"
-    },
-    {
-      "termId": "pod",
-      "kind": "definition",
-      "surfaceForms": ["Pod"],
-      "dependsOnTerms": ["container", "network-address", "folder"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d3",
-      "plainDefinition": "Kubernetes 最小的調度單位，把 1 個或多個共用網路位址與資料夾的容器裝在一起。"
-    },
-    {
-      "termId": "shared-localhost",
-      "kind": "lemma",
-      "surfaceForms": ["localhost"],
-      "dependsOnTerms": ["pod", "container", "network-address", "port-number"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d4",
-      "plainDefinition": "同一個 Pod 內的所有容器共用同一個網路位址，彼此可用 localhost 加埠號直接溝通。"
-    },
-    {
-      "termId": "container-port",
-      "kind": "definition",
-      "surfaceForms": ["containerPort"],
-      "dependsOnTerms": ["pod", "container", "port-number", "spec-field"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d5",
-      "plainDefinition": "在 Pod YAML 中標註容器內程式預期監聽哪個埠號的欄位。"
-    },
-    {
-      "termId": "container-port-declarative",
-      "kind": "lemma",
-      "surfaceForms": ["純宣告", "不具防火牆"],
-      "dependsOnTerms": ["container-port", "port-number"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d6",
-      "plainDefinition": "containerPort 只是說明文件，不會替你開通或封鎖網路埠號。"
-    },
-    {
-      "termId": "naked-pod",
-      "kind": "definition",
-      "surfaceForms": ["裸 Pod", "naked Pod"],
-      "dependsOnTerms": ["pod", "kubernetes"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d7",
-      "plainDefinition": "沒有交給任何上層控制器看管、直接單獨建立的 Pod。"
-    },
-    {
-      "termId": "naked-pod-ephemeral",
-      "kind": "theorem",
-      "surfaceForms": ["不會自動重建"],
-      "dependsOnTerms": ["naked-pod", "crash", "kubernetes"],
-      "introducedInStage": "k8s-04-pod-anatomy",
-      "introducedInTurn": "d8",
-      "plainDefinition": "裸 Pod 一旦被刪除或所在節點故障就會永久消失，線上環境不會只建裸 Pod。"
-    },
-
-    {
-      "termId": "resources-requests",
-      "kind": "definition",
-      "surfaceForms": ["requests:"],
-      "dependsOnTerms": ["spec-field", "container", "memory-ram", "cpu-compute"],
-      "introducedInStage": "k8s-05-pod-resources-oom",
-      "introducedInTurn": "d1",
-      "plainDefinition": "容器啟動前要求工作節點先預留的最小記憶體與算力配額。"
-    },
-    {
-      "termId": "pending-state",
-      "kind": "definition",
-      "surfaceForms": ["Pending", "FailedScheduling"],
-      "dependsOnTerms": ["pod", "kube-scheduler"],
-      "introducedInStage": "k8s-05-pod-resources-oom",
-      "introducedInTurn": "d2",
-      "plainDefinition": "Pod 已送進叢集，但排程器尚未找到合適節點放置它的等待狀態。"
-    },
-    {
-      "termId": "requests-cause-pending",
-      "kind": "lemma",
-      "surfaceForms": ["Insufficient memory"],
-      "dependsOnTerms": ["resources-requests", "pending-state", "kube-scheduler"],
-      "introducedInStage": "k8s-05-pod-resources-oom",
-      "introducedInTurn": "d3",
-      "plainDefinition": "當 requests 超過所有節點的剩餘容量時，排程器拒絕放置，Pod 會停在 Pending。"
-    },
-    {
-      "termId": "resources-limits",
-      "kind": "definition",
-      "surfaceForms": ["limits:"],
-      "dependsOnTerms": ["spec-field", "container", "memory-ram", "cpu-compute"],
-      "introducedInStage": "k8s-05-pod-resources-oom",
-      "introducedInTurn": "d4",
-      "plainDefinition": "容器跑起來後在執行期允許使用的最大資源上限。"
-    },
-    {
-      "termId": "oom-killed",
-      "kind": "definition",
-      "surfaceForms": ["OOMKilled", "Exit 137", "Exit Code 137"],
-      "dependsOnTerms": ["resources-limits", "memory-ram", "crash"],
-      "introducedInStage": "k8s-05-pod-resources-oom",
-      "introducedInTurn": "d5",
-      "plainDefinition": "記憶體用量衝破 limits 時，作業系統強制終止該容器並回報退出碼 137。"
-    },
-    {
-      "termId": "requests-vs-limits-rule",
-      "kind": "theorem",
-      "surfaceForms": ["排程門檻", "執行期上限"],
-      "dependsOnTerms": ["resources-requests", "resources-limits", "pending-state", "oom-killed"],
-      "introducedInStage": "k8s-05-pod-resources-oom",
-      "introducedInTurn": "d6",
-      "plainDefinition": "看狀態分根因：Pending 先查 requests 與節點剩餘空間；OOMKilled 先查 limits 與程式用料。"
-    },
-
-    {
-      "termId": "labels",
-      "kind": "definition",
-      "surfaceForms": ["labels:"],
-      "dependsOnTerms": ["metadata-field", "key-value-pair", "pod"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d1",
-      "plainDefinition": "貼在 Pod 等資源上的鍵值標籤，方便其他元件分類與篩選。"
-    },
-    {
-      "termId": "apps-v1",
-      "kind": "definition",
-      "surfaceForms": ["apps/v1"],
-      "dependsOnTerms": ["api-version"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d2",
-      "plainDefinition": "Kubernetes 專門用來管理工作負載控制器資源的 API 群組版本。"
-    },
-    {
-      "termId": "replicaset",
-      "kind": "definition",
-      "surfaceForms": ["ReplicaSet"],
-      "dependsOnTerms": ["apps-v1", "pod", "labels"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d3",
-      "plainDefinition": "負責確保指定數量的相同 Pod 始終在線的控制器資源。"
-    },
-    {
-      "termId": "replicas-field",
-      "kind": "definition",
-      "surfaceForms": ["replicas:"],
-      "dependsOnTerms": ["replicaset", "spec-field"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d4",
-      "plainDefinition": "設定 ReplicaSet 期望同時維持幾顆健康 Pod 的數量。"
-    },
-    {
-      "termId": "selector-match-labels",
-      "kind": "definition",
-      "surfaceForms": ["matchLabels", "selector:"],
-      "dependsOnTerms": ["replicaset", "labels"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d5",
-      "plainDefinition": "控制器用來辨識「哪些 Pod 歸我管理」的標籤篩選條件。"
-    },
-    {
-      "termId": "pod-template",
-      "kind": "definition",
-      "surfaceForms": ["template:"],
-      "dependsOnTerms": ["replicaset", "metadata-field", "spec-field", "pod"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d6",
-      "plainDefinition": "ReplicaSet 需要補建新 Pod 時照抄使用的 Pod 藍圖。"
-    },
-    {
-      "termId": "two-level-metadata",
-      "kind": "lemma",
-      "surfaceForms": ["兩層 metadata"],
-      "dependsOnTerms": ["replicaset", "metadata-field", "pod-template"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d7",
-      "plainDefinition": "外層 metadata 屬於控制器本身，內層 template.metadata 屬於它生出來的 Pod。"
-    },
-    {
-      "termId": "selector-template-invariant",
-      "kind": "theorem",
-      "surfaceForms": ["標籤必須吻合"],
-      "dependsOnTerms": ["selector-match-labels", "pod-template", "labels"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d8",
-      "plainDefinition": "selector.matchLabels 必須完全匹配 template.metadata.labels，否則控制器會直接拒絕套用。"
-    },
-    {
-      "termId": "pod-adoption",
-      "kind": "lemma",
-      "surfaceForms": ["納管既有 Pod"],
-      "dependsOnTerms": ["replicaset", "selector-match-labels", "labels", "pod"],
-      "introducedInStage": "k8s-06-replicaset-labels",
-      "introducedInTurn": "d9",
-      "plainDefinition": "叢集裡若原本就有符合 selector 標籤的裸 Pod，ReplicaSet 會直接將它算進副本數。"
-    },
-
-    {
-      "termId": "reconciliation-loop",
-      "kind": "lemma",
-      "surfaceForms": ["控制迴圈", "reconciliation"],
-      "dependsOnTerms": ["replicaset", "desired-state", "replicas-field"],
-      "introducedInStage": "k8s-07-replicaset-healing-scale",
-      "introducedInTurn": "d1",
-      "plainDefinition": "控制器持續比對期望數量與實際數量，只要有落差就立刻補建或移除。"
-    },
-    {
-      "termId": "self-healing",
-      "kind": "theorem",
-      "surfaceForms": ["自癒", "自動補建"],
-      "dependsOnTerms": ["reconciliation-loop", "pod", "crash"],
-      "introducedInStage": "k8s-07-replicaset-healing-scale",
-      "introducedInTurn": "d2",
-      "plainDefinition": "Pod 意外消失時，控制迴圈偵測數量不足便會自動依 template 補建新 Pod。"
-    },
-    {
-      "termId": "kubectl-scale",
-      "kind": "definition",
-      "surfaceForms": ["kubectl scale"],
-      "dependsOnTerms": ["replicaset", "replicas-field", "kubectl-get"],
-      "introducedInStage": "k8s-07-replicaset-healing-scale",
-      "introducedInTurn": "d3",
-      "plainDefinition": "直接調整控制器期望副本數量的指令，用於快速擴容或縮容。"
-    },
-    {
-      "termId": "template-immutability-existing",
-      "kind": "theorem",
-      "surfaceForms": ["不更新舊 Pod"],
-      "dependsOnTerms": ["replicaset", "pod-template", "reconciliation-loop"],
-      "introducedInStage": "k8s-07-replicaset-healing-scale",
-      "introducedInTurn": "d4",
-      "plainDefinition": "修改 ReplicaSet 的 template 只會影響未來新補建的 Pod，已在跑的舊 Pod 不會自動重啟。"
-    },
-
-    {
-      "termId": "deployment",
-      "kind": "definition",
-      "surfaceForms": ["Deployment"],
-      "dependsOnTerms": ["apps-v1", "replicaset", "template-immutability-existing"],
-      "introducedInStage": "k8s-08-deployment-rolling-update",
-      "introducedInTurn": "d1",
-      "plainDefinition": "管理新舊 ReplicaSet 交替與版本升級的更高層控制器。"
-    },
-    {
-      "termId": "recreate-strategy",
-      "kind": "definition",
-      "surfaceForms": ["Recreate"],
-      "dependsOnTerms": ["deployment", "replicaset"],
-      "introducedInStage": "k8s-08-deployment-rolling-update",
-      "introducedInTurn": "d2",
-      "plainDefinition": "更新時先關閉全部舊 Pod、再啟動全部新 Pod 的策略，中間會有服務空窗期。"
-    },
-    {
-      "termId": "rolling-update-strategy",
-      "kind": "definition",
-      "surfaceForms": ["RollingUpdate"],
-      "dependsOnTerms": ["deployment", "replicaset"],
-      "introducedInStage": "k8s-08-deployment-rolling-update",
-      "introducedInTurn": "d3",
-      "plainDefinition": "更新時逐批拉起新 ReplicaSet 的 Pod、確認就緒後再逐步縮減舊 ReplicaSet。"
-    },
-    {
-      "termId": "max-unavailable",
-      "kind": "definition",
-      "surfaceForms": ["maxUnavailable"],
-      "dependsOnTerms": ["rolling-update-strategy"],
-      "introducedInStage": "k8s-08-deployment-rolling-update",
-      "introducedInTurn": "d4",
-      "plainDefinition": "滾動升級期間，最多允許幾顆（或幾％）的 Pod 暫時不可用。"
-    },
-    {
-      "termId": "max-surge",
-      "kind": "definition",
-      "surfaceForms": ["maxSurge"],
-      "dependsOnTerms": ["rolling-update-strategy"],
-      "introducedInStage": "k8s-08-deployment-rolling-update",
-      "introducedInTurn": "d5",
-      "plainDefinition": "滾動升級期間，最多允許比期望副本數多長出幾顆（或幾％）的新 Pod。"
-    },
-    {
-      "termId": "zero-downtime-lemma",
-      "kind": "theorem",
-      "surfaceForms": ["零停機", "新舊並存"],
-      "dependsOnTerms": ["rolling-update-strategy", "max-unavailable", "max-surge", "recreate-strategy"],
-      "introducedInStage": "k8s-08-deployment-rolling-update",
-      "introducedInTurn": "d6",
-      "plainDefinition": "透過讓新舊 ReplicaSet 暫時並存，RollingUpdate 能在整個發版過程維持服務在線。"
-    },
-
-    {
-      "termId": "image-pull-backoff",
-      "kind": "definition",
-      "surfaceForms": ["ImagePullBackOff"],
-      "dependsOnTerms": ["container-image", "crash"],
-      "introducedInStage": "k8s-09-deployment-rollback-safety",
-      "introducedInTurn": "d1",
-      "plainDefinition": "容器映像檔不存在或拉取失敗時，系統反覆重試並拉長間隔的異常狀態。"
-    },
-    {
-      "termId": "rollout-halt-safety",
-      "kind": "theorem",
-      "surfaceForms": ["自動暫停", "不殺光舊版"],
-      "dependsOnTerms": ["deployment", "rolling-update-strategy", "image-pull-backoff"],
-      "introducedInStage": "k8s-09-deployment-rollback-safety",
-      "introducedInTurn": "d2",
-      "plainDefinition": "新版第一顆卡在 ImagePullBackOff 未就緒時，Deployment 會自動停步，保留舊版持續接流量。"
-    },
-    {
-      "termId": "rollout-status",
-      "kind": "definition",
-      "surfaceForms": ["rollout status"],
-      "dependsOnTerms": ["kubectl", "deployment"],
-      "introducedInStage": "k8s-09-deployment-rollback-safety",
-      "introducedInTurn": "d3",
-      "plainDefinition": "追蹤 Deployment 當前滾動升級是否已經全部完成。"
-    },
-    {
-      "termId": "rollout-history",
-      "kind": "definition",
-      "surfaceForms": ["rollout history"],
-      "dependsOnTerms": ["kubectl", "deployment"],
-      "introducedInStage": "k8s-09-deployment-rollback-safety",
-      "introducedInTurn": "d4",
-      "plainDefinition": "查看 Deployment 保留下來的各次發版修訂紀錄。"
-    },
-    {
-      "termId": "rollout-undo",
-      "kind": "definition",
-      "surfaceForms": ["rollout undo"],
-      "dependsOnTerms": ["kubectl", "deployment", "rollout-history"],
-      "introducedInStage": "k8s-09-deployment-rollback-safety",
-      "introducedInTurn": "d5",
-      "plainDefinition": "立刻切回上一個保留下來的舊 ReplicaSet，完成快速止血回滾。"
-    },
-
-    {
-      "termId": "pod-ephemeral-ip",
-      "kind": "lemma",
-      "surfaceForms": ["Pod IP 會變", "短命 IP"],
-      "dependsOnTerms": ["pod", "network-address", "deployment"],
-      "introducedInStage": "k8s-10-service-clusterip-endpoints",
-      "introducedInTurn": "d1",
-      "plainDefinition": "Pod 重建後會拿到全新網路位址，任何直接寫死 Pod IP 的連線遲早會斷線。"
-    },
-    {
-      "termId": "service",
-      "kind": "definition",
-      "surfaceForms": ["Service"],
-      "dependsOnTerms": ["pod-ephemeral-ip", "network-address", "port-number"],
-      "introducedInStage": "k8s-10-service-clusterip-endpoints",
-      "introducedInTurn": "d2",
-      "plainDefinition": "不含容器、只提供固定入口位址與轉發規則的抽象資源。"
-    },
-    {
-      "termId": "cluster-ip",
-      "kind": "definition",
-      "surfaceForms": ["ClusterIP"],
-      "dependsOnTerms": ["service", "network-address"],
-      "introducedInStage": "k8s-10-service-clusterip-endpoints",
-      "introducedInTurn": "d3",
-      "plainDefinition": "Service 的預設類型，分配一個僅限叢集內部互相連線的固定虛擬位址。"
-    },
-    {
-      "termId": "endpoints",
-      "kind": "definition",
-      "surfaceForms": ["Endpoints", "kubectl get endpoints"],
-      "dependsOnTerms": ["service", "selector-match-labels", "labels", "pod"],
-      "introducedInStage": "k8s-10-service-clusterip-endpoints",
-      "introducedInTurn": "d4",
-      "plainDefinition": "系統依 Service 的 selector 媒合 Pod labels 後自動維護的後端位址清單。"
-    },
-    {
-      "termId": "endpoints-none-theorem",
-      "kind": "theorem",
-      "surfaceForms": ["<none>"],
-      "dependsOnTerms": ["endpoints", "selector-match-labels", "labels"],
-      "introducedInStage": "k8s-10-service-clusterip-endpoints",
-      "introducedInTurn": "d5",
-      "plainDefinition": "當 kubectl get endpoints 顯示 <none>，可直接推得 Service 的 selector 與 Pod labels 不符。"
-    },
-
-    {
-      "termId": "service-port",
-      "kind": "definition",
-      "surfaceForms": ["targetPort"],
-      "dependsOnTerms": ["service", "port-number"],
-      "introducedInStage": "k8s-11-service-nodeport-headless",
-      "introducedInTurn": "d1",
-      "plainDefinition": "Service 轉發規則中，port 是 Service 自己對外開的埠，targetPort 是 Pod 內容器監聽的埠。"
-    },
-    {
-      "termId": "nodeport",
-      "kind": "definition",
-      "surfaceForms": ["NodePort", "nodePort"],
-      "dependsOnTerms": ["service", "worker-node", "port-number"],
-      "introducedInStage": "k8s-11-service-nodeport-headless",
-      "introducedInTurn": "d2",
-      "plainDefinition": "在每台工作節點開出一個對外埠，讓叢集外部流量能轉進 Service。"
-    },
-    {
-      "termId": "nodeport-range",
-      "kind": "lemma",
-      "surfaceForms": ["30000-32767"],
-      "dependsOnTerms": ["nodeport"],
-      "introducedInStage": "k8s-11-service-nodeport-headless",
-      "introducedInTurn": "d3",
-      "plainDefinition": "Kubernetes 預設允許的 NodePort 數字範圍落在 30000 到 32767。"
-    },
-    {
-      "termId": "loadbalancer-service",
-      "kind": "definition",
-      "surfaceForms": ["LoadBalancer"],
-      "dependsOnTerms": ["service", "nodeport"],
-      "introducedInStage": "k8s-11-service-nodeport-headless",
-      "introducedInTurn": "d4",
-      "plainDefinition": "在雲端環境自動申請外部負載平衡器並轉發至節點與 Service 的類型。"
-    },
-    {
-      "termId": "headless-service",
-      "kind": "definition",
-      "surfaceForms": ["Headless", "clusterIP: None"],
-      "dependsOnTerms": ["service", "cluster-ip", "endpoints"],
-      "introducedInStage": "k8s-11-service-nodeport-headless",
-      "introducedInTurn": "d5",
-      "plainDefinition": "設定 clusterIP: None，不分配虛擬轉發位址，查詢名稱時直接回傳底層 Pod 的真實位址。"
-    },
-
-    {
-      "termId": "namespace",
-      "kind": "definition",
-      "surfaceForms": ["Namespace"],
-      "dependsOnTerms": ["cluster", "metadata-field"],
-      "introducedInStage": "k8s-12-coredns-microservices",
-      "introducedInTurn": "d1",
-      "plainDefinition": "在同一個叢集內邏輯隔離資源與名稱範圍的群組空間。"
-    },
-    {
-      "termId": "coredns",
-      "kind": "definition",
-      "surfaceForms": ["CoreDNS", "服務名稱解析"],
-      "dependsOnTerms": ["service", "domain-name", "cluster-ip", "namespace"],
-      "introducedInStage": "k8s-12-coredns-microservices",
-      "introducedInTurn": "d2",
-      "plainDefinition": "叢集內建的名稱解析服務，讓同一個 Namespace 的程式直接用 Service 名稱互相連線。"
-    },
-    {
-      "termId": "least-exposure-principle",
-      "kind": "theorem",
-      "surfaceForms": ["最小暴露原則"],
-      "dependsOnTerms": ["nodeport", "cluster-ip", "service"],
-      "introducedInStage": "k8s-12-coredns-microservices",
-      "introducedInTurn": "d3",
-      "plainDefinition": "只有需要對外開放的入口才用 NodePort，內部服務一律鎖在 ClusterIP，不需被連線的背景任務不建 Service。"
-    },
-    {
-      "termId": "five-tier-voting-app",
-      "kind": "theorem",
-      "surfaceForms": ["Voting App", "五層架構"],
-      "dependsOnTerms": ["coredns", "least-exposure-principle", "deployment", "cluster-ip", "nodeport"],
-      "introducedInStage": "k8s-12-coredns-microservices",
-      "introducedInTurn": "d4",
-      "plainDefinition": "vote/result 對外用 NodePort，redis/db 內網用 ClusterIP，worker 只建 Deployment 不開 Service。"
-    },
-
-    {
-      "termId": "docker",
-      "kind": "definition",
-      "surfaceForms": ["Docker", "docker run"],
-      "dependsOnTerms": ["operating-system", "program", "folder"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d1",
-      "plainDefinition": "在本機打包與執行隔離容器的常用工具。"
-    },
-    {
-      "termId": "virtual-machine",
-      "kind": "definition",
-      "surfaceForms": ["虛擬機", "Hypervisor"],
-      "dependsOnTerms": ["server-machine", "operating-system"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d2",
-      "plainDefinition": "在單台實體機上模擬整套硬體並各自執行完整作業系統的隔離方案。"
-    },
-    {
-      "termId": "linux-namespaces",
-      "kind": "definition",
-      "surfaceForms": ["Namespaces", "命名空間"],
-      "dependsOnTerms": ["operating-system", "folder", "network-address"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d3",
-      "plainDefinition": "Linux 核心用來隔離行程、檔案與網路視角的機制。"
-    },
-    {
-      "termId": "linux-cgroups",
-      "kind": "definition",
-      "surfaceForms": ["cgroups"],
-      "dependsOnTerms": ["operating-system", "memory-ram", "cpu-compute"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d4",
-      "plainDefinition": "Linux 核心用來限制與統計 CPU、記憶體用量的機制。"
-    },
-    {
-      "termId": "container-vs-vm",
-      "kind": "lemma",
-      "surfaceForms": ["共享核心"],
-      "dependsOnTerms": ["docker", "virtual-machine", "linux-namespaces", "linux-cgroups"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d5",
-      "plainDefinition": "容器與宿主機共享同一個作業系統核心，靠 Namespaces 與 cgroups 隔離，因此比虛擬機輕量。"
-    },
-    {
-      "termId": "port-mapping-flag",
-      "kind": "definition",
-      "surfaceForms": ["-p 8080:80", "埠映射"],
-      "dependsOnTerms": ["docker", "port-number"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d6",
-      "plainDefinition": "docker run 的 -p 參數，將宿主機某個埠號的流量轉發進容器指定埠號。"
-    },
-    {
-      "termId": "volume-mount-flag",
-      "kind": "definition",
-      "surfaceForms": ["-v ", "掛載"],
-      "dependsOnTerms": ["docker", "folder", "disk-storage"],
-      "introducedInStage": "k8s-side-docker-isolation",
-      "introducedInTurn": "d7",
-      "plainDefinition": "docker run 的 -v 參數，將宿主機資料夾接到容器內以保留持久化檔案。"
-    },
-
-    {
-      "termId": "dockerfile",
-      "kind": "definition",
-      "surfaceForms": ["Dockerfile"],
-      "dependsOnTerms": ["docker", "plain-text-file"],
-      "introducedInStage": "k8s-side-docker-dockerfile",
-      "introducedInTurn": "d1",
-      "plainDefinition": "按步驟記錄如何建置容器映像檔的純文字腳本。"
-    },
-    {
-      "termId": "entrypoint-directive",
-      "kind": "definition",
-      "surfaceForms": ["ENTRYPOINT"],
-      "dependsOnTerms": ["dockerfile", "command-line"],
-      "introducedInStage": "k8s-side-docker-dockerfile",
-      "introducedInTurn": "d2",
-      "plainDefinition": "Dockerfile 中指定容器啟動時固定要執行的主指令。"
-    },
-    {
-      "termId": "cmd-directive",
-      "kind": "definition",
-      "surfaceForms": ["CMD"],
-      "dependsOnTerms": ["dockerfile", "entrypoint-directive"],
-      "introducedInStage": "k8s-side-docker-dockerfile",
-      "introducedInTurn": "d3",
-      "plainDefinition": "Dockerfile 中提供預設參數或預設指令，啟動時可被覆寫。"
-    },
-    {
-      "termId": "entrypoint-cmd-combine",
-      "kind": "lemma",
-      "surfaceForms": ["固定主指令", "預設參數"],
-      "dependsOnTerms": ["entrypoint-directive", "cmd-directive"],
-      "introducedInStage": "k8s-side-docker-dockerfile",
-      "introducedInTurn": "d4",
-      "plainDefinition": "同時寫 ENTRYPOINT 與 CMD 時，執行 docker run 後接的新參數只會替換 CMD。"
-    },
-    {
-      "termId": "k8s-command-args-map",
-      "kind": "theorem",
-      "surfaceForms": ["command:", "args:"],
-      "dependsOnTerms": ["entrypoint-cmd-combine"],
-      "introducedInStage": "k8s-side-docker-dockerfile",
-      "introducedInTurn": "d5",
-      "plainDefinition": "Dockerfile 的 ENTRYPOINT 對應 Kubernetes 容器規格的 command，CMD 對應 args。"
     }
   ]
 }

@@ -1,0 +1,69 @@
+# L-Course's LLM tasks, layered over lore-llm's shared tasks.toml. A user file
+# `private/LoreCourse/tasks.toml` in the same format can add an `[override]`.
+# Teaching text is written once and kept, so it goes to a strong model; sorting and grading are small.
+
+[task.crs-syllabus]
+label = "L-Course 課程大綱"
+agy = true
+class = "create"
+needs = { json = true, context = 24000 }
+default = "tier:strong"
+fallback = "tier:fallback-balanced"
+max_tokens = 8000
+
+[task.crs-lesson]
+label = "L-Course 課文"
+agy = true
+class = "create"
+needs = { json = true, context = 48000 }
+default = "tier:strong"
+fallback = "tier:fallback-balanced"
+max_tokens = 8000
+
+[task.crs-classify]
+label = "L-Course 新論文分類"
+agy = true
+class = "tidy"
+needs = { json = true, context = 8000 }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+offline = true
+max_tokens = 900
+
+[task.crs-lineage]
+label = "L-Course 主題脈絡"
+agy = true
+class = "tidy"
+needs = { json = true, context = 16000 }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 1500
+
+[task.crs-teachback]
+label = "L-Course 講給 Echo 聽"
+agy = true
+class = "tidy"
+needs = { json = true, context = 8000 }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+offline = true
+max_tokens = 900
+
+[task.crs-ask]
+label = "L-Course 課堂提問"
+agy = true
+class = "tidy"
+needs = { context = 12000 }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+offline = true
+max_tokens = 900
+
+[task.crs-look]
+label = "L-Course 換氣氛"
+agy = true
+class = "create"
+needs = { json = true, context = 8000 }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 900

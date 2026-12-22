@@ -10,11 +10,21 @@
       "localPresetId": "kubectl-version",
       "monitorTitle": "TERMINAL · kubectl version",
       "monitorCode": "$ kubectl version --client\nClient Version: v1.36.3\n\n# kubectl 就是連往叢集的指令端\n# 每次執行都會把請求送到 kube-apiserver",
-      "highlightLines": [1, 4, 5],
+      "highlightLines": [
+        1,
+        4,
+        5
+      ],
       "speaker": "kai",
       "reply": "客戶端有回應。接下來我們下的每一行 kubectl，背後都是由它轉送給控制平面的 kube-apiserver。",
-      "requiresConcepts": ["kubectl", "kube-apiserver"],
-      "reinforcesConcepts": ["kubectl", "control-plane-flow"]
+      "requiresConcepts": [
+        "kubectl",
+        "kube-apiserver"
+      ],
+      "reinforcesConcepts": [
+        "kubectl",
+        "control-plane-flow"
+      ]
     },
     {
       "id": "minikube-status-check",
@@ -26,11 +36,23 @@
       "localPresetId": "minikube-status",
       "monitorTitle": "CLUSTER · Control Plane & Node",
       "monitorCode": "$ minikube status\ntype: Control Plane\nhost: Running\nkubelet: Running\napiserver: Running",
-      "highlightLines": [2, 4, 5],
+      "highlightLines": [
+        2,
+        4,
+        5
+      ],
       "speaker": "lin",
       "reply": "apiserver 與 kubelet 都在 Running，表示控制平面和工作節點已經連線就緒。",
-      "requiresConcepts": ["cluster", "control-plane", "kube-apiserver", "kubelet"],
-      "reinforcesConcepts": ["cluster", "worker-node"]
+      "requiresConcepts": [
+        "cluster",
+        "control-plane",
+        "kube-apiserver",
+        "kubelet"
+      ],
+      "reinforcesConcepts": [
+        "cluster",
+        "worker-node"
+      ]
     },
     {
       "id": "cluster-flow-trace",
@@ -42,13 +64,25 @@
       "setsFlag": "arch_flow_traced",
       "monitorTitle": "FLOW · apiserver → etcd → scheduler → kubelet",
       "monitorCode": "1. kubectl 送出請求至 kube-apiserver\n2. apiserver 驗證後寫入 etcd（期望狀態）\n3. scheduler 挑選合適的 worker node\n4. kubelet 偵測指派後實際啟動程式",
-      "highlightLines": [1, 2, 3, 4],
+      "highlightLines": [
+        1,
+        2,
+        3,
+        4
+      ],
       "speaker": "yu",
       "reply": "四個元件各自只做一件事，所有溝通都經過 apiserver，這樣整條指令流就清楚了。",
-      "requiresConcepts": ["control-plane-flow", "etcd", "kube-scheduler", "kubelet"],
-      "reinforcesConcepts": ["desired-state", "control-plane-flow"]
+      "requiresConcepts": [
+        "control-plane-flow",
+        "etcd",
+        "kube-scheduler",
+        "kubelet"
+      ],
+      "reinforcesConcepts": [
+        "desired-state",
+        "control-plane-flow"
+      ]
     },
-
     {
       "id": "yaml-four-fields-inspect",
       "command": "cat pod.yaml",
@@ -59,11 +93,26 @@
       "setsFlag": "yaml_fields_read",
       "monitorTitle": "YAML · 四大頂層欄位",
       "monitorCode": "apiVersion: v1         # 規格版本\nkind: Pod              # 資源類型\nmetadata:              # 名稱與標記\n  name: nginx-demo\nspec:                  # 期望狀態\n  containers:\n    - name: nginx\n      image: nginx:1.27",
-      "highlightLines": [1, 2, 3, 5],
+      "highlightLines": [
+        1,
+        2,
+        3,
+        5
+      ],
       "speaker": "lin",
       "reply": "任何 Kubernetes 的 YAML 都是這四格起手，縮排統一用兩格空白，不要混 Tab。",
-      "requiresConcepts": ["yaml", "yaml-indentation", "api-version", "kind-field", "metadata-field", "spec-field"],
-      "reinforcesConcepts": ["declarative-approach", "yaml-indentation"]
+      "requiresConcepts": [
+        "yaml",
+        "yaml-indentation",
+        "api-version",
+        "kind-field",
+        "metadata-field",
+        "spec-field"
+      ],
+      "reinforcesConcepts": [
+        "declarative-approach",
+        "yaml-indentation"
+      ]
     },
     {
       "id": "create-already-exists-demo",
@@ -75,11 +124,19 @@
       "setsFlag": "saw_create_conflict",
       "monitorTitle": "ERROR · AlreadyExists",
       "monitorCode": "$ kubectl create -f pod.yaml\nError from server (AlreadyExists): \"nginx-demo\" already exists\n\n# create 只管「新建」，重複執行就會擋下。",
-      "highlightLines": [2, 4],
+      "highlightLines": [
+        2,
+        4
+      ],
       "speaker": "yu",
       "reply": "同名檔案再跑一次 create 就報 AlreadyExists 了，日常更新設定用這招會很卡。",
-      "requiresConcepts": ["kubectl-create", "yaml"],
-      "reinforcesConcepts": ["kubectl-create"]
+      "requiresConcepts": [
+        "kubectl-create",
+        "yaml"
+      ],
+      "reinforcesConcepts": [
+        "kubectl-create"
+      ]
     },
     {
       "id": "apply-yaml-live",
@@ -91,13 +148,22 @@
       "setsFlag": "applied_declarative",
       "monitorTitle": "APPLY · 冪等套用完成",
       "monitorCode": "$ kubectl apply -f pod.yaml\nconfigured (idempotent)\n\n# apply 會比對現況與檔案差異；\n# 同一行指令重複跑，結果一致且不報錯。",
-      "highlightLines": [2, 4, 5],
+      "highlightLines": [
+        2,
+        4,
+        5
+      ],
       "speaker": "kai",
       "reply": "換成聲明式的 apply 之後，不管新建還是改欄位都跑同一行指令，也方便直接交給版本控管。",
-      "requiresConcepts": ["kubectl-apply", "apply-idempotency"],
-      "reinforcesConcepts": ["kubectl-apply", "apply-idempotency"]
+      "requiresConcepts": [
+        "kubectl-apply",
+        "apply-idempotency"
+      ],
+      "reinforcesConcepts": [
+        "kubectl-apply",
+        "apply-idempotency"
+      ]
     },
-
     {
       "id": "apply-yaml-dryrun",
       "command": "kubectl apply -f pod.yaml --dry-run=server",
@@ -108,11 +174,20 @@
       "setsFlag": "yaml_verified",
       "monitorTitle": "DRY-RUN · 格式預檢通過",
       "monitorCode": "$ kubectl apply -f pod.yaml --dry-run=server\nconfigured (server dry run)\n\n# 僅驗證縮排與欄位合法性，不改變叢集狀態。",
-      "highlightLines": [1, 2, 4],
+      "highlightLines": [
+        1,
+        2,
+        4
+      ],
       "speaker": "lin",
       "reply": "加上 `--dry-run=server` 先讓伺服器驗過格式，沒問題再正式送出，可省掉不少拼字錯誤。",
-      "requiresConcepts": ["dry-run-server", "preflight-before-apply"],
-      "reinforcesConcepts": ["dry-run-server"]
+      "requiresConcepts": [
+        "dry-run-server",
+        "preflight-before-apply"
+      ],
+      "reinforcesConcepts": [
+        "dry-run-server"
+      ]
     },
     {
       "id": "describe-pod-events",
@@ -124,11 +199,22 @@
       "setsFlag": "checked_events",
       "monitorTitle": "EVENTS · 系統執行紀錄",
       "monitorCode": "Events:\n  Normal  Scheduled  已分配到工作節點 node-01\n  Normal  Pulled     已取得執行檔\n  Normal  Started    程式正式啟動",
-      "highlightLines": [1, 2, 3, 4],
+      "highlightLines": [
+        1,
+        2,
+        3,
+        4
+      ],
       "speaker": "lin",
       "reply": "資源卡在啟動前時，答案幾乎都寫在 describe 最底部的 Events 區段。",
-      "requiresConcepts": ["kubectl-describe", "events-section"],
-      "reinforcesConcepts": ["debug-triangle", "events-section"]
+      "requiresConcepts": [
+        "kubectl-describe",
+        "events-section"
+      ],
+      "reinforcesConcepts": [
+        "debug-triangle",
+        "events-section"
+      ]
     },
     {
       "id": "logs-stdout-check",
@@ -140,518 +226,20 @@
       "setsFlag": "checked_logs",
       "monitorTitle": "LOGS · 應用程式輸出",
       "monitorCode": "$ kubectl logs nginx-demo\n2026/12/18 [notice] start worker processes\n\n# get 看狀態 -> describe Events 看卡點 -> logs 看程式輸出",
-      "highlightLines": [1, 2, 4],
+      "highlightLines": [
+        1,
+        2,
+        4
+      ],
       "speaker": "yu",
       "reply": "三招分工明確：狀態異常看 get、啟動卡住看 describe Events、程式邏輯報錯看 logs。",
-      "requiresConcepts": ["kubectl-logs", "debug-triangle"],
-      "reinforcesConcepts": ["debug-triangle"]
-    },
-
-    {
-      "id": "pod-single-deploy",
-      "command": "kubectl apply -f solo-pod.yaml",
-      "title": "啟動一顆單獨的裸 Pod",
-      "desc": "部署一個沒有上層控制器保護的 Pod，觀察其運作狀態。",
-      "category": "kubectl",
-      "sceneAction": "single-pod-alive",
-      "setsFlag": "pod_deployed",
-      "monitorTitle": "POD · 單顆裸 Pod 運行中",
-      "monitorCode": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: solo-pod\nspec:\n  containers:\n    - name: web\n      image: nginx:1.27\n      ports:\n        - containerPort: 80",
-      "highlightLines": [2, 4, 8, 10],
-      "speaker": "lin",
-      "reply": "容器裝進 Pod 之後就共享同一個網路位址，如果裡面有第二個容器，兩者可以直接用 localhost 互通。",
-      "requiresConcepts": ["pod", "container", "container-image", "shared-localhost"],
-      "reinforcesConcepts": ["pod", "naked-pod"]
-    },
-    {
-      "id": "pod-inspect-ports",
-      "command": "kubectl get pod solo-pod -o yaml",
-      "title": "檢視 containerPort 宣告",
-      "desc": "確認 containerPort 僅為說明宣告，不會自動阻擋其他埠。",
-      "category": "fix",
-      "sceneAction": "single-pod-alive",
-      "setsFlag": "inspected_pod_port",
-      "monitorTitle": "PORT · containerPort 僅為宣告",
-      "monitorCode": "ports:\n  - containerPort: 80   # 文件性質的標註\n\n# 即使不寫 containerPort，程式在 80 埠仍會監聽；\n# 寫了也不等於防火牆規則。",
-      "highlightLines": [2, 4, 5],
-      "speaker": "yu",
-      "reply": "原來 containerPort 是寫給人跟後續工具看的文件標註，並不是開關防火牆的按鈕。",
-      "requiresConcepts": ["container-port", "container-port-declarative"],
-      "reinforcesConcepts": ["container-port-declarative"]
-    },
-    {
-      "id": "delete-naked-pod",
-      "command": "kubectl delete pod solo-pod",
-      "title": "刪除單獨存在的裸 Pod",
-      "desc": "測試沒有控制器看管時，單獨一顆 Pod 被刪掉後的結果。",
-      "category": "chaos",
-      "sceneAction": "single-pod-gone",
-      "setsFlag": "saw_naked_pod_gone",
-      "monitorTitle": "DELETED · 裸 Pod 不會自動重建",
-      "monitorCode": "$ kubectl delete pod solo-pod\npod \"solo-pod\" deleted\n\n$ kubectl get pods\nNo resources found.\n# 沒有控制器看守，刪掉就是永久消失。",
-      "highlightLines": [5, 6],
-      "speaker": "kai",
-      "reply": "徹底清空，進來的連線也停住了。沒有控制器保護的裸 Pod 出事不會回來，所以線上很少單獨部署它。",
-      "requiresConcepts": ["naked-pod", "naked-pod-ephemeral"],
-      "reinforcesConcepts": ["naked-pod-ephemeral"]
-    },
-
-    {
-      "id": "pod-request-huge-mem",
-      "command": "kubectl apply -f pod-huge-mem.yaml",
-      "title": "測試申請 64Gi 記憶體 requests",
-      "desc": "把排程預留記憶體設成 64Gi，觀察沒有節點裝得下時的 Pending 狀態。",
-      "category": "chaos",
-      "sceneAction": "pending-pod",
-      "setsFlag": "saw_pending",
-      "monitorTitle": "PENDING · 節點空間不足",
-      "monitorCode": "resources:\n  requests:           # 排程前需預留的空間\n    memory: \"64Gi\"    # 超過現有節點剩餘記憶體\n\n# 狀態：Pending\n# Events: FailedScheduling: Insufficient memory",
-      "highlightLines": [2, 3, 5, 6],
-      "speaker": "yu",
-      "reply": "變成停滯的琥珀色了。Pending 不是程式當掉，是排程器找不到剩 64Gi 的節點，根本還沒放上去跑。",
-      "requiresConcepts": ["resources-requests", "pending-state", "requests-cause-pending"],
-      "reinforcesConcepts": ["requests-cause-pending"]
-    },
-    {
-      "id": "pod-oom-burst",
-      "command": "kubectl apply -f pod-low-limit.yaml",
-      "title": "模擬衝破 limits 觸發 OOMKilled",
-      "desc": "觀察容器執行期記憶體超過上限後，被系統強制終止回報 Exit 137。",
-      "category": "chaos",
-      "sceneAction": "single-pod-gone",
-      "setsFlag": "saw_oom",
-      "monitorTitle": "OOMKILLED · Exit Code 137",
-      "monitorCode": "resources:\n  limits:\n    memory: \"64Mi\"\n\n# Last State: Terminated\n# Reason: OOMKilled (Exit Code 137)",
-      "highlightLines": [2, 3, 6],
-      "speaker": "kai",
-      "reply": "Exit 137 代表程式在執行期衝破了 limits 上限，被作業系統直接強制中止。",
-      "requiresConcepts": ["resources-limits", "oom-killed"],
-      "reinforcesConcepts": ["oom-killed"]
-    },
-    {
-      "id": "pod-fix-resources",
-      "command": "kubectl apply -f pod-balanced.yaml",
-      "title": "調整為合理的 requests 與 limits",
-      "desc": "設定預留 256Mi、上限 512Mi，讓排程器順利放行並保留緩衝。",
-      "category": "fix",
-      "sceneAction": "healthy-pod",
-      "setsFlag": "pod_balanced",
-      "monitorTitle": "RUNNING · 排程與上限就緒",
-      "monitorCode": "resources:\n  requests:           # 排程門檻：256Mi\n    memory: \"256Mi\"\n  limits:             # 執行期上限：512Mi\n    memory: \"512Mi\"",
-      "highlightLines": [2, 3, 4, 5],
-      "speaker": "lin",
-      "reply": "順利上線了。記住判斷法則：Pending 先查 requests，OOMKilled 先查 limits。",
-      "requiresConcepts": ["requests-vs-limits-rule"],
-      "reinforcesConcepts": ["requests-vs-limits-rule"]
-    },
-
-    {
-      "id": "rs-mismatch-test",
-      "command": "kubectl apply -f rs-mismatch.yaml",
-      "title": "測試 selector 與 template 標籤不符",
-      "desc": "刻意寫錯一層標籤，看 ReplicaSet 如何拒絕不吻合的配置。",
-      "category": "chaos",
-      "sceneAction": "pending-pod",
-      "setsFlag": "saw_rs_mismatch",
-      "monitorTitle": "INVALID · selector 與 template 不符",
-      "monitorCode": "selector:\n  matchLabels:\n    app: web-old\ntemplate:\n  metadata:\n    labels:\n      app: web-new\n# error: selector does not match template labels",
-      "highlightLines": [3, 7, 8],
-      "speaker": "yu",
-      "reply": "直接被擋下了。ReplicaSet 若允許兩邊不一致，它自己生出來的 Pod 也不歸它管，邏輯會矛盾。",
-      "requiresConcepts": ["selector-match-labels", "pod-template", "selector-template-invariant"],
-      "reinforcesConcepts": ["selector-template-invariant"]
-    },
-    {
-      "id": "apply-rs-fixed",
-      "command": "kubectl apply -f frontend-rs.yaml",
-      "title": "建立三副本 ReplicaSet",
-      "desc": "用 apps/v1 建立兩層 metadata 清楚、標籤對齊的三副本控制器。",
-      "category": "fix",
-      "sceneAction": "replicaset-3",
-      "setsFlag": "rs_running",
-      "monitorTitle": "REPLICASET · 期望數量 = 3",
-      "monitorCode": "apiVersion: apps/v1\nkind: ReplicaSet\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: frontend\n  template:\n    metadata:\n      labels:\n        app: frontend",
-      "highlightLines": [1, 4, 7, 11],
-      "speaker": "lin",
-      "reply": "外層 metadata 屬於 ReplicaSet，內層 template.metadata 屬於它管理的 Pod，標籤吻合後三顆就順利起跑。",
-      "requiresConcepts": ["apps-v1", "replicaset", "replicas-field", "two-level-metadata", "selector-template-invariant"],
-      "reinforcesConcepts": ["replicaset", "two-level-metadata"]
-    },
-    {
-      "id": "rs-adopt-existing",
-      "command": "kubectl get pods --show-labels",
-      "title": "驗證納管既有同標籤 Pod",
-      "desc": "確認既有裸 Pod 的標籤符合 selector 時，會直接被算進 replicas 總數。",
-      "category": "kubectl",
-      "sceneAction": "replicaset-3",
-      "setsFlag": "rs_adopted",
-      "monitorTitle": "ADOPTED · 納管既有 Pod",
-      "monitorCode": "$ kubectl get pods --show-labels\nNAME          READY   LABELS\nexisting-pod  1/1     app=frontend   # 已納管\nfrontend-a1   1/1     app=frontend   # 補建\nfrontend-b2   1/1     app=frontend   # 補建",
-      "highlightLines": [3, 4, 5],
-      "speaker": "kai",
-      "reply": "原本那顆同標籤的 Pod 直接被算進去，所以 ReplicaSet 只額外補建兩顆就湊滿三副本。",
-      "requiresConcepts": ["pod-adoption", "labels"],
-      "reinforcesConcepts": ["pod-adoption"]
-    },
-
-    {
-      "id": "rs-interactive-heal",
-      "command": "kubectl apply -f frontend-rs.yaml --watch",
-      "title": "開啟 3D 自癒演練場",
-      "desc": "親手點擊場景中的 Pod 將它移除，觀察控制迴圈立刻補建回 3 顆。",
-      "category": "fix",
-      "sceneAction": "replicaset-interactive",
-      "setsFlag": "rs_interactive_on",
-      "monitorTitle": "RECONCILE · 點擊 3D Pod 測試自癒",
-      "monitorCode": "# 控制迴圈：持續比對 DESIRED(3) 與 CURRENT\n# 點擊場景中任何一顆發光的 Pod，\n# 控制器偵測少一顆後會立即依 template 補建。",
-      "highlightLines": [1, 3],
-      "speaker": "lin",
-      "reply": "現在可以直接點場景裡的 Pod 把它移掉，看控制迴圈怎麼偵測數量落差並自動補建。",
-      "requiresConcepts": ["reconciliation-loop", "self-healing"],
-      "reinforcesConcepts": ["self-healing"]
-    },
-    {
-      "id": "scale-rs",
-      "command": "kubectl scale rs frontend-rs --replicas=3",
-      "title": "使用 kubectl scale 調整副本數",
-      "desc": "直接改動期望數量，並確認 DESIRED 與 READY 對齊。",
-      "category": "kubectl",
-      "sceneAction": "replicaset-interactive",
-      "setsFlag": "rs_scaled",
-      "monitorTitle": "SCALE · DESIRED 3 / READY 3",
-      "monitorCode": "$ kubectl get rs frontend-rs\nNAME          DESIRED   CURRENT   READY\nfrontend-rs   3         3         3\n\n# kubectl scale 會修改期望副本數，交給迴圈收斂。",
-      "highlightLines": [2, 3, 5],
-      "speaker": "kai",
-      "reply": "不斷比對期望跟現況、有落差就立刻修補——整套叢集就是靠這個迴圈撐起來的。",
-      "requiresConcepts": ["kubectl-scale", "reconciliation-loop"],
-      "reinforcesConcepts": ["kubectl-scale"]
-    },
-    {
-      "id": "rs-edit-template-demo",
-      "command": "kubectl patch rs frontend-rs --type=merge -p '{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"rev\":\"2\"}}}}}'",
-      "title": "測試只改 template 不會更新舊 Pod",
-      "desc": "觀察既有舊 Pod 依然存活，不會因為只改 ReplicaSet 樣板就自動替換。",
-      "category": "chaos",
-      "sceneAction": "replicaset-3",
-      "setsFlag": "saw_old_pod_unchanged",
-      "monitorTitle": "NOTE · 舊 Pod 不會自動重啟",
-      "monitorCode": "# 目前三顆舊 Pod 全部仍在運行\n# ReplicaSet 只檢查「數量夠不夠」，不管版本新舊；\n# 要做版本輪替，需要更高層的控制器。",
-      "highlightLines": [1, 2, 3],
-      "speaker": "yu",
-      "reply": "數量還是三顆，所以舊 Pod 根本沒換掉。這正是我們下一關需要 Deployment 的原因。",
-      "requiresConcepts": ["template-immutability-existing"],
-      "reinforcesConcepts": ["template-immutability-existing"]
-    },
-
-    {
-      "id": "deploy-v1-init",
-      "command": "kubectl apply -f web-deploy.yaml",
-      "title": "建立 Deployment v1",
-      "desc": "由 Deployment 透過底層 ReplicaSet 管理四顆 v1 Pod。",
-      "category": "kubectl",
-      "sceneAction": "deployment-v1",
-      "setsFlag": "deploy_v1_up",
-      "monitorTitle": "DEPLOYMENT · v1 就緒（4/4）",
-      "monitorCode": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 4\n  strategy:\n    type: RollingUpdate",
-      "highlightLines": [2, 6, 8],
-      "speaker": "lin",
-      "reply": "四顆 v1 都上線了。Deployment 自己不直接生 Pod，而是背後替你管理新舊兩組 ReplicaSet。",
-      "requiresConcepts": ["deployment", "rolling-update-strategy"],
-      "reinforcesConcepts": ["deployment"]
-    },
-    {
-      "id": "deploy-recreate-demo",
-      "command": "kubectl patch deploy web --type=merge -p '{\"spec\":{\"strategy\":{\"type\":\"Recreate\"}}}'",
-      "title": "測試 Recreate 策略（先全關再開）",
-      "desc": "觀察先停掉所有舊版再啟動新版造成的服務中斷空窗期。",
-      "category": "chaos",
-      "sceneAction": "deployment-recreate-pause",
-      "setsFlag": "saw_recreate",
-      "monitorTitle": "RECREATE · 更新空窗期全線中斷",
-      "monitorCode": "strategy:\n  type: Recreate   # 先關掉全部舊 Pod，再建立新 Pod\n\n# 空窗期現場 0 顆可用，這段時間所有請求都會失敗。",
-      "highlightLines": [2, 4],
-      "speaker": "yu",
-      "reply": "四顆一起熄燈，入口全堵住了。除非舊版跟新版絕對不能並存，不然線上服務通常不選 Recreate。",
-      "requiresConcepts": ["recreate-strategy"],
-      "reinforcesConcepts": ["recreate-strategy"]
-    },
-    {
-      "id": "deploy-rolling-v2",
-      "command": "kubectl set image deploy/web nginx=nginx:1.27",
-      "title": "執行滾動升級（RollingUpdate）",
-      "desc": "依 maxUnavailable 與 maxSurge 逐顆切換新舊 ReplicaSet，維持零停機。",
-      "category": "fix",
-      "sceneAction": "deployment-rolling-v2",
-      "setsFlag": "did_rolling",
-      "monitorTitle": "ROLLING UPDATE · v1 -> v2",
-      "monitorCode": "strategy:\n  type: RollingUpdate\n  rollingUpdate:\n    maxUnavailable: 1\n    maxSurge: 1\n# 舊 ReplicaSet：4 -> 3 -> 2 -> 1 -> 0\n# 新 ReplicaSet：0 -> 1 -> 2 -> 3 -> 4",
-      "highlightLines": [4, 5, 6, 7],
-      "speaker": "lin",
-      "reply": "一顆接一顆切到新版，過程中流量沒有中斷。這就是新舊並存帶來的零停機效果。",
-      "requiresConcepts": ["rolling-update-strategy", "max-unavailable", "max-surge", "zero-downtime-lemma"],
-      "reinforcesConcepts": ["zero-downtime-lemma"]
-    },
-
-    {
-      "id": "deploy-bad-v3",
-      "command": "kubectl set image deploy/web nginx=nginx:broken-tag",
-      "title": "模擬推上錯誤映像版本 v3",
-      "desc": "送出不存在的標籤，看 ImagePullBackOff 如何觸發自動暫停保護舊版。",
-      "category": "chaos",
-      "sceneAction": "deployment-bad-v3",
-      "setsFlag": "saw_bad_v3",
-      "monitorTitle": "INCIDENT · ImagePullBackOff",
-      "monitorCode": "web-v3 (新版)  0/1  ImagePullBackOff\nweb-v2 (舊版)  1/1  Running\nweb-v2 (舊版)  1/1  Running\n\n# 新版第一顆沒 Ready，Deployment 自動暫停，不殺光舊版。",
-      "highlightLines": [1, 5],
-      "speaker": "kai",
-      "reply": "新版卡在第一顆，其餘三顆舊版還在穩定接流量。接著查一下歷史版本就能快速回滾。",
-      "requiresConcepts": ["image-pull-backoff", "rollout-halt-safety"],
-      "reinforcesConcepts": ["rollout-halt-safety"]
-    },
-    {
-      "id": "deploy-rollout-history",
-      "command": "kubectl rollout history deploy/web",
-      "title": "查詢發版修訂紀錄",
-      "desc": "確認保留下來的歷史修訂版本，準備切換回健康版本。",
-      "category": "kubectl",
-      "sceneAction": "deployment-bad-v3",
-      "setsFlag": "checked_history",
-      "monitorTitle": "HISTORY · rollout status / history",
-      "monitorCode": "$ kubectl rollout history deploy/web\nREVISION  CHANGE-CAUSE\n1         v1 initial\n2         v2 healthy\n3         v3 broken-tag (stuck)",
-      "highlightLines": [3, 4, 5],
-      "speaker": "lin",
-      "reply": "舊 ReplicaSet 還留著，所以我們隨時能用 rollout status 盯進度、用 rollout history 查版號。",
-      "requiresConcepts": ["rollout-status", "rollout-history"],
-      "reinforcesConcepts": ["rollout-history"]
-    },
-    {
-      "id": "deploy-rollback",
-      "command": "kubectl rollout undo deploy/web",
-      "title": "一鍵回滾至健康版本",
-      "desc": "立刻撤回異常版本，恢復全數健康副本。",
-      "category": "fix",
-      "sceneAction": "deployment-rollback-ok",
-      "setsFlag": "did_rollback",
-      "monitorTitle": "ROLLBACK · 已復原",
-      "monitorCode": "$ kubectl rollout undo deploy/web\ndeployment.apps/web rolled back\n\n# 立即切回上一版健康的 ReplicaSet。",
-      "highlightLines": [1, 2, 4],
-      "speaker": "yu",
-      "reply": "立刻切回 v2 了。線上發版異常時，先用 rollout undo 止血，再慢慢回頭排查原因。",
-      "requiresConcepts": ["rollout-undo"],
-      "reinforcesConcepts": ["rollout-undo", "rollout-halt-safety"]
-    },
-
-    {
-      "id": "svc-inspect-broken",
-      "command": "kubectl get endpoints web-svc",
-      "title": "檢查 Service 的 Endpoints 清單",
-      "desc": "連不到服務時，先查固定門牌背後有沒有對應到任何健康 Pod。",
-      "category": "chaos",
-      "sceneAction": "service-disconnected",
-      "setsFlag": "saw_empty_endpoints",
-      "monitorTitle": "ENDPOINTS · 查無目標 Pod",
-      "monitorCode": "$ kubectl get endpoints web-svc\nNAME      ENDPOINTS\nweb-svc   <none>\n\n# Service selector 寫 app: web-v1\n# 實際 Pod label 是 app: web -> 沒對上。",
-      "highlightLines": [3, 5, 6],
-      "speaker": "lin",
-      "reply": "只要看到 Endpoints 是 `<none>`，直接去對 Service 的 selector 跟 Pod 的 labels 有沒有拼錯字。",
-      "requiresConcepts": ["service", "endpoints", "endpoints-none-theorem"],
-      "reinforcesConcepts": ["endpoints-none-theorem"]
-    },
-    {
-      "id": "svc-clusterip-fix",
-      "command": "kubectl apply -f web-clusterip-fixed.yaml",
-      "title": "對齊 selector 建立 ClusterIP Service",
-      "desc": "修正標籤配對，讓 ClusterIP 獲得動態更新的後端轉發清單。",
-      "category": "fix",
-      "sceneAction": "service-connected",
-      "setsFlag": "svc_clusterip_ok",
-      "monitorTitle": "CLUSTERIP · 內網固定入口已連通",
-      "monitorCode": "kind: Service\nspec:\n  type: ClusterIP\n  selector:\n    app: web\n  ports:\n    - port: 80",
-      "highlightLines": [3, 5, 7],
-      "speaker": "yu",
-      "reply": "三條線接通了。之後就算後端 Pod 重建換了新 IP，Service 也會自動更新清單，呼叫端不用改設定。",
-      "requiresConcepts": ["cluster-ip", "pod-ephemeral-ip", "service"],
-      "reinforcesConcepts": ["cluster-ip", "service"]
-    },
-    {
-      "id": "svc-endpoints-verify",
-      "command": "kubectl get endpoints web-svc -o wide",
-      "title": "確認 Endpoints 已填入 Pod 位址",
-      "desc": "驗證修正 selector 後，後端清單已經列出所有健康 Pod。",
-      "category": "kubectl",
-      "sceneAction": "service-connected",
-      "setsFlag": "endpoints_verified",
-      "monitorTitle": "ENDPOINTS · 3 筆後端就緒",
-      "monitorCode": "$ kubectl get endpoints web-svc\nNAME      ENDPOINTS\nweb-svc   10.244.0.11:80,10.244.0.12:80,10.244.0.13:80",
-      "highlightLines": [3],
-      "speaker": "kai",
-      "reply": "三個後端位址都自動列進去了。Service 裡面沒有容器，它純粹負責把流量導向這份清單。",
-      "requiresConcepts": ["endpoints"],
-      "reinforcesConcepts": ["endpoints", "pod-ephemeral-ip"]
-    },
-
-    {
-      "id": "svc-port-mismatch-check",
-      "command": "kubectl describe svc web-svc",
-      "title": "檢查 targetPort 與容器埠是否對應",
-      "desc": "排查 nodePort、port 與 targetPort 三者接線錯誤導致的轉發失敗。",
-      "category": "chaos",
-      "sceneAction": "ports-conflict",
-      "setsFlag": "saw_port_mismatch",
-      "monitorTitle": "PORTS · 轉發埠接線檢查",
-      "monitorCode": "# 外部流量 -> nodePort: 30080 (30000-32767)\n# Service 入口 -> port: 80\n# 容器實際監聽 -> targetPort: 8080 (寫成 80 會連不上)",
-      "highlightLines": [1, 2, 3],
-      "speaker": "lin",
-      "reply": "三層埠號各司其職：nodePort 接外部、port 給內網、targetPort 必須精準對到容器裡真的在聽的埠。",
-      "requiresConcepts": ["service-port", "nodeport", "nodeport-range"],
-      "reinforcesConcepts": ["service-port", "nodeport-range"]
-    },
-    {
-      "id": "svc-fix-selector",
-      "command": "kubectl apply -f web-nodeport-fixed.yaml",
-      "title": "設定 NodePort 三埠對齊",
-      "desc": "將 nodePort 設在 30000-32767 範圍內並對齊 port 與 targetPort。",
-      "category": "fix",
-      "sceneAction": "service-connected",
-      "setsFlag": "svc_nodeport_ok",
-      "monitorTitle": "NODEPORT · 三埠接通",
-      "monitorCode": "kind: Service\nspec:\n  type: NodePort\n  selector:\n    app: web\n  ports:\n    - nodePort: 30080\n      port: 80\n      targetPort: 80",
-      "highlightLines": [3, 7, 8, 9],
-      "speaker": "yu",
-      "reply": "外部流量從節點 30080 進來，穿過 Service 的 80，準確送到容器的 targetPort 80。",
-      "requiresConcepts": ["nodeport", "nodeport-range", "service-port"],
-      "reinforcesConcepts": ["nodeport", "loadbalancer-service"]
-    },
-    {
-      "id": "svc-headless-info",
-      "command": "kubectl apply -f ray-headless-svc.yaml",
-      "title": "建立 Headless Service (clusterIP: None)",
-      "desc": "不分配虛擬轉發位址，查詢名稱時直接回傳底層 Pod 的真實位址。",
-      "category": "kubectl",
-      "sceneAction": "ports-all-healthy",
-      "setsFlag": "learned_headless",
-      "monitorTitle": "HEADLESS · clusterIP: None",
-      "monitorCode": "kind: Service\nmetadata:\n  name: head-svc\nspec:\n  clusterIP: None   # 不分配虛擬位址，直接回傳 Pod IP\n  selector:\n    role: head\n  ports:\n    - name: gcs-server\n      port: 6379",
-      "highlightLines": [5, 9, 10],
-      "speaker": "kai",
-      "reply": "這行 `clusterIP: None` 很實用，後續分散式叢集（像 KubeRay）就是靠它讓 Worker 直接連到 Head Pod。",
-      "requiresConcepts": ["headless-service"],
-      "reinforcesConcepts": ["headless-service"]
-    },
-
-    {
-      "id": "vote-deploy-front",
-      "command": "kubectl apply -f vote-frontend-nodeport.yaml",
-      "title": "部署對外前端層（NodePort）",
-      "desc": "遵循最小暴露原則，只替外部瀏覽器要開的 vote / result 開放 NodePort。",
-      "category": "kubectl",
-      "sceneAction": "service-connected",
-      "setsFlag": "vote_front_ok",
-      "monitorTitle": "TIER 1 · 對外介面層",
-      "monitorCode": "# vote / result -> NodePort（對外開放）\n# 同一個 Namespace 裡直接呼叫名稱 \"redis\"\n# CoreDNS 會自動解析成 redis Service 的位址。",
-      "highlightLines": [1, 2, 3],
-      "speaker": "lin",
-      "reply": "前端入口上線了。同一個 Namespace 裡直接呼叫 Service 名稱就能連線，不用硬寫位址。",
-      "requiresConcepts": ["namespace", "coredns", "least-exposure-principle"],
-      "reinforcesConcepts": ["coredns", "least-exposure-principle"]
-    },
-    {
-      "id": "vote-deploy-back",
-      "command": "kubectl apply -f worker-postgres-clusterip.yaml",
-      "title": "部署內網資料層與背景 Worker",
-      "desc": "redis 與 db 只掛 ClusterIP，背景 worker 則只建 Deployment 不建 Service。",
-      "category": "fix",
-      "sceneAction": "stage-overview",
-      "setsFlag": "vote_back_ok",
-      "monitorTitle": "TIER 2 · 內網資料與背景處理層",
-      "monitorCode": "# 五層架構配置：\n#   vote / result -> NodePort（對外開放）\n#   redis / db    -> ClusterIP（僅限叢集內網）\n#   worker        -> 僅 Deployment，不建 Service",
-      "highlightLines": [2, 3, 4],
-      "speaker": "kai",
-      "reply": "該對外的對外、資料庫鎖在內網、沒人要連的 worker 不多開 Service，這五層拆解很乾淨。",
-      "requiresConcepts": ["five-tier-voting-app", "least-exposure-principle"],
-      "reinforcesConcepts": ["five-tier-voting-app"]
-    },
-    {
-      "id": "vote-verify-dns",
-      "command": "kubectl exec vote-pod -- nslookup redis",
-      "title": "驗證 CoreDNS 服務名稱解析",
-      "desc": "從前端 Pod 內部查詢 redis 名稱，確認 CoreDNS 正確解析至 ClusterIP。",
-      "category": "kubectl",
-      "sceneAction": "ports-all-healthy",
-      "setsFlag": "vote_dns_ok",
-      "monitorTitle": "COREDNS · 名稱解析成功",
-      "monitorCode": "$ nslookup redis\nName:    redis.default.svc.cluster.local\nAddress: 10.96.42.18   # redis ClusterIP",
-      "highlightLines": [2, 3],
-      "speaker": "yu",
-      "reply": "查詢短名稱 redis 就解析到內網 ClusterIP 了，完整五層微服務通訊順利打通。",
-      "requiresConcepts": ["coredns", "namespace"],
-      "reinforcesConcepts": ["coredns", "five-tier-voting-app"]
-    },
-
-    {
-      "id": "docker-run-map",
-      "command": "docker run -d -p 8080:80 --memory=256m nginx",
-      "title": "啟動帶埠映射與記憶體上限的容器",
-      "desc": "將本機 8080 轉發到容器 80，並透過 cgroups 將記憶體鎖在 256MB。",
-      "category": "kubectl",
-      "sceneAction": "healthy-pod",
-      "setsFlag": "docker_ran",
-      "monitorTitle": "DOCKER · Namespaces + cgroups",
-      "monitorCode": "$ docker run -d -p 8080:80 --memory=256m nginx\n\n# 兩個 Linux 核心機制：\n#   Namespaces -> 隔離檔案、網路與行程視角\n#   cgroups    -> 限制 CPU 與記憶體配額",
-      "highlightLines": [1, 4, 5],
-      "speaker": "lin",
-      "reply": "容器不是獨立虛擬機，而是共享核心，靠 Namespaces 隔離視野、cgroups 限制資源配額。",
-      "requiresConcepts": ["docker", "linux-namespaces", "linux-cgroups", "container-vs-vm", "port-mapping-flag"],
-      "reinforcesConcepts": ["container-vs-vm", "port-mapping-flag"]
-    },
-    {
-      "id": "docker-volume-mount",
-      "command": "docker run -d -v ./data:/app/data nginx",
-      "title": "掛載本機資料夾持久化檔案",
-      "desc": "使用 -v 將宿主機目錄接到容器內，避免容器刪除時資料跟著消失。",
-      "category": "fix",
-      "sceneAction": "stage-overview",
-      "setsFlag": "docker_mounted",
-      "monitorTitle": "VOLUME · -v 掛載目錄",
-      "monitorCode": "$ docker run -d -v ./data:/app/data nginx\n\n# 宿主機 ./data  <-->  容器內 /app/data\n# 容器重開或移除，硬碟資料仍保留。",
-      "highlightLines": [1, 3, 4],
-      "speaker": "yu",
-      "reply": "把資料目錄掛載到宿主機之後，就算容器換新，裡面的檔案還是安全留在硬碟上。",
-      "requiresConcepts": ["docker", "volume-mount-flag"],
-      "reinforcesConcepts": ["volume-mount-flag"]
-    },
-
-    {
-      "id": "docker-entrypoint-demo",
-      "command": "docker run my-sleeper",
-      "title": "執行 Dockerfile 預設 ENTRYPOINT + CMD",
-      "desc": "不帶額外參數啟動，觀察固定主指令搭配預設參數的組合結果。",
-      "category": "kubectl",
-      "sceneAction": "kubectl-flow",
-      "setsFlag": "docker_entrypoint",
-      "monitorTitle": "DOCKERFILE · ENTRYPOINT + CMD",
-      "monitorCode": "FROM ubuntu:24.04\nENTRYPOINT [\"sleep\"]   # 固定主指令\nCMD [\"5\"]              # 預設參數\n\n# docker run my-sleeper -> 實際執行 sleep 5",
-      "highlightLines": [2, 3, 5],
-      "speaker": "lin",
-      "reply": "不傳參數時，固定主指令 ENTRYPOINT 會自動接上預設參數 CMD。",
-      "requiresConcepts": ["dockerfile", "entrypoint-directive", "cmd-directive", "entrypoint-cmd-combine"],
-      "reinforcesConcepts": ["entrypoint-cmd-combine"]
-    },
-    {
-      "id": "docker-override-cmd",
-      "command": "docker run my-sleeper 15",
-      "title": "覆寫 CMD 並對照 K8s command / args",
-      "desc": "傳入新參數只替換 CMD，並對應到 Kubernetes 容器規格的 command 與 args。",
-      "category": "fix",
-      "sceneAction": "healthy-pod",
-      "setsFlag": "docker_cmd_override",
-      "monitorTitle": "MAP · ENTRYPOINT/CMD → command/args",
-      "monitorCode": "# docker run my-sleeper 15 -> 實際執行 sleep 15\n\n# 對照到 Kubernetes 容器規格：\ncommand: [\"sleep\"]   # 對應 ENTRYPOINT\nargs: [\"15\"]         # 對應 CMD",
-      "highlightLines": [1, 4, 5],
-      "speaker": "yu",
-      "reply": "傳入的 15 只蓋掉 CMD，沒動到 ENTRYPOINT。這樣就能直接對上 Kubernetes 裡的 command 與 args 了。",
-      "requiresConcepts": ["entrypoint-cmd-combine", "k8s-command-args-map"],
-      "reinforcesConcepts": ["k8s-command-args-map"]
+      "requiresConcepts": [
+        "kubectl-logs",
+        "debug-triangle"
+      ],
+      "reinforcesConcepts": [
+        "debug-triangle"
+      ]
     }
   ]
 }

@@ -36,7 +36,7 @@ async fn e2e_1_real_pack_compile_stage_chron_and_deck_conservation() {
     let chron_dir = dir.path().join("chron");
     let app = build_router(AppState::new(dir.path().to_path_buf(), real_packs_dir(), logs, "ellrin".into(), false));
 
-    // Fetch real compiled k8s-campaign (14 buildings, 107 terms)
+    // Fetch real compiled k8s-campaign (the example: 3 buildings, 35 terms)
     let res = app
         .clone()
         .oneshot(Request::builder().uri("/api/districts/k8s-campaign").body(Body::empty()).unwrap())
@@ -44,9 +44,9 @@ async fn e2e_1_real_pack_compile_stage_chron_and_deck_conservation() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let district: CompiledDistrict = serde_json::from_value(read_json(res).await).unwrap();
-    assert_eq!(district.stage_count, 14);
-    assert_eq!(district.term_count, 107);
-    assert_eq!(district.buildings.len(), 14);
+    assert_eq!(district.stage_count, 3);
+    assert_eq!(district.term_count, 35);
+    assert_eq!(district.buildings.len(), 3);
 
     // Complete stage 1: credits 100 + 120 = exact 220
     let body = serde_json::to_vec(&GameCommand::CompleteStage {
@@ -91,8 +91,8 @@ async fn e2e_1_real_pack_compile_stage_chron_and_deck_conservation() {
 async fn e2e_2_wrong_quiz_real_bfs_upstream_and_exact_1_2x_bonus_conservation() {
     let dir = TempDir::new().unwrap();
     let pack = load_legacy_pack(&real_packs_dir().join("k8s-campaign")).unwrap();
-    let upstream = bfs_upstream_terms(&pack.glossary, &["service".into()], 2);
-    assert!(!upstream.is_empty(), "service must have upstream prerequisites in real k8s glossary");
+    let upstream = bfs_upstream_terms(&pack.glossary, &["kubelet".into()], 2);
+    assert!(!upstream.is_empty(), "kubelet must have upstream prerequisites in the example glossary");
 
     let app = build_router(AppState::new(dir.path().to_path_buf(), real_packs_dir(), dir.path().join("logs"), "ellrin".into(), false));
 
@@ -101,7 +101,7 @@ async fn e2e_2_wrong_quiz_real_bfs_upstream_and_exact_1_2x_bonus_conservation() 
         district_id: "k8s-campaign".into(),
         quiz_id: "q-svc-1".into(),
         correct: false,
-        term_ids: vec!["service".into()],
+        term_ids: vec!["kubelet".into()],
         upstream_terms: upstream.clone(),
     })
     .unwrap();

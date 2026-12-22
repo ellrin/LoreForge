@@ -1190,6 +1190,15 @@ async fn selection_routes_are_mounted() {
 }
 
 #[tokio::test]
+async fn only_a_paper_of_the_library_goes_to_l_course() {
+    let env = setup(&dead_url(), None);
+    let (st, _, _) = call(&env.app, "POST", "/api/papers/nope/course", None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, v, _) = call(&env.app, "POST", &format!("/api/papers/{}/course", "a".repeat(64)), None, None).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::NOT_FOUND, Some("書庫裡沒有這篇")));
+}
+
+#[tokio::test]
 async fn multi_window_bridge_reports_capability_and_routes_requests() {
     type OpenCalls = Arc<Mutex<Vec<(Option<String>, Option<u32>)>>>;
     struct MockOpener {

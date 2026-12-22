@@ -1,20 +1,33 @@
-import { useState } from "react";
-import { CAMPUS_FACILITIES } from "./facilityRegistry";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { api } from "./api";
+import type { Telling } from "./DigitalLectureBoard";
+import { NoteList, pointsOf, type NotePoint, type NoteQuestion } from "./NoteList";
 import { PROFESSION_OUTFITS } from "./rpgData";
+import { StudyScene, type StudySpot } from "./StudyScene";
+import { TeachBack } from "./TeachBack";
+
+interface Note {
+  courseId: string; courseTitle: string; updatedAt: string;
+  keyPoints: NotePoint[]; qaHistory: NoteQuestion[];
+}
 
 interface HomeBaseViewProps {
   darkMode: boolean;
   equippedOutfitId: string;
-  completedStageCount: number;
-  totalStageCount: number;
+  /** The course a lesson belongs to, and how much of it Echo has heard (0–100). */
+  lessonOf: (topicId: string) => { districtId: string; accent: string; told: number | null };
+  /** Straight from class: Echo is waiting to hear this one. */
+  telling: Telling | null;
+  onSelfCheck: (districtId: string, topicId: string, covered: number, total: number) => void;
+  /** Told, right after class. */
+  onTold: () => void;
   dueReviewCount: number;
+  /** A panel is open over the room. */
+  covered: boolean;
   onSelectOutfit: (id: string) => void;
+  onContinue: () => void;
   onOpenReview: () => void;
-  onOpenManual: () => void;
   onOpenInventory: () => void;
-  onGoDataCenter: () => void;
-  onGoRobotics: () => void;
-  onGoLecture: () => void;
   onGoStreet: () => void;
   onGoMap: () => void;
   onToggleTheme: () => void;
@@ -23,165 +36,136 @@ interface HomeBaseViewProps {
 export function HomeBaseView({
   darkMode,
   equippedOutfitId,
-  completedStageCount,
-  totalStageCount,
+  lessonOf,
+  telling,
+  onSelfCheck,
+  onTold,
   dueReviewCount,
+  covered,
   onSelectOutfit,
+  onContinue,
   onOpenReview,
-  onOpenManual,
   onOpenInventory,
-  onGoDataCenter,
-  onGoRobotics,
-  onGoLecture,
   onGoStreet,
   onGoMap,
   onToggleTheme,
 }: HomeBaseViewProps) {
-  const [tab, setTab] = useState<"desk" | "wardrobe" | "campus">("desk");
+  const [tab, setTab] = useState<"room" | "wardrobe" | "notes" | "echo">(telling ? "echo" : "room");
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [open, setOpen] = useState<Note | null>(null);
+  const [told, setTold] = useState<Telling | null>(telling);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [room, setRoom] = useState<StudyScene | null>(null);
+  const spots: Array<[StudySpot, string, () => void]> = [
+    ["desk", "繼續今天的學習", onContinue],
+    ["shelf", `上課筆記 ${notes.length}`, () => { setOpen(null); setTab("notes"); }],
+    ["notes", `待複習 ${dueReviewCount}`, onOpenReview],
+    ["wardrobe", "衣櫃", () => setTab("wardrobe")],
+  ];
+  // Echo asks for what it has not heard yet, then for what was told worst; the oldest first.
+  const next = [...notes].reverse().sort((a, b) => (lessonOf(a.courseId).told ?? -1) - (lessonOf(b.courseId).told ?? -1))[0];
+  if (next) spots.push(["echo", "講給 Echo 聽", () => tell(next)]);
+  const tell = (n: Note) => {
+    setTold({ topicId: n.courseId, title: n.courseTitle, points: pointsOf(n.keyPoints) });
+    setTab("echo");
+  };
+  const back = () => {
+    if (told === telling && telling) onTold();
+    setTold(null);
+    setTab("room");
+  };
+  const loadNotes = () => { api<{ notes: Note[] }>("/api/lecture/notes").then((r) => setNotes(r.notes)).catch(() => { /* the shelf stays empty */ }); };
+  useEffect(loadNotes, []);
+  const pick = useEffectEvent((id: StudySpot) => spots.find(([s]) => s === id)?.[2]());
+
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const study = new StudyScene(hostRef.current, (id) => pick(id));
+    setRoom(study);
+    return () => { study.dispose(); setRoom(null); };
+  }, []);
+  useEffect(() => room?.applyTheme(darkMode), [room, darkMode]);
+  useEffect(() => room?.wear(equippedOutfitId), [room, equippedOutfitId]);
+  const books = notes.map((n) => lessonOf(n.courseId).accent).reverse();
+  const shelf = books.join();
+  useEffect(() => room?.furnish(books, dueReviewCount), [room, shelf, dueReviewCount]);
+  useEffect(() => { if (room) room.listening = tab === "echo"; }, [room, tab]);
+  useEffect(() => { if (room) room.paused = covered; }, [room, covered]);
 
   return (
-    <main className="academy-screen homebase-screen" aria-label="主角的家">
-      <header className="academy-topbar">
-        <div className="map-head-left">
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={onGoStreet}>
-            ← 學院大道
+    <main className="homebase-screen" aria-label="主角的家">
+      <div ref={hostRef} className="study-room" inert={tab !== "room"}>
+        {spots.map(([id, text, go]) => (
+          <button key={id} type="button" ref={(el) => room?.label(id, el)}
+            className={`study-label ${id === "desk" ? "primary-btn" : "hud-btn"}`} hidden={tab !== "room"} onClick={go}>
+            {text}
           </button>
-          <h1 className="map-page-title">主角的家</h1>
+        ))}
+      </div>
+      <header className="homebase-top">
+        <div className="hud-top-left">
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={tab === "room" ? onGoStreet : back}>
+            {tab === "room" ? "← 學院大道" : "← 書房"}
+          </button>
+          <h1 className="hud-location hud-location-inline">{{ room: "主角的家", wardrobe: "衣櫃", notes: "上課筆記", echo: "講給 Echo 聽" }[tab]}</h1>
         </div>
-
-        <div className="map-head-right">
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={onGoMap}>
-            學院地圖
-          </button>
+        <div className="hud-top-actions">
+          <button type="button" className="hud-btn" onClick={onOpenInventory}>背包</button>
+          <button type="button" className="hud-btn" onClick={onGoMap}>學院地圖</button>
+          <span className="hud-divider" aria-hidden="true" />
           <button type="button" className="hud-btn hud-btn-quiet" onClick={onToggleTheme}>
             {darkMode ? "切換淺色" : "切換深色"}
           </button>
         </div>
       </header>
 
-      <div className="homebase-content">
-        <div className="underline-tabs" role="tablist">
-          <button type="button" role="tab" className="underline-tab" aria-pressed={tab === "desk"} onClick={() => setTab("desk")}>
-            學習書桌
-          </button>
-          <button type="button" role="tab" className="underline-tab" aria-pressed={tab === "wardrobe"} onClick={() => setTab("wardrobe")}>
-            職業衣櫃
-          </button>
-          <button type="button" role="tab" className="underline-tab" aria-pressed={tab === "campus"} onClick={() => setTab("campus")}>
-            學院設施導覽
-          </button>
-        </div>
-
-        {tab === "desk" && (
-          <div className="homebase-grid">
-            <section className="homebase-card">
-              <h2>今日實戰與複習</h2>
-              <div className="home-metrics homebase-metrics">
-                <div className="home-metric">
-                  <span className="home-metric-label">K8s 機房進度</span>
-                  <strong className="home-metric-value">
-                    {completedStageCount} / {totalStageCount}
-                  </strong>
-                </div>
-                <div className="home-metric">
-                  <span className="home-metric-label">今日待複習</span>
-                  <strong className="home-metric-value">{dueReviewCount}</strong>
-                </div>
+      {tab === "notes" && (
+        <section className="study-panel is-right lore-reticle-panel" aria-label="上課筆記">
+          {open ? (
+            <>
+              <div className="study-panel-head">
+                <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setOpen(null)}>← 全部</button>
+                <button type="button" className="primary-btn" onClick={() => tell(open)}>講給 Echo 聽</button>
               </div>
-              <div className="homebase-btn-row">
-                <button type="button" className="primary-btn" onClick={onGoDataCenter}>
-                  進入超級運算機房
-                </button>
-                <button type="button" className="secondary-btn" onClick={onOpenReview}>
-                  開始複習與 L-Chron 排程
-                </button>
-              </div>
-            </section>
-
-            <section className="homebase-card">
-              <h2>隨身道具與筆記</h2>
-              <div className="homebase-btn-row">
-                <button type="button" className="secondary-btn" onClick={onOpenManual}>
-                  翻開實戰手冊
-                </button>
-                <button type="button" className="secondary-btn" onClick={onOpenInventory}>
-                  整理背包與思維閣
-                </button>
-                <button type="button" className="secondary-btn" onClick={onGoLecture}>
-                  開啟數位講堂白板
-                </button>
-              </div>
-            </section>
-          </div>
-        )}
-
-        {tab === "wardrobe" && (
-          <div className="wardrobe-grid">
-            {PROFESSION_OUTFITS.map((outfit) => (
-              <button
-                key={outfit.id}
-                type="button"
-                className="wardrobe-card"
-                aria-pressed={equippedOutfitId === outfit.id}
-                onClick={() => onSelectOutfit(outfit.id)}
-              >
-                <img src={outfit.image} alt={outfit.name} className="wardrobe-img" />
-                <strong>{outfit.name}</strong>
-                <span>{outfit.role}</span>
+              <h2>{open.courseTitle}</h2>
+              <NoteList key={open.courseId} points={open.keyPoints} asked={open.qaHistory} />
+            </>
+          ) : notes.length === 0 ? <p>上完第一堂課，筆記會放在這裡</p> : notes.map((n) => {
+            const { accent, told: heard } = lessonOf(n.courseId);
+            return (
+              <button key={n.courseId} type="button" className="study-book" style={{ borderLeftColor: accent }} onClick={() => setOpen(n)}>
+                <strong>{n.courseTitle}</strong>
+                {heard !== null && <span title="講給 Echo 聽時講到的重點">{heard}%</span>}
               </button>
-            ))}
-          </div>
-        )}
+            );
+          })}
+        </section>
+      )}
 
-        {tab === "campus" && (
-          <div className="facility-catalog-grid">
-            {CAMPUS_FACILITIES.filter((fac) => fac.id !== "home-base").map((fac) => {
-              const canEnter =
-                fac.status === "active" &&
-                (fac.id === "supercompute-datacenter" ||
-                  fac.id === "digital-lecture-hall" ||
-                  fac.id === "robotics-foundry");
-              const handleEnter = () => {
-                if (fac.id === "supercompute-datacenter") onGoDataCenter();
-                else if (fac.id === "robotics-foundry") onGoRobotics();
-                else if (fac.id === "digital-lecture-hall") onGoLecture();
-              };
-              return canEnter ? (
-                <button
-                  key={fac.id}
-                  type="button"
-                  className="facility-card facility-card-btn"
-                  onClick={handleEnter}
-                >
-                  <div className="facility-card-head">
-                    <h3>{fac.title}</h3>
-                    <span className="facility-phase-tag active">前往 →</span>
-                  </div>
-                  <p className="facility-card-desc">{fac.summary}</p>
-                  {fac.residentNpcs.length > 0 && (
-                    <div className="facility-npc-line">
-                      常駐：{fac.residentNpcs.map((n) => n.name).join(" · ")}
-                    </div>
-                  )}
-                </button>
-              ) : (
-                <article key={fac.id} className="facility-card">
-                  <div className="facility-card-head">
-                    <h3>{fac.title}</h3>
-                    <span className="facility-phase-tag">籌建中</span>
-                  </div>
-                  <p className="facility-card-desc">{fac.summary}</p>
-                  {fac.residentNpcs.length > 0 && (
-                    <div className="facility-npc-line">
-                      預定常駐：{fac.residentNpcs.map((n) => n.name).join(" · ")}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      {tab === "echo" && told && (
+        <section className="study-panel lore-reticle-panel" aria-label="講給 Echo 聽">
+          <TeachBack key={told.topicId} districtId={lessonOf(told.topicId).districtId} topicId={told.topicId} title={told.title} keyPoints={told.points}
+            onSelfCheck={(covered, total) => onSelfCheck(lessonOf(told.topicId).districtId, told.topicId, covered, total)} onDone={back} />
+        </section>
+      )}
+
+      {tab === "wardrobe" && (
+        <div className="wardrobe-grid">
+          {PROFESSION_OUTFITS.map((outfit) => (
+            <button
+              key={outfit.id}
+              type="button"
+              className="wardrobe-card"
+              aria-pressed={equippedOutfitId === outfit.id}
+              onClick={() => onSelectOutfit(outfit.id)}
+            >
+              <img src={outfit.image} alt={outfit.name} className="wardrobe-img" />
+              <strong>{outfit.name}</strong>
+              <span>{outfit.role}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </main>
   );
 }

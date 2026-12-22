@@ -342,6 +342,20 @@ pub struct PlayerState {
     pub bonus_words_pool: Vec<String>,
     #[serde(default)]
     pub unlocked_manual_pages: Vec<String>,
+    /// What was really learned, per course.
+    #[serde(default)]
+    pub learning: BTreeMap<String, crate::learning::CourseLearning>,
+    /// The one next step, as the app resolved it (L-Deck shows it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<NextStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextStep {
+    pub district_id: String,
+    pub course_title: String,
+    pub label: String,
 }
 
 impl PlayerState {
@@ -353,7 +367,7 @@ impl PlayerState {
             safe_harbor_mode: false,
             xp: 0,
             compute_credits: 100,
-            clock: ClockState { game_phase: GameTimePhase::Morning, actions_in_phase: 0, streak_days: 1, shields_left: 2 },
+            clock: ClockState { game_phase: GameTimePhase::Morning, actions_in_phase: 0, streak_days: 0, shields_left: 2 },
             focus_dice: FocusDiceState::default(),
             equipped: EquippedState { mental_model_slots: vec![], cyberware_ids: vec!["cw-step-projector".into()], blueprints: vec![] },
             district_progress: BTreeMap::new(),
@@ -361,6 +375,8 @@ impl PlayerState {
             fsrs_sidecar: BTreeMap::new(),
             bonus_words_pool: Vec::new(),
             unlocked_manual_pages: Vec::new(),
+            learning: BTreeMap::new(),
+            next_step: None,
         }
     }
 
@@ -404,6 +420,14 @@ pub struct DeckSummary {
     pub weekly_clock_filled: u8,
     pub weekly_clock_total: u8,
     pub streak_days: u32,
+    /// 今天這一步: opens the app right there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<NextStep>,
+    /// At most one new paper waiting on a street.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier_link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +440,69 @@ pub struct TripleLockPair {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum GameCommand {
+    CompleteLecture {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        #[serde(rename = "lectureId")]
+        lecture_id: String,
+        #[serde(default)]
+        title: String,
+    },
+    ConfirmReport {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        #[serde(rename = "npcId")]
+        npc_id: String,
+    },
+    /// Concepts a finished lesson or stage taught.
+    LearnConcepts {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        concepts: Vec<crate::learning::ConceptCard>,
+    },
+    /// One link of the learner's own concept map, tried from memory.
+    TryLink {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        #[serde(rename = "linkId")]
+        link_id: String,
+        right: bool,
+    },
+    RecordPrediction {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        #[serde(rename = "predictionId")]
+        prediction_id: String,
+        /// 0–100: how close the prediction was.
+        closeness: u32,
+    },
+    RecordTeachBack {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        #[serde(rename = "topicId")]
+        topic_id: String,
+        covered: u32,
+        total: u32,
+    },
+    RecordDiagnosis {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        #[serde(rename = "stageId")]
+        stage_id: String,
+        /// First-try choices: right ones of all.
+        right: u32,
+        total: u32,
+    },
+    RecordReview {
+        #[serde(rename = "districtId")]
+        district_id: String,
+        term: String,
+        kind: String,
+        remembered: bool,
+    },
+    SetNextStep {
+        step: Option<NextStep>,
+    },
     SetFocusMode { mode: FocusMode },
     ToggleSafeHarbor { enabled: bool },
     AdvancePhase { phase: Option<GameTimePhase> },

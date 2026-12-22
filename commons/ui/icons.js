@@ -95,6 +95,7 @@ const ICONS = {
   pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   slides: '<rect x="3" y="4" width="7.5" height="6" rx="1"/><rect x="13.5" y="4" width="7.5" height="6" rx="1"/><rect x="3" y="14" width="7.5" height="6" rx="1"/><rect x="13.5" y="14" width="7.5" height="6" rx="1"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
+  cap: '<path d="m12 4 10 5-10 5L2 9Z"/><path d="M6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5M22 9v6"/>',
   book: '<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2Z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7Z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',

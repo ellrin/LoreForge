@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { Group } from "three";
+import { Group } from "three";
 
 export type Look = Record<string, unknown>;
 export type Cast = {
@@ -31,10 +31,12 @@ export async function loadCast(): Promise<Cast> {
   if (first) return (await first()).openCast();
   const { makeWalker } = await import("../Avatar");
   return {
-    restore: () => ({}),
-    make(_, companion) {
-      const { body, pose, dispose } = makeWalker(companion);
-      return { root: body, pose, dispose };
+    restore: (value) => ({ ...(value as Look | null) }),
+    make(look, companion) {
+      const { body, pose, dispose } = makeWalker(companion, look);
+      const root = new Group();
+      root.add(body);
+      return { root, pose, dispose };
     },
   };
 }

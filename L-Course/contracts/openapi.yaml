@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: L-Course Local Backend API
-  version: 0.1.0
+  version: 0.2.0
   description: Local-only (127.0.0.1:7910) REST + SSE API for L-Course Digital Knowledge Academy.
 servers:
   - url: http://127.0.0.1:7910
@@ -15,15 +15,9 @@ paths:
   /api/districts/{id}:
     get:
       summary: Compiled 3D district topology (buildings, fiber links, alerts)
-  /api/packs/{path}:
-    get:
-      summary: Static pack JSON assets (no-cache)
   /api/cmd:
     post:
       summary: Unified Command Bus for all player state mutations
-  /api/leam/{districtId}:
-    get:
-      summary: LEAM 5-axis metrics and conjunctive mastery gate readout
   /api/scholars:
     get:
       summary: List available mentor / scholar NPCs
@@ -36,18 +30,9 @@ paths:
   /api/exec/{presetId}:
     post:
       summary: Whitelisted local CLI execution (shell=false, 30s timeout)
-  /api/lore/brain/due:
-    get:
-      summary: Due/stale L-Brain cards mapped to alert bounty buildings
-  /api/lore/chron/today:
-    get:
-      summary: L-Chron today summary & bell readout
   /api/lore/paper/export-book:
     post:
       summary: Prepare book setup payload for L-Paper bidirectional handoff
-  /api/evolution/check:
-    post:
-      summary: Check frontier updates and stage EvolutionPatch into Pending Inbox
   /api/evolution/inbox:
     get:
       summary: List pending evolution patches awaiting human approval
@@ -57,6 +42,136 @@ paths:
   /api/evolution/inbox/{id}/undo:
     post:
       summary: Rollback previously merged EvolutionPatch
-  /api/voice/speak:
+  /api/learning/{district_id}:
+    get:
+      summary: "What was learned in one course; blank numbers stay blank"
+  /api/review:
+    get:
+      summary: "Concepts L-Brain says are due (3-5), the halls that go dark, cards still waiting for approval"
+  /api/review/answer:
     post:
-      summary: Speak NPC line via lore-voice (interruptible, comma-chunked)
+      summary: "One answer; L-Brain sets the next date"
+  /api/teachback:
+    post:
+      summary: "Tell Echo - which key points were covered and one question; 503 without a model"
+  /api/lecture/pack-lessons:
+    get:
+      summary: "The 24 lessons of the shipped packs"
+  /api/lecture/ask:
+    post:
+      summary: "A question during class"
+  /api/lecture/notes:
+    get:
+      summary: "Every lesson attended, the latest first (the shelf in the study)"
+  /api/lecture/notes/{course_id}:
+    get:
+      summary: "Notes of one lesson"
+  /api/lecture/notes/record:
+    post:
+      summary: "Add a key point or a question to the notes"
+  /api/courses/mine:
+    get:
+      summary: "The learner's own courses on the map"
+    put:
+      summary: "The learner's own courses on the map"
+  /api/courses/margin-notes:
+    get:
+      summary: "The learner's own note per course"
+    put:
+      summary: "Change the notes sent, keep the others; an empty one is removed"
+  /api/courses/{id}:
+    get:
+      summary: "One course with its syllabus"
+  /api/courses/{id}/stages/{stage}/lesson:
+    post:
+      summary: "Lesson of a stage, written when it is first opened"
+  /api/courses/{id}/look:
+    get:
+      summary: "Look pack - read, apply, draft with a model, undo"
+    put:
+      summary: "Look pack - read, apply, draft with a model, undo"
+    post:
+      summary: "Look pack - read, apply, draft with a model, undo"
+    delete:
+      summary: "Look pack - read, apply, draft with a model, undo"
+  /api/curriculum/find-reviews:
+    post:
+      summary: "Review papers of a field"
+  /api/curriculum/draft:
+    post:
+      summary: "Five-act syllabus from the ticked reviews"
+  /api/curriculum/approve:
+    post:
+      summary: "Put the approved course on the map"
+  /api/curriculum/council:
+    post:
+      summary: "Ask L-Council to review a syllabus"
+  /api/frontier:
+    get:
+      summary: "Papers on a street - at most three lit, decisions, topics to merge"
+  /api/frontier/library:
+    get:
+      summary: "The archive"
+  /api/frontier/preview:
+    post:
+      summary: "What a link, DOI, title, topic or lore-lr://paper/<sha> is, and where it would go"
+  /api/frontier/add:
+    post:
+      summary: "Add it; returns place {title, districtId}"
+  /api/frontier/pdf:
+    post:
+      summary: "Add a PDF"
+  /api/frontier/merge:
+    post:
+      summary: "Several papers of one topic as one story"
+  /api/frontier/refresh:
+    post:
+      summary: "Look for new papers of a course"
+  /api/frontier/{id}/open:
+    post:
+      summary: "Lesson of a paper, written when it is first opened"
+  /api/frontier/{id}/done:
+    post:
+      summary: "Lesson finished"
+  /api/frontier/{id}/decide:
+    post:
+      summary: "Keep it in the course or not"
+  /api/frontier/{id}/source:
+    post:
+      summary: "Where a passage comes from"
+  /api/lore/chron/create-plan:
+    post:
+      summary: "Study plan in L-Chron"
+  /api/lore/open:
+    post:
+      summary: "Open a lore- link in its app"
+  /api/districts/{id}/stages:
+    get:
+      summary: "Stages of a shipped pack"
+  /api/districts/{id}/blueprint:
+    get:
+      summary: "Modular map of a district (development view)"
+  /api/pieces/catalog:
+    get:
+      summary: "Map pieces"
+  /api/facilities:
+    get:
+      summary: "Halls and what they teach"
+  /api/facilities/match-tags:
+    post:
+      summary: "Halls for a course's tags"
+  /api/facilities/datacenter/missions:
+    get:
+      summary: "Hands-on missions of the machine room"
+  /api/curriculum/validate:
+    post:
+      summary: "Check a syllabus against the gates"
+  /api/curriculum/compile:
+    post:
+      summary: "Syllabus to stages"
+  /api/curriculum/sample/robotics-control:
+    get:
+      summary: "Sample syllabus"
+  /api/scholars/{id}/chat/stream:
+    get:
+      summary: "The same reply as SSE"

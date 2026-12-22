@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { skyOf, activeLook } from "./look";
+import { skin } from "./skins";
 
 export type SceneObjectiveTarget = {
   kind: "npc" | "bay" | "portal" | "facility-entrance" | "professor" | "station";
@@ -87,16 +89,25 @@ export function createCampusHorizon(options: { originOffset?: [number, number]; 
   const city = new THREE.Group();
   city.scale.setScalar(options.radiusScale ?? 1);
   group.add(city);
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 40, 32),
-    new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true, fog: false, depthWrite: false }));
+  const heaven = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { map: { value: null as THREE.Texture | null }, ready: { value: 0 }, haze: { value: new THREE.Color() }, level: { value: 1 } },
+    vertexShader: "varying vec2 vUv; varying float vY; void main() { vUv = uv; vY = position.y / 190.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
+    fragmentShader: `uniform sampler2D map; uniform vec3 haze; uniform float ready; uniform float level; varying vec2 vUv; varying float vY;
+void main() {
+  vec3 c = mix(haze, texture2D(map, vUv).rgb * level, ready * smoothstep(-.01, .16, vY));
+  gl_FragColor = vec4(c, 1.);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+  });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 40, 32), heaven);
   sky.renderOrder = -100;
   group.add(sky);
-  const vertices = sky.geometry.getAttribute("position");
-  const colors = new THREE.BufferAttribute(new Float32Array(vertices.count * 3), 3);
-  sky.geometry.setAttribute("color", colors);
+  let skyUrl = "";
 
   const finishes = [0, 1, 2, 3].map(() => new THREE.MeshBasicMaterial());
-  const [near, middle, windows, coping] = finishes;
+  const [near, middle, far, coping] = finishes;
   for (const layer of [0, 1, 2]) {
     const batch = new Assembly();
     const count = [18, 35, 50][layer];
@@ -106,16 +117,10 @@ export function createCampusHorizon(options: { originOffset?: [number, number]; 
       const cx = Math.cos(angle) * r, cz = Math.sin(angle) * r;
       const w = 6 + random() * 6, d = 5 + random() * 5;
       const h = 4 + random() ** 1.6 * [9, 22, 32][layer];
-      const body = layer ? middle : near;
+      const body = [near, middle, far][layer];
       batch.box(body, w, h + 2, d, cx, h / 2 - 1, cz);
       batch.box(coping, w + .35, .24, d + .35, cx, h, cz);
       batch.box(body, w * .46, 1.15, d * .5, cx, h + .57, cz);
-      for (let y = h - 1.2; y > 0; y -= 2.15) {
-        batch.box(windows, w + .04, .48, d + .04, cx, y, cz);
-      }
-      if (!layer) for (const side of [-1, 1]) {
-        for (let j = -2; j <= 2; j++) batch.box(coping, .12, h, .14, cx + j * w / 5, h / 2, cz + side * d / 2);
-      }
     }
     batch.mount(city);
   }
@@ -149,20 +154,35 @@ export function createCampusHorizon(options: { originOffset?: [number, number]; 
     if (group.parent instanceof THREE.Scene) group.parent.fog = fog;
   });
   function applyTheme(dark: boolean) {
-    fog.color.setHex(dark ? 0x47617b : 0xc0d7e7);
-    const zenith = new THREE.Color(dark ? 0x091527 : 0x759fc5);
-    const color = new THREE.Color();
-    for (let i = 0; i < vertices.count; i++) {
-      color.copy(fog.color).lerp(zenith, smoothstep(vertices.getY(i) / 190, -.05, .58));
-      colors.setXYZ(i, color.r, color.g, color.b);
+    const { url, haze } = skyOf(dark);
+    const mist = activeLook().weather === "mist" || activeLook().weather === "snow";
+    fog.color.setHex(haze);
+    fog.near = mist ? 16 : 34;
+    fog.far = mist ? 110 : 190;
+    heaven.uniforms.haze.value.copy(fog.color);
+    heaven.uniforms.level.value = dark ? 1.5 : 1;
+    if (url !== skyUrl) {
+      skyUrl = url;
+      heaven.uniforms.ready.value = 0;
+      new THREE.TextureLoader().load(url, (map) => {
+        if (url !== skyUrl) return map.dispose();
+        map.colorSpace = THREE.SRGBColorSpace;
+        heaven.uniforms.map.value?.dispose();
+        heaven.uniforms.map.value = map;
+        heaven.uniforms.ready.value = 1;
+      }, undefined, () => { /* the plain haze stays */ });
     }
-    colors.needsUpdate = true;
-    const palette = dark ? [0x233749, 0x2b4056, 0x506a7e, 0x354d60] : [0x8da3b4, 0x97aec0, 0xb9cfda, 0xa5b8c5];
-    finishes.forEach((mat, i) => mat.color.setHex(palette[i]));
+    for (const mat of [near, middle, far]) {
+      skin(mat, dark ? "windows" : "daywindows");
+      mat.color.setHex(dark ? 0xc4d8ea : 0xaec4d2);
+    }
+    coping.color.setHex(dark ? 0x16222e : 0xd3e0e8);
     wire.color.setHex(dark ? 0xa4d9e7 : 0x537797);
   }
   applyTheme(true);
   function dispose() {
+    skyUrl = "";
+    heaven.uniforms.map.value?.dispose();
     if (group.parent instanceof THREE.Scene && group.parent.fog === fog) group.parent.fog = null;
     release(group);
   }

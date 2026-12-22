@@ -11,6 +11,7 @@ edition = "2024"
 crs-core = { path = "crates/crs-core" }
 kb-core = { path = "../commons/crates/kb-core" }
 lore-cards = { path = "../commons/crates/lore-cards" }
+lore-catalog = { path = "../commons/crates/lore-catalog" }
 lore-characters = { path = "../commons/crates/lore-characters" }
 lore-chron = { path = "../commons/crates/lore-chron" }
 lore-engines = { path = "../commons/crates/lore-engines" }

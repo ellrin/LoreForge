@@ -75,6 +75,50 @@ pub fn author_recent_url(author_id: &str, limit: usize, mailto: Option<&str>) ->
     )
 }
 
+/// What a field search looks for ([`field_url`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Field<'a> {
+    /// Only works OpenAlex calls a review.
+    pub reviews: bool,
+    /// Published on or after this day (`YYYY-MM-DD`).
+    pub since: Option<&'a str>,
+    /// Most cited first; else by relevance.
+    pub cited: bool,
+}
+
+/// Works about a field: words in the title or the abstract, not the full text.
+pub fn field_url(query: &str, f: Field, limit: usize, mailto: Option<&str>) -> String {
+    let words: String = query.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { ' ' }).collect();
+    let mut filter = format!("title_and_abstract.search:{}", words.split_whitespace().collect::<Vec<_>>().join(" "));
+    if f.reviews {
+        filter.push_str(",type:review");
+    }
+    if let Some(d) = f.since {
+        filter.push_str(&format!(",from_publication_date:{d}"));
+    }
+    let mut params = vec![("filter", filter), ("per-page", limit.clamp(1, 50).to_string())];
+    if f.cited {
+        params.push(("sort", "cited_by_count:desc".into()));
+    }
+    crate::url_with(&format!("{BASE}/works"), &with_mailto(params, mailto))
+}
+
+/// A work with the day it came out and what kind of work it is (`review`, `preprint`, …).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Dated {
+    pub record: Record,
+    pub published: Option<String>,
+    pub kind: String,
+}
+
+pub fn parse_dated(v: &Value) -> Vec<Dated> {
+    let one = |w: &Value| Some(Dated { record: work(w)?, published: str_of(w.get("publication_date")), kind: str_of(w.get("type")).unwrap_or_default() });
+    match v.get("results").and_then(Value::as_array) {
+        Some(list) => list.iter().filter_map(one).collect(),
+        None => one(v).into_iter().collect(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuthorHit {
     pub id: String,

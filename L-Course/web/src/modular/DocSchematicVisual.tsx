@@ -21,6 +21,8 @@ export function DocSchematicVisual({ lesson, beatIdx, darkMode }: DocSchematicVi
   const fillSoft = darkMode ? "rgba(18, 36, 52, 0.65)" : "#F8FAFC";
   const fillHi = darkMode ? "rgba(92, 225, 255, 0.11)" : "#EFF6FF";
 
+  if (lesson.packId === "frontier") return <Lineage lesson={lesson} beatIdx={beatIdx} />;
+
   // 1. KubeRay Operator / CRD diagrams
   if (lesson.packId === "kuberay-campaign") {
     const stage = Math.min(2, beatIdx);
@@ -320,5 +322,25 @@ export function DocSchematicVisual({ lesson, beatIdx, darkMode }: DocSchematicVi
         </g>
       )}
     </svg>
+  );
+}
+
+/** How this came to be: paper after paper, or question after question when there is only one paper. */
+function Lineage({ lesson, beatIdx }: { lesson: DocSeminarLesson; beatIdx: number }) {
+  const papers = lesson.papers ?? [];
+  const told = lesson.beats.slice(0, beatIdx + 1).map((b) => papers.indexOf(b.source?.label ?? ""));
+  const story = papers.length > 1;
+  const steps = story ? [...papers, "未解問題"] : lesson.beats.map((b) => b.heading);
+  const last = beatIdx === lesson.beats.length - 1;
+  const now = !story ? beatIdx : last ? papers.length : told[beatIdx];
+  const reached = !story ? beatIdx : last ? papers.length : Math.max(...told);
+  return (
+    <ol className="lesson-line" aria-label="這條研究線">
+      {steps.map((s, i) => (
+        <li key={s} className={`${i <= reached ? "is-told" : ""}${i === now ? " is-now" : ""}${i === steps.length - 1 ? " is-open" : ""}`} aria-current={i === now ? "step" : undefined}>
+          <span>{s}</span>
+        </li>
+      ))}
+    </ol>
   );
 }

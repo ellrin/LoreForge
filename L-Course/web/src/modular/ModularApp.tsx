@@ -1,5 +1,5 @@
 import type { SceneProximityTarget } from "./CampusAtmosphere";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { DistrictBlueprint, FixtureAnchor, LayoutPreset } from "../../../contracts/types";
 import {
   CreateCourseModal,
@@ -7,7 +7,6 @@ import {
   EchoCompanionModal,
   HomeView,
   WorldMapView,
-  createChronPlanForDistrict,
   type MapCameraState,
 } from "./AcademyViews";
 import { computeFrontierHexes, ensureDistrictCoords, type HexCoord } from "./academyMapLayout";
@@ -16,10 +15,17 @@ import {
   fetchDistrictBlueprint,
   type DistrictOption,
 } from "./blueprintData";
-import { BayMissionDrawer } from "./BayMissionDrawer";
+import { LookModal } from "./LookModal";
+import { moodOf, PLAIN, setLook, type Look } from "./look";
+import { AddModal } from "./AddModal";
+import { api, messageOf } from "./api";
+import { BayMissionDrawer, type DiagnosisState } from "./BayMissionDrawer";
 import { CampusStreetScene, type CampusFacilityId } from "./CampusStreetScene";
+import { conceptsOf, conceptsOfLesson } from "./concepts";
 import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
-import { DigitalLectureBoard } from "./DigitalLectureBoard";
+import { DigitalLectureBoard, type Telling } from "./DigitalLectureBoard";
+import { ArchivePanel, DecideCard, StationPanel } from "./FrontierPanel";
+import { districtOf, EMPTY_STREET, LAB, loadStreet, looksLikePaper, type Paper, type Street, type Syllabus } from "./frontier";
 import { HomeBaseView } from "./HomeBaseView";
 import { LECTURE_PROFESSORS, LectureHallScene } from "./LectureHallScene";
 import {
@@ -29,7 +35,9 @@ import {
   getMissionsForBay,
   type DataCenterStageMission,
 } from "./k8sMasteryData";
-import { ModularWorldScene } from "./ModularWorldScene";
+import { toSeminar, type Lesson } from "./lessonAdapter";
+import type { DocSeminarLesson } from "./lectureSeminars";
+import type { ModularWorldScene } from "./ModularWorldScene";
 import { TemplateFacilityScene } from "./TemplateFacilityScene";
 import { RoboticsFoundryScene } from "./RoboticsFoundryScene";
 import {
@@ -38,7 +46,7 @@ import {
   ROBOTICS_NPCS,
   getRoboticsMissionsForBay,
 } from "./roboticsMasteryData";
-import { ReviewLorePanel, type ChronPlanResult, type EvoStatus } from "./ReviewLorePanel";
+import { createChronPlan, ReviewPanel, type ChronPlanResult } from "./ReviewPanel";
 import { InventoryPanel, ManualPanel, NpcDialogueModal, QuestPanel } from "./RpgPanels";
 import {
   DISTRICT_DIALOGUES,
@@ -51,11 +59,14 @@ import {
 } from "./rpgData";
 import {
   buildResolvedQuests,
+  courseSites, learnedHalls,
   isBayMainCleared,
   resolveCoursePlan,
   resolveObjective,
 } from "./objectiveResolver";
-import { BUILDING_STAGES, DISTRICT_REVIEW_CARDS, type TacticalStepDef } from "./stageCatalog";
+import { BUILDING_STAGES, type TacticalStepDef } from "./stageCatalog";
+import { useMarginNotes } from "./useMarginNotes";
+import { useWorld, type Command } from "./useWorld";
 import { loreVoice } from "./voicePlayer";
 
 const SYSTEMS_STEPS: TacticalStepDef[] = [
@@ -111,7 +122,7 @@ const ROBOTICS_STEPS: TacticalStepDef[] = [
 ];
 
 type AppView = "home" | "map" | "street" | "datacenter" | "robotics" | "lecture" | "homebase" | "template" | "district";
-type OverlayMode = "none" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo";
+type OverlayMode = "none" | "add" | "archive" | "station" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo";
 type TimePhase = "morning" | "afternoon" | "dusk" | "night";
 
 interface PendingReward {
@@ -126,6 +137,7 @@ declare global {
     __MODULAR_WORLD__?: {
       setView: (view: AppView) => void;
       openCreateCourse: (open: boolean) => void;
+      openAdd: (start?: { reference?: string; field?: string }) => void;
       requestDeleteDistrict: (id: string | null) => void;
       teleport: (gx: number, gz: number, yaw?: number, distance?: number, pitch?: number) => void;
       setLayout: (layout: LayoutPreset) => void;
@@ -155,6 +167,26 @@ declare global {
 }
 
 const NO_PROGRESS: string[] = [];
+const CHRON_KEY = "lcourse.chron.v1";
+const LAB_DISTRICT: DistrictOption = {
+  id: LAB, title: "自選論文", shortTitle: "自選論文", topicSummary: "", domain: "custom",
+  defaultLayout: "linear-avenue", accent: "#A78BFA", buildings: [],
+};
+const HOUSE_PROFESSOR = { id: "house", name: "駐館教授", title: "", accentHex: "#5DDEFA" };
+
+/** The hall where a concept was learned: that building dims when it is due. */
+function hallOf(buildingId: string): CampusFacilityId | "template" {
+  if (buildingId.startsWith("bay-r")) return "robotics";
+  if (buildingId.startsWith("bay-")) return "datacenter";
+  return buildingId.startsWith("bldg-") ? "template" : "lecture";
+}
+const union = (...lists: Array<string[] | undefined>) => [...new Set(lists.flatMap((l) => l ?? []))];
+function store(key: string, value: unknown) {
+  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* kept on the server */ }
+}
+
+/** A lesson written from papers, open on the board. */
+interface Guest { raw: Lesson; board: DocSeminarLesson; paperId?: string; stageId?: string }
 const REPORTS: Record<string, string> = {
   "junior-an": "A 區有一台工作節點心跳逾時，能幫我查一下叢集狀態嗎？",
   "rob-intern-lin": "四足機器人一落地就打滑，能幫我到一號中控台檢查訓練設定嗎？",
@@ -219,30 +251,45 @@ export function ModularApp() {
   const [nearbyTarget, setNearbyTarget] = useState<SceneProximityTarget | null>(null);
   const [report, setReport] = useState<{ id: string; name: string; line: string } | null>(null);
   const [selectedStationId, setSelectedStationId] = useState<string | null>(null);
-  const [stationStepProgressByStage, setStationStepProgressByStage] = useState<Record<string, number>>({});
   const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   // Course-instance-scoped progress (cloning a course NEVER contaminates another instance!)
-  const [completedStagesByCourse, setCompletedStagesByCourse] = useState<Record<string, string[]>>({});
-  const [completedLecturesByCourse, setCompletedLecturesByCourse] = useState(() =>
+  // The server keeps progress; these copies show a step at once and carry it while the server is away.
+  const world = useWorld();
+  const [localStages, setCompletedStagesByCourse] = useState(() => readCourseProgress("lcourse.completed.stages.v1"));
+  const [localLectures, setCompletedLecturesByCourse] = useState(() =>
     readCourseProgress("lcourse.completed.lectures.v2"));
-  const [talkedNpcsByCourse, setTalkedNpcsByCourse] = useState(() =>
+  const [localReports, setTalkedNpcsByCourse] = useState(() =>
     readCourseProgress("lcourse.confirmed.reports.v1"));
-  const completedDcStageIds = completedStagesByCourse[districtId] ?? NO_PROGRESS;
-  const completedLectureIds = completedLecturesByCourse[districtId] ?? NO_PROGRESS;
-  const talkedNpcIds = talkedNpcsByCourse[districtId] ?? NO_PROGRESS;
+  const progressOf = useCallback((id: string) => ({
+    completedStageIds: union(world.stages[id], localStages[id]),
+    completedLectureIds: union(world.learning[id]?.completedLectures, localLectures[id]),
+    talkedNpcIds: union(world.learning[id]?.confirmedReports, localReports[id]),
+  }), [world.stages, world.learning, localStages, localLectures, localReports]);
+  const { completedStageIds: completedDcStageIds, completedLectureIds, talkedNpcIds } = useMemo(() => progressOf(districtId), [progressOf, districtId]);
   const [masterWalkState, setMasterWalkState] = useState<"idle" | "walking" | "arrived">("idle");
   const [arrivedMasterName, setArrivedMasterName] = useState<string | null>(null);
-  const [bayStepProgressByStage, setBayStepProgressByStage] = useState<Record<string, number>>({});
-  const [bayTerminalLogByStage, setBayTerminalLogByStage] = useState<Record<string, string>>({});
+  const [diagnosis, setDiagnosis] = useState<Record<string, DiagnosisState>>({});
   const [lectureTopicId, setLectureTopicId] = useState<string>("math-robotics-pid");
   const [lectureTopicSeq, setLectureTopicSeq] = useState<number>(0);
   const [lectureFocused, setLectureFocused] = useState<boolean>(false);
   const [nearProfessorId, setNearProfessorId] = useState<string | null>(null);
+  const [telling, setTelling] = useState<Telling | null>(null);
   const [lectureReturnView, setLectureReturnView] = useState<AppView>("street");
 
   // Map-level modals, camera persistence (3D <-> Map continuity!) & frontier placement
   const [createOpen, setCreateOpen] = useState(false);
+  const [adding, setAdding] = useState<{ reference?: string; file?: File; field?: string; topic?: string }>({});
+  const [street, setStreet] = useState<Street>(EMPTY_STREET);
+  const [paperId, setPaperId] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState<Paper | null>(null);
+  const [guest, setGuest] = useState<Guest | null>(null);
+  const [stationState, setStationState] = useState<{ busy: boolean; problem: string | null }>({ busy: false, problem: null });
+  const [reviewScope, setReviewScope] = useState<string[] | undefined>(undefined);
+  const [toast, setToast] = useState<string | null>(null);
+  /** When the lesson or mission in front of the learner was opened: its real time goes to L-Chron. */
+  const openedAt = useRef(Date.now());
+  const minutesSpent = () => Math.min(120, Math.round((Date.now() - openedAt.current) / 6000) / 10);
   const [pendingTargetHex, setPendingTargetHex] = useState<HexCoord | null>(null);
   const [mapCamera, setMapCamera] = useState<MapCameraState | null>(null);
   const [focusCoord, setFocusCoord] = useState<HexCoord | null>(null);
@@ -263,11 +310,9 @@ export function ModularApp() {
   const [talkedByDistrict, setTalkedByDistrict] = useState<Record<string, boolean>>({});
   const [pickedOptionByKey, setPickedOptionByKey] = useState<Record<string, string | null>>({});
   const [inspectedFixturesByDistrict, setInspectedFixturesByDistrict] = useState<Record<string, string[]>>({});
-  const [reviewedCardIds, setReviewedCardIds] = useState<string[]>([]);
-  const [tripleLockSolvedByDistrict, setTripleLockSolvedByDistrict] = useState<Record<string, boolean>>({});
-  const [chronPlanByDistrict, setChronPlanByDistrict] = useState<Record<string, ChronPlanResult | null>>({});
-  const [paperExportedByDistrict, setPaperExportedByDistrict] = useState<Record<string, boolean>>({});
-  const [evoStatusByDistrict, setEvoStatusByDistrict] = useState<Record<string, EvoStatus>>({});
+  const [chronPlanByDistrict, setChronPlanByDistrict] = useState<Record<string, ChronPlanResult | null>>(() => {
+    try { return JSON.parse(window.localStorage.getItem(CHRON_KEY) ?? "{}") ?? {}; } catch { return {}; }
+  });
   const [pendingReward, setPendingReward] = useState<PendingReward | null>(null);
 
   const [ownedItemIds, setOwnedItemIds] = useState<string[]>(DEFAULT_OWNED_IDS);
@@ -283,43 +328,59 @@ export function ModularApp() {
   });
   const [equippedOutfitId, setEquippedOutfitId] = useState<string>("academy-cadet");
   const [socraticCount, setSocraticCount] = useState<number>(3);
-  const [decodedTerms, setDecodedTerms] = useState<string[]>([]);
-  const [marginNotes, setMarginNotes] = useState<Record<string, string>>(() => {
-    try {
-      const raw = window.localStorage.getItem("lore-course-margin-notes");
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [talkedTerms, setDecodedTerms] = useState<string[]>([]);
+  const [marginNotes, changeMarginNote] = useMarginNotes(setToast);
 
+  // The course list lives on the server; this computer's copy is what shows while it is away.
+  const courseSaving = useRef<"loading" | "ready">("loading");
   useEffect(() => {
-    try {
-      window.localStorage.setItem(DISTRICTS_STORAGE_KEY, JSON.stringify(districts));
-    } catch {
-      // ignore quota error
-    }
+    let alive = true;
+    api<{ districts: DistrictOption[] | null }>("/api/courses/mine").then(async ({ districts: mine }) => {
+      if (!alive) return;
+      courseSaving.current = "ready";
+      let list = mine ?? districts;
+      // a paper sent from another app may stand on the lab's street before the map has one
+      if (!list.some((d) => d.id === LAB) && (await loadStreet(LAB).catch(() => EMPTY_STREET)).stations.length > 0) {
+        list = [...list, { ...LAB_DISTRICT, hexCoord: computeFrontierHexes(list, 1)[0] ?? [0, 1] }];
+      }
+      if (alive) setDistricts(ensureDistrictCoords(list));
+      if (!mine) await api("/api/courses/mine", "PUT", { districts: list });
+    }).catch(() => { /* the list on this computer stays */ });
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    store(DISTRICTS_STORAGE_KEY, districts);
+    if (courseSaving.current !== "ready") return;
+    const t = window.setTimeout(() => void api("/api/courses/mine", "PUT", { districts }).catch((e) => setToast(`課程清單沒有存下來：${messageOf(e)}`)), 300);
+    return () => window.clearTimeout(t);
   }, [districts]);
+  useEffect(() => store(CHRON_KEY, chronPlanByDistrict), [chronPlanByDistrict]);
 
   useEffect(() => {
     districtIdRef.current = districtId;
   }, [districtId]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem("lcourse.completed.lectures.v2", JSON.stringify(completedLecturesByCourse));
-    } catch {
-      // ignore storage failure
-    }
-  }, [completedLecturesByCourse]);
+  useEffect(() => store("lcourse.completed.stages.v1", localStages), [localStages]);
+  useEffect(() => store("lcourse.completed.lectures.v2", localLectures), [localLectures]);
+  useEffect(() => store("lcourse.confirmed.reports.v1", localReports), [localReports]);
 
+  // What was finished on this computer before the server kept it is handed over once.
+  const handedOver = useRef(false);
   useEffect(() => {
-    try {
-      window.localStorage.setItem("lcourse.confirmed.reports.v1", JSON.stringify(talkedNpcsByCourse));
-    } catch {
-      // In-memory confirmation still works when storage is unavailable.
+    if (!world.loaded || handedOver.current) return;
+    handedOver.current = true;
+    const old: Command[] = [];
+    for (const [d, ids] of Object.entries(localLectures)) for (const id of ids) {
+      if (world.learning[d]?.completedLectures?.includes(id)) continue;
+      old.push({ type: "COMPLETE_LECTURE", districtId: d, lectureId: id, title: id });
+      const concepts = conceptsOf(id, "lecture", "lecture");
+      if (concepts.length > 0) old.push({ type: "LEARN_CONCEPTS", districtId: d, concepts });
     }
-  }, [talkedNpcsByCourse]);
+    for (const [d, ids] of Object.entries(localReports)) for (const id of ids) {
+      if (!world.learning[d]?.confirmedReports?.includes(id)) old.push({ type: "CONFIRM_REPORT", districtId: d, npcId: id });
+    }
+    if (old.length > 0) void world.save(old);
+  }, [world.loaded]);
 
   useEffect(() => {
     setNearbyTarget(null);
@@ -348,22 +409,20 @@ export function ModularApp() {
       : SYSTEMS_STEPS;
   const dialogueScenario =
     dynamicBuildingStage?.dialogue ?? DISTRICT_DIALOGUES[districtId] ?? DISTRICT_DIALOGUES["k8s-campaign"];
-  // Single source of truth for due review count: matches exact alert markers across the Academy Map!
-  const totalDueReviews = useMemo(() => {
-    return districts.reduce((sum, d) => {
-      if (stageClearedByDistrict[d.id]) return sum;
-      return sum + d.buildings.filter((b) => b.powerState === "alert").length;
-    }, 0);
-  }, [districts, stageClearedByDistrict]);
+  const totalDueReviews = world.review.total;
+  const dueHere = useMemo(() => new Set(world.review.dim.filter((d) => d.districtId === districtId).map((d) => d.buildingId)), [world.review, districtId]);
+  const decodedTerms = useMemo(() => union(talkedTerms, [...DATACENTER_MISSIONS, ...ROBOTICS_MISSIONS]
+    .filter((m) => completedDcStageIds.includes(m.stageId)).flatMap((m) => m.decodesTerms)), [talkedTerms, completedDcStageIds]);
 
-  const coursePlan = useMemo(() => resolveCoursePlan(activeDistrict), [activeDistrict]);
+  const coursePlan = useMemo(() => resolveCoursePlan(activeDistrict, completedDcStageIds), [activeDistrict, completedDcStageIds]);
   const selectedStation = coursePlan.templateStations.find(st => st.id === selectedStationId);
-  const stationProgressKey = JSON.stringify([districtId, selectedStation?.stageId]);
   const stationDone = !!selectedStation && completedDcStageIds.includes(selectedStation.stageId);
-  const stationSteps = stationDone ? selectedStation.steps.length : stationStepProgressByStage[stationProgressKey] ?? 0;
   const courseProgress = useMemo(
-    () => ({ completedLectureIds, completedStageIds: completedDcStageIds, talkedNpcIds }),
-    [completedLectureIds, completedDcStageIds, talkedNpcIds],
+    () => ({
+      completedLectureIds, completedStageIds: completedDcStageIds, talkedNpcIds,
+      frontier: street.stations[0] ? { id: street.stations[0].id, title: street.stations[0].title } : null,
+    }),
+    [completedLectureIds, completedDcStageIds, talkedNpcIds, street],
   );
   const resolvedObjective = useMemo(
     () => resolveObjective(activeDistrict, view, courseProgress),
@@ -384,14 +443,40 @@ export function ModularApp() {
   );
   const primaryBuildingName = blueprint?.buildings[0]?.title ?? activeDistrict?.buildings[0]?.title ?? "首棟建築";
 
-  const clearedDistrictCount = useMemo(
-    () => districts.filter((d) => stageClearedByDistrict[d.id]).length,
-    [districts, stageClearedByDistrict],
-  );
+  // Home and map show what was really done and what is really due.
+  const liveDistricts = useMemo(() => districts.map((d) => ({
+    ...d,
+    buildings: courseSites(d, progressOf(d.id), new Set(world.review.dim.filter((x) => x.districtId === d.id).map((x) => x.buildingId))),
+  })), [districts, progressOf, world.review]);
+  const clearedByDistrict = useMemo(() => Object.fromEntries(liveDistricts.map((d) => [d.id, d.buildings.length > 0 && d.buildings.every((b) => b.powerState === "cleared")])), [liveDistricts]);
+  const clearedDistrictCount = Object.values(clearedByDistrict).filter(Boolean).length;
+
+  const refreshStreet = useCallback(async (id: string) => {
+    try { const next = { ...EMPTY_STREET, ...(await loadStreet(id)) }; if (districtIdRef.current === id) setStreet(next); } catch { if (districtIdRef.current === id) setStreet(EMPTY_STREET); }
+  }, []);
+  useEffect(() => { setStreet(EMPTY_STREET); void refreshStreet(districtId); }, [districtId, refreshStreet]);
+  useEffect(() => { if (view === "street") void refreshStreet(districtId); }, [view]);
+
+  // L-Deck shows this one step.
+  useEffect(() => {
+    if (!world.loaded || view === "home" || view === "map" || !activeDistrict) return;
+    void world.save([{ type: "SET_NEXT_STEP", step: resolvedObjective.stepId === "all-done" ? null : { districtId, courseTitle: activeDistrict.title, label: resolvedObjective.stepLabel } }]);
+  }, [world.loaded, view === "home" || view === "map", districtId, resolvedObjective.stepId]);
+
+  // Each course has its own mood; its field decides until the learner chooses one.
+  const [looks, setLooks] = useState<Record<string, Look>>({});
+  const [lookFor, setLookFor] = useState<DistrictOption | null>(null);
+  const look = useMemo(() => looks[districtId] ?? (activeDistrict ? moodOf(activeDistrict) : PLAIN), [looks, districtId, activeDistrict]);
+  useEffect(() => {
+    void api<{ look: Look | null }>(`/api/courses/${encodeURIComponent(districtId)}/look`)
+      .then((r) => { if (r.look) setLooks((prev) => ({ ...prev, [districtId]: r.look! })); })
+      .catch(() => undefined); // the mood of the field stays
+  }, [districtId]);
 
   // Sync dark/light theme across Home, Map, Data Center, Robotics Foundry, Lecture, HomeBase, and 3D scene
   useEffect(() => {
     const root = document.documentElement;
+    setLook(look);
     root.dataset.theme = darkMode ? "ice" : "blueberry";
     root.dataset.mode = darkMode ? "dark" : "light";
     sceneRef.current?.applyTheme(darkMode);
@@ -401,7 +486,7 @@ export function ModularApp() {
     lectureSceneRef.current?.applyTheme(darkMode);
     templateSceneRef.current?.applyTheme(darkMode);
     setTimePhase(darkMode ? "night" : "afternoon");
-  }, [darkMode]);
+  }, [darkMode, look]);
 
   useEffect(() => {
     const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
@@ -441,17 +526,29 @@ export function ModularApp() {
     setView("street");
   };
 
+  // 巡修: walking into a dimmed building asks what was learned there, then it lights up again.
+  const openHall = useEffectEvent((hall: CampusFacilityId | "template") => {
+    const due = [...dueHere].filter((b) => hallOf(b) === hall);
+    setReviewScope(due.length > 0 ? due : undefined);
+    setOverlay(due.length > 0 ? "review" : "none");
+  });
+
   // Mount Lore 3D Academy Campus Promenade ("street")
   useEffect(() => {
     if (view !== "street" || !streetHostRef.current) return;
     const street = new CampusStreetScene(streetHostRef.current, {
+      onEnterStation: (id) => {
+        setPaperId(id);
+        setOverlay("station");
+      },
+      onEnterArchive: () => setOverlay("archive"),
       onEnterCustomFacility: () => {
-        setOverlay("none");
+        openHall("template");
         setSelectedStationId(null);
         setView("template");
       },
       onEnterFacility: (fid) => {
-        setOverlay("none");
+        openHall(fid);
         setSelectedBayId(null);
         setMasterWalkState("idle");
         setArrivedMasterName(null);
@@ -499,8 +596,17 @@ export function ModularApp() {
     }
   }, [view, coursePlan]);
 
+  useEffect(() => {
+    streetSceneRef.current?.setFrontier(street.stations.map((p) => ({ id: p.id, title: p.title, ready: Boolean(p.ready), accent: activeDistrict?.accent ?? "#5DDEFA" })), street.library > 0);
+  }, [view, street, activeDistrict]);
+  useEffect(() => {
+    streetSceneRef.current?.setHalls(new Set([...dueHere].map(hallOf)), learnedHalls(activeDistrict, courseProgress));
+  }, [view, dueHere, coursePlan, courseProgress]);
+
   const selectStation = (id: string | null) => {
     loreVoice.stop();
+    openedAt.current = Date.now();
+    setStationState({ busy: false, problem: null });
     setOverlay("none");
     setSelectedStationId(id);
   };
@@ -659,14 +765,14 @@ export function ModularApp() {
     hall.setOverlayPaused(lectureFocused);
     if (lectureTopicId.includes("k8s")) {
       hall.setActiveLecturePreview({
-        professorId: "kelsey",
+        professorId: "tower",
         title: "為什麼需要 Kubernetes 與控制平面架構",
         subtitle: "Cluster · Control Plane · Worker Node",
         mode: "doc",
       });
     } else if (lectureTopicId.includes("kr") || lectureTopicId.includes("kuberay")) {
       hall.setActiveLecturePreview({
-        professorId: "ion",
+        professorId: "flux",
         title: "認識 Operator Pattern：CRD、控制迴圈與 KubeRay",
         subtitle: "CRD · Operator Reconcile Loop",
         mode: "doc",
@@ -689,10 +795,14 @@ export function ModularApp() {
     templateSceneRef.current?.setActiveObjective(target);
   }, [view, resolvedObjective]);
 
-  // Mount 3D ModularWorldScene ONLY when inside "district" view (saves 100% GPU on Home & WorldMap!)
+  // The old open district: no course leads there any more, so it stays out of the built app.
+  const [oldDistrict, setOldDistrict] = useState<typeof ModularWorldScene | null>(null);
   useEffect(() => {
-    if (view !== "district" || !hostRef.current) return;
-    const world = new ModularWorldScene(hostRef.current, {
+    if (import.meta.env.DEV && view === "district") void import("./ModularWorldScene").then((m) => setOldDistrict(() => m.ModularWorldScene));
+  }, [view]);
+  useEffect(() => {
+    if (!oldDistrict || view !== "district" || !hostRef.current) return;
+    const world = new oldDistrict(hostRef.current, {
       onLocationChange: (title) => {
         setBuildingTitle(title);
       },
@@ -725,12 +835,12 @@ export function ModularApp() {
       world.dispose();
       sceneRef.current = null;
     };
-  }, [view]);
+  }, [view, oldDistrict]);
 
   useEffect(() => {
     const blocksInput = overlay !== "none" || !!report;
     const heavyOverlay =
-      overlay === "inventory" || overlay === "manual" || overlay === "review" || overlay === "console";
+      overlay !== "none" && overlay !== "quest" && overlay !== "echo" && overlay !== "dialogue" && overlay !== "station";
     sceneRef.current?.setInputEnabled(!blocksInput);
     sceneRef.current?.setOverlayPaused(heavyOverlay);
     sceneRef.current?.setOverlaysOpen(blocksInput);
@@ -765,7 +875,7 @@ export function ModularApp() {
     return () => {
       alive = false;
     };
-  }, [view, activeDistrict, activeLayout]);
+  }, [view, oldDistrict, activeDistrict, activeLayout]);
 
   const toggleOverlay = (next: OverlayMode) => {
     if (view === "template" && selectedStationId) selectStation(null);
@@ -783,6 +893,7 @@ export function ModularApp() {
     const activeTargetBayId =
       resolvedObjective.targetFacility === "datacenter" ? resolvedObjective.bayId : undefined;
     const nextBays: DataCenterBaySpec[] = DATACENTER_BAYS.map((bay) => {
+      if (dueHere.has(bay.id)) return { ...bay, status: "dim" };
       if (isBayMainCleared(bay.id, completedDcStageIds)) {
         return { ...bay, status: "cleared" };
       }
@@ -798,13 +909,14 @@ export function ModularApp() {
     if (dcSceneRef.current) {
       nextBays.forEach((b) => dcSceneRef.current?.updateBayStatus(b.id, b.status));
     }
-  }, [coursePlan, resolvedObjective, completedDcStageIds]);
+  }, [coursePlan, resolvedObjective, completedDcStageIds, dueHere]);
 
   // Sync Robotics Foundry bay statuses strictly to the active course plan & instance progress
   useEffect(() => {
     const activeTargetBayId =
       resolvedObjective.targetFacility === "robotics" ? resolvedObjective.bayId : undefined;
     const nextRob: DataCenterBaySpec[] = ROBOTICS_BAYS.map((bay) => {
+      if (dueHere.has(bay.id)) return { ...bay, status: "dim" };
       if (isBayMainCleared(bay.id, completedDcStageIds)) {
         return { ...bay, status: "cleared" };
       }
@@ -817,7 +929,7 @@ export function ModularApp() {
     if (robSceneRef.current) {
       nextRob.forEach((b) => robSceneRef.current?.updateBayStatus(b.id, b.status));
     }
-  }, [resolvedObjective, completedDcStageIds]);
+  }, [resolvedObjective, completedDcStageIds, dueHere]);
 
   const handleEnterDistrict = (district: DistrictOption) => {
     const plan = resolveCoursePlan(district);
@@ -849,6 +961,8 @@ export function ModularApp() {
   };
 
   const handleOpenLecture = (topicId = "math-robotics-pid", focusBoard = true) => {
+    openedAt.current = Date.now();
+    setGuest(null);
     setLectureTopicId(topicId);
     setLectureTopicSeq((s) => s + 1);
     setLectureFocused(focusBoard);
@@ -857,22 +971,83 @@ export function ModularApp() {
     setView("lecture");
   };
 
-  const handleCompleteLecture = (courseId: string) => {
+  /** A lesson from papers opens on the same board as every other lecture. */
+  const openGuest = (raw: Lesson, from: { paperId?: string; stageId?: string }) => {
+    const board = toSeminar(raw, HOUSE_PROFESSOR);
+    openedAt.current = Date.now();
+    setGuest({ raw, board, ...from });
+    setLectureTopicId(board.id);
+    setLectureTopicSeq((s) => s + 1);
+    setLectureReturnView(view === "template" ? "template" : "street");
+    setLectureFocused(true);
+    setOverlay("none");
+    setView("lecture");
+  };
+  const leaveGuest = () => {
+    const back = lectureReturnView === "template" ? "template" : "street";
+    setGuest(null);
+    setLectureFocused(false);
+    setLectureTopicId(coursePlan.defaultLectureTopicId);
+    setView(back);
+  };
+
+  /** Back to where the lesson was opened from. */
+  const leaveLecture = () => {
+    setTelling(null);
+    if (guest) { leaveGuest(); return; }
+    setLectureFocused(false);
+    setView(lectureReturnView === "street" ? "lecture"
+      : lectureReturnView === "template" || lectureReturnView === "homebase" || lectureReturnView === "robotics" ? lectureReturnView : "datacenter");
+  };
+  const lessonOf = (topicId: string) => {
+    const home = districts.find((d) => world.learning[d.id]?.completedLectures?.includes(topicId)) ?? activeDistrict;
+    const best = home && world.learning[home.id]?.teachBacks?.[topicId];
+    return { districtId: home?.id ?? districtId, accent: home?.accent ?? "#5DDEFA", told: best && best.total > 0 ? Math.round(best.right * 100 / best.total) : null };
+  };
+
+  const startStation = async () => {
+    if (!selectedStation) return;
+    setStationState({ busy: true, problem: null });
+    try {
+      const { lesson } = await api<{ lesson: Lesson }>(`/api/courses/${encodeURIComponent(districtId)}/stages/${encodeURIComponent(selectedStation.stageId)}/lesson`, "POST", {});
+      openGuest(lesson, { stageId: selectedStation.stageId });
+      setSelectedStationId(null);
+      setStationState({ busy: false, problem: null });
+    } catch (e) {
+      const none = (e as { status?: number }).status === 404;
+      setStationState({ busy: false, problem: none ? "none" : messageOf(e) });
+    }
+  };
+
+  const handleCompleteLecture = (courseId: string, lesson: DocSeminarLesson | null) => {
+    const minutes = minutesSpent();
+    openedAt.current = Date.now();
+    if (guest && lesson?.id === guest.board.id) {
+      if (guest.stageId) {
+        recordStage(guest.stageId, `bldg-${guest.stageId}`, [{ type: "LEARN_CONCEPTS", districtId, concepts: guest.raw.concepts }], minutes);
+      } else if (guest.paperId) {
+        api<{ paper: Paper; decide: boolean }>(`/api/frontier/${encodeURIComponent(guest.paperId)}/done`, "POST", { minutes }).then(async (r) => {
+          if (r.decide) setDeciding(r.paper);
+          await Promise.all([refreshStreet(districtId), world.refresh(), world.refreshReview()]);
+        }).catch((e) => setToast(messageOf(e)));
+      }
+      return;
+    }
     // The lecture catalog and the course plan use different IDs for the same seminar.
     const progressId = courseId === "math-llm-attention" ? "math-transformer-attention" : courseId;
-    setCompletedLecturesByCourse((prev) => {
-      const cur = prev[districtId] ?? [];
-      if (cur.includes(progressId)) return prev;
-      return { ...prev, [districtId]: [...cur, progressId] };
-    });
+    if (completedLectureIds.includes(progressId)) return;
+    setCompletedLecturesByCourse((prev) => ({ ...prev, [districtId]: union(prev[districtId], [progressId]) }));
+    const concepts = lesson ? conceptsOfLesson(lesson, "lecture") : conceptsOf(courseId, "lecture", "lecture");
+    void world.save([
+      { type: "COMPLETE_LECTURE", districtId, lectureId: progressId, title: lesson?.title ?? courseId },
+      ...(concepts.length > 0 ? [{ type: "LEARN_CONCEPTS" as const, districtId, concepts }] : []),
+    ], minutes);
   };
 
   const markNpcTalked = (npcId: string) => {
-    setTalkedNpcsByCourse((prev) => {
-      const cur = prev[districtId] ?? [];
-      if (cur.includes(npcId)) return prev;
-      return { ...prev, [districtId]: [...cur, npcId] };
-    });
+    if (talkedNpcIds.includes(npcId)) return;
+    setTalkedNpcsByCourse((prev) => ({ ...prev, [districtId]: union(prev[districtId], [npcId]) }));
+    void world.save([{ type: "CONFIRM_REPORT", districtId, npcId }]);
   };
 
   const handleQuestAction = (action: QuestStepAction) => {
@@ -940,7 +1115,7 @@ export function ModularApp() {
       const missions = isRoboticsHall ? getRoboticsMissionsForBay(targetBayId) : getMissionsForBay(targetBayId);
       const firstHint = missions[0]?.masterSocraticHint;
       if (firstHint) {
-        const profId = npc.id.includes("ion") ? "ion" : npc.id.includes("tedrake") ? "tedrake" : "kelsey";
+        const profId = npc.id.includes("flux") ? "flux" : npc.id.includes("orbit") ? "orbit" : "tower";
         void loreVoice.speak(firstHint, profId);
       }
     } else {
@@ -994,7 +1169,9 @@ export function ModularApp() {
   };
 
   const onExploreKey = useEffectEvent((e: KeyboardEvent) => {
-    if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || overlay !== "none") return;
+    if (e.isComposing) return;
+    if (e.code === "Escape" && overlay !== "none") { setOverlay("none"); setReviewScope(undefined); return; }
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || overlay !== "none") return;
     if (view === "template" && selectedStationId) {
       if (e.code === "Escape") selectStation(null);
       return;
@@ -1017,65 +1194,97 @@ export function ModularApp() {
     return () => window.removeEventListener("keydown", onExploreKey);
   }, []);
 
-  const recordStage = (stageId: string, buildingId: string, nextCompleted: string[]) => {
-    setCompletedStagesByCourse(prev => ({ ...prev, [districtId]: nextCompleted }));
-    const nextObj = resolveObjective(activeDistrict, view, {
-      completedLectureIds,
-      completedStageIds: nextCompleted,
-      talkedNpcIds,
-    });
-    if (nextObj.allMainCleared) {
-      setStageClearedByDistrict((prev) => ({ ...prev, [districtId]: true }));
-    }
+  // A paper pasted or dropped on the map or the street is an offer to add it; text fields keep their paste.
+  const onOffer = useEffectEvent((e: ClipboardEvent | DragEvent) => {
+    if (view !== "map" && view !== "street") return;
+    if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
+    const data = "clipboardData" in e ? e.clipboardData : e.dataTransfer;
+    if (e.type === "dragover") { e.preventDefault(); return; }
+    const file = [...(data?.files ?? [])].find((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
+    const text = (data?.getData("text/uri-list") || data?.getData("text/plain") || "").trim();
+    if (e.type === "drop") e.preventDefault();
+    if (file) openAdd({ file });
+    else if (looksLikePaper(text)) openAdd({ reference: text });
+  });
+  useEffect(() => {
+    const on = (e: Event) => onOffer(e as ClipboardEvent);
+    for (const t of ["paste", "dragover", "drop"]) window.addEventListener(t, on);
+    return () => { for (const t of ["paste", "dragover", "drop"]) window.removeEventListener(t, on); };
+  }, []);
 
-    void fetch("/api/cmd", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cmd: "complete_stage",
-        districtId,
-        stageId,
-        buildingId,
-        scorePct: 100,
-        usedCyberware: equippedCyberware,
-      }),
-    }).catch(() => {});
+  // lore-crs://district/<id>, …/review, …/paper/<id> and lore-crs://lecture/<id> arrive as a query.
+  const linked = useRef<URLSearchParams | null>(new URLSearchParams(window.location.search));
+  useEffect(() => {
+    const q = linked.current;
+    if (!q || (!q.get("district") && !q.get("lecture"))) return;
+    const d = districts.find((x) => x.id === q.get("district"));
+    if (q.get("district") && !d) return; // the course list may still be on its way
+    linked.current = null;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (d) handleEnterDistrict(d);
+    if (q.get("lecture")) handleOpenLecture(q.get("lecture")!, true);
+    if (q.get("go") === "review") setOverlay("review");
+    if (d && q.get("step")) { setPaperId(q.get("step")!); setOverlay("station"); }
+  }, [districts]);
+
+  const recordStage = (stageId: string, buildingId: string, more: Command[], minutes = minutesSpent()) => {
+    openedAt.current = Date.now();
+    const first = !completedDcStageIds.includes(stageId);
+    setCompletedStagesByCourse((prev) => ({ ...prev, [districtId]: union(prev[districtId], [stageId]) }));
+    void world.save([...(first ? [{ type: "COMPLETE_STAGE" as const, districtId, stageId, buildingId, baseCredits: 100 }] : []), ...more], minutes);
   };
 
-  const completeStation = () => {
-    if (!selectedStation || stationDone || stationSteps !== selectedStation.steps.length) return;
-    const { stageId, id } = selectedStation;
-    const buildingId = activeDistrict?.buildings.find(b => b.stageId === stageId)?.id ?? id;
-    recordStage(stageId, buildingId, [...completedDcStageIds, stageId]);
-    selectStation(null);
-  };
-
-  const handleCompleteDcMission = (mission: DataCenterStageMission) => {
-    const nextCompleted = completedDcStageIds.includes(mission.stageId)
-      ? completedDcStageIds
-      : [...completedDcStageIds, mission.stageId];
-
-    if (mission.decodesTerms.length > 0) {
-      setDecodedTerms((prev) => Array.from(new Set([...prev, ...mission.decodesTerms])));
-    }
-
-    // Main-only bay completion (optional side quests never block bay completion!)
-    const isRobBay = mission.bayId.startsWith("bay-r");
-    if (isBayMainCleared(mission.bayId, nextCompleted)) {
-      if (isRobBay) {
-        robSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
-      } else {
-        dcSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
-      }
-    }
-
-    recordStage(mission.stageId, mission.bayId, nextCompleted);
+  const handleCompleteDcMission = (mission: DataCenterStageMission, score: { right: number; total: number }) => {
+    const concepts = conceptsOf(mission.stageId, mission.bayId, "stage");
+    recordStage(mission.stageId, mission.bayId, [
+      { type: "RECORD_DIAGNOSIS", districtId, stageId: mission.stageId, ...score },
+      ...(concepts.length > 0 ? [{ type: "LEARN_CONCEPTS" as const, districtId, concepts }] : []),
+    ]);
+    streetSceneRef.current?.celebrate();
+    (mission.bayId.startsWith("bay-r") ? robSceneRef : dcSceneRef).current?.celebrate(mission.bayId);
   };
 
   const handleChangeDistrictLayout = (id: string, nextLayout: LayoutPreset) => {
     setDistricts((prev) =>
       prev.map((d) => (d.id === id ? { ...d, defaultLayout: nextLayout } : d)),
     );
+  };
+
+  const planInChron = async (d: DistrictOption, deadline: string | null) => {
+    try {
+      const plan = await createChronPlan(d.id, d.title, d.buildings.map((b) => ({ stageId: b.stageId, title: b.title })), deadline);
+      setChronPlanByDistrict((prev) => ({ ...prev, [d.id]: plan }));
+      setMapBanner(plan.targetDeadline ? `已排進 L-Chron，目標 ${plan.targetDeadline}` : "已排進 L-Chron");
+    } catch (e) {
+      setMapBanner(`還沒排進 L-Chron：${messageOf(e)}`);
+    }
+  };
+
+  const placeDistrict = (d: DistrictOption): DistrictOption => {
+    const placed = { ...d, hexCoord: d.hexCoord ?? pendingTargetHex ?? computeFrontierHexes(districts, 1)[0] ?? [0, 1] };
+    setDistricts((prev) => (prev.some((x) => x.id === d.id) ? prev : ensureDistrictCoords([...prev, placed])));
+    setFocusCoord(placed.hexCoord as HexCoord);
+    setPendingTargetHex(null);
+    return placed;
+  };
+  const openAdd = (start: typeof adding = {}) => {
+    setAdding(start);
+    setOverlay("add");
+  };
+  const handleAdded = (id: string, title: string) => {
+    setOverlay("none");
+    if (id === LAB) placeDistrict(LAB_DISTRICT);
+    if (id === districtId) void refreshStreet(id);
+    const said = `已加到「${title}」`;
+    if (view === "map") { setDistrictId(id); setMapBanner(said); } else setToast(said);
+  };
+  const handleNewCourse = (syllabus: Syllabus) => {
+    const placed = placeDistrict(districtOf(syllabus));
+    setOverlay("none");
+    setDistrictId(placed.id);
+    setView("map");
+    setMapBanner(`「${placed.title}」開課了`);
+    void planInChron(placed, null);
   };
 
   const handleCreateDistrict = async (
@@ -1090,18 +1299,8 @@ export function ModularApp() {
     setDistrictId(placed.id);
     setFocusCoord(placedHex);
     setPendingTargetHex(null);
-    if (syncChron) {
-      const plan = await createChronPlanForDistrict(placed, deadline);
-      setChronPlanByDistrict((prev) => ({ ...prev, [placed.id]: plan }));
-      setMapBanner(
-        `已建立「${placed.title}」並同步建立 L-Chron 學習時間軸（${
-          plan.targetDeadline ? `建議目標日 ${plan.targetDeadline}` : "自訂節奏"
-        }）。`,
-      );
-    } else {
-      setMapBanner(`已建立「${placed.title}」，點選右側即可進入探索。`);
-    }
     setCreateOpen(false);
+    if (syncChron) await planInChron(placed, deadline);
   };
 
   const handleConfirmDeleteDistrict = (id: string) => {
@@ -1158,19 +1357,6 @@ export function ModularApp() {
             ? "已修復節點危機（輔助義體模式；下次切回裸考可計入精通認證）。"
             : "裸考修復節點排程危機！街道光纖已點亮下一棟建築，思維閣內化進度 +1。",
     });
-
-    void fetch("/api/cmd", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cmd: "complete_stage",
-        districtId,
-        stageId: dynamicBuildingStage?.stageId ?? blueprint?.buildings[0]?.stageId ?? `${districtId}-01`,
-        buildingId: blueprint?.buildings[0]?.buildingId ?? "d01",
-        scorePct: 100,
-        usedCyberware: equippedCyberware,
-      }),
-    }).catch(() => {});
   };
 
   const handleStepClick = (idx: number) => {
@@ -1206,20 +1392,6 @@ export function ModularApp() {
     }
   };
 
-  const handleRateReviewCard = (cardId: string, term: string, rating: 1 | 2 | 3 | 4, _nextDays: number) => {
-    setReviewedCardIds((prev) => (prev.includes(cardId) ? prev : [...prev, cardId]));
-    void fetch("/api/cmd", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cmd: "review_fsrs",
-        districtId,
-        termKey: `${districtId}|${term}`,
-        rating,
-      }),
-    }).catch(() => {});
-  };
-
   const handleUseSocraticLens = () => {
     if (socraticCount <= 0) return;
     setSocraticCount((c) => c - 1);
@@ -1228,22 +1400,11 @@ export function ModularApp() {
     setOverlay("console");
   };
 
-  const handleChangeMarginNote = (text: string) => {
-    setMarginNotes((prev) => {
-      const next = { ...prev, [districtId]: text };
-      try {
-        window.localStorage.setItem("lore-course-margin-notes", JSON.stringify(next));
-      } catch {
-        // ignore quota error
-      }
-      return next;
-    });
-  };
-
   useEffect(() => {
     window.__MODULAR_WORLD__ = {
       setView: (v) => setView(v),
       openCreateCourse: (o) => setCreateOpen(o),
+      openAdd: (start) => openAdd(start),
       requestDeleteDistrict: (id) => setDeleteTargetId(id),
       teleport: (gx, gz, yaw, dist, pitch) => {
         sceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
@@ -1306,8 +1467,9 @@ export function ModularApp() {
         stageCleared,
         talkedToMentor,
         inspectedCount: inspectedRoles.length,
-        reviewedCount: reviewedCardIds.length,
-        tripleLockSolved: Boolean(tripleLockSolvedByDistrict[districtId]),
+        dueCount: totalDueReviews,
+        frontierIds: street.stations.map((p) => p.id),
+        guest: guest?.board.id ?? null,
         hasChronPlan: Boolean(chronPlanByDistrict[districtId]),
         ownedCount: ownedItemIds.length,
         decodedCount: decodedTerms.length,
@@ -1343,8 +1505,9 @@ export function ModularApp() {
     stageCleared,
     talkedToMentor,
     inspectedRoles.length,
-    reviewedCardIds.length,
-    tripleLockSolvedByDistrict,
+    totalDueReviews,
+    street,
+    guest,
     chronPlanByDistrict,
     ownedItemIds.length,
     decodedTerms.length,
@@ -1395,690 +1558,690 @@ export function ModularApp() {
     )
   );
 
-  if (view === "home") {
-    return (
-      <HomeView
-        darkMode={darkMode}
-        districts={districts}
-        activeDistrict={activeDistrict}
-        dueReviewCount={totalDueReviews}
-        clearedDistrictCount={clearedDistrictCount}
-        onEnterMap={() => setView("map")}
-        onContinueDistrict={(id) => {
-          const found = districts.find((d) => d.id === id);
-          if (found) handleEnterDistrict(found);
-          else setView("map");
-        }}
-        onOpenReview={() => {
-          setView("street");
-          setOverlay("review");
-        }}
-        onToggleTheme={() => setDarkMode((v) => !v)}
-      />
-    );
-  }
+  const continueToday = () => {
+    if (activeDistrict) handleEnterDistrict(activeDistrict);
+    else { setView("map"); return; }
+    if (totalDueReviews > 0) {
+      setReviewScope(undefined);
+      setOverlay("review");
+    }
+  };
+  const inHallNow = view === "template";
+  const paperCourse = (world.learning[districtId]?.concepts ?? []).filter((c) => !DISTRICT_MANUAL_ENTRIES[districtId] || !manualEntries.some((e) => e.title === c.term));
+  const missions = view === "robotics" || coursePlan.primaryFacility === "robotics" ? ROBOTICS_MISSIONS
+    : coursePlan.primaryFacility === "template" ? null : DATACENTER_MISSIONS;
 
-  if (view === "map") {
-    const deleteTarget = deleteTargetId ? districts.find((d) => d.id === deleteTargetId) ?? null : null;
-    return (
-      <>
-        <WorldMapView
+  /** One of each panel, whatever screen is behind it. */
+  const panels = activeDistrict && (
+    <>
+      {overlay === "quest" && <QuestPanel quests={quests} onClose={() => setOverlay("none")} onExecuteAction={handleQuestAction} />}
+      {overlay === "review" && (
+        <ReviewPanel
+          key={districtId}
+          districtId={districtId}
+          districtTitle={activeDistrict.title}
+          stages={missions ? missions.map((m) => ({ stageId: m.stageId, title: m.title })) : activeDistrict.buildings.map((b) => ({ stageId: b.stageId, title: b.title }))}
+          learning={world.learning[districtId]}
+          chronPlan={chronPlanByDistrict[districtId] ?? null}
+          buildingIds={reviewScope}
+          everywhere={view === "home" || view === "homebase" || dueHere.size === 0}
+          onSave={world.save}
+          onReviewed={() => void world.refreshReview()}
+          onSaveChronPlan={(plan) => setChronPlanByDistrict((prev) => ({ ...prev, [districtId]: plan }))}
+          onClose={() => { setReviewScope(undefined); setOverlay("none"); }}
+        />
+      )}
+      {overlay === "inventory" && (
+        <InventoryPanel
+          ownedItemIds={ownedItemIds}
+          equippedCyberware={equippedCyberware}
+          thoughtSlots={thoughtSlots}
+          internalizeProgress={internalizeProgress}
+          equippedOutfitId={equippedOutfitId}
+          socraticCount={socraticCount}
+          onToggleCyberware={() => setEquippedCyberware((v) => !v)}
+          onUseSocraticLens={inHallNow ? () => {
+            if (socraticCount <= 0) return;
+            setSocraticCount((count) => count - 1);
+            briefScholar();
+          } : handleUseSocraticLens}
+          onAssignThoughtSlot={(idx, itemId) => setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))}
+          onSelectOutfit={setEquippedOutfitId}
+          onClose={() => setOverlay("none")}
+        />
+      )}
+      {overlay === "manual" && (
+        <ManualPanel
+          districtTitle={activeDistrict.title}
           darkMode={darkMode}
-          districts={districts}
-          selectedDistrictId={districtId}
-          chronPlanByDistrict={chronPlanByDistrict}
-          clearedByDistrict={stageClearedByDistrict}
-          statusBanner={mapBanner}
-          savedCamera={mapCamera}
-          focusCoord={focusCoord}
-          onCameraChange={setMapCamera}
-          onClearFocusCoord={() => setFocusCoord(null)}
-          onDismissBanner={() => setMapBanner(null)}
-          onBackHome={() => setView("home")}
-          onSelectDistrict={(id) => setDistrictId(id)}
-          onEnterDistrict={handleEnterDistrict}
-          onOpenCreate={(targetHex) => {
-            setPendingTargetHex(targetHex ?? null);
-            setCreateOpen(true);
-          }}
-          onRequestDelete={(d) => setDeleteTargetId(d.id)}
+          entries={[
+            ...(DISTRICT_MANUAL_ENTRIES[districtId] ?? []),
+            ...paperCourse.map((c) => ({ termId: c.term, title: c.term, summary: c.summary, keyRelation: c.questions.find((q) => q.kind === "relation")?.answer ?? "", unlockedByDefault: true })),
+          ]}
+          decodedTermIds={decodedTerms}
+          farBridges={DISTRICT_FAR_BRIDGES[districtId] ?? []}
+          marginNote={marginNotes[districtId] ?? ""}
+          onChangeMarginNote={(text) => changeMarginNote(districtId, text)}
+          onClose={() => setOverlay("none")}
+        />
+      )}
+      {overlay === "station" && paperId && (
+        <StationPanel id={paperId} onLesson={(o) => { if (o.lesson) openGuest(o.lesson, { paperId: o.paper.id }); }} onClose={() => setOverlay("none")} />
+      )}
+      {overlay === "archive" && (
+        <ArchivePanel districtId={districtId} street={street}
+          onOpen={(id) => { setPaperId(id); setOverlay("station"); }}
+          onChanged={() => void refreshStreet(districtId)}
+          onCourse={(topic) => openAdd({ field: topic, topic })}
+          onClose={() => setOverlay("none")} />
+      )}
+      {view === "street" && overlay === "none" && (deciding ?? street.decide[0]) && (
+        <DecideCard key={(deciding ?? street.decide[0]).id} paper={deciding ?? street.decide[0]} onDone={() => { setDeciding(null); void refreshStreet(districtId); }} />
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {screen()}
+      {panels}
+      {lookFor && (
+        <LookModal district={lookFor} dark={darkMode} onApplied={(next) => setLooks((prev) => ({ ...prev, [lookFor.id]: next }))}
+          onClose={() => { setLook(look); setLookFor(null); }} />
+      )}
+      {overlay === "add" && (
+        <AddModal key={JSON.stringify([adding.reference, adding.field, adding.file?.name])} start={adding} onAdded={handleAdded} onCourse={handleNewCourse}
+          onTemplate={view === "map" ? () => { setOverlay("none"); setCreateOpen(true); } : undefined}
+          onClose={() => { setPendingTargetHex(null); setOverlay("none"); }} />
+      )}
+      {(toast ?? world.notice) && (
+        <button type="button" className="app-toast" role="status" onClick={() => setToast(null)}>{toast ?? world.notice}</button>
+      )}
+    </>
+  );
+
+  function screen() {
+  if (view === "home") {
+      return (
+        <HomeView
+          darkMode={darkMode}
+          districts={liveDistricts}
+          activeDistrict={activeDistrict}
+          nextStep={activeDistrict ? resolvedObjective.stepLabel : null}
+          dueReviewCount={totalDueReviews}
+          clearedDistrictCount={clearedDistrictCount}
+          onEnterMap={() => setView("map")}
+          onContinue={continueToday}
+          onOpenReview={() => setOverlay("review")}
           onToggleTheme={() => setDarkMode((v) => !v)}
         />
-        {createOpen && (
-          <CreateCourseModal
-            existingIds={districts.map((d) => d.id)}
-            targetHex={pendingTargetHex}
-            onCreate={handleCreateDistrict}
-            onClose={() => {
-              setPendingTargetHex(null);
-              setCreateOpen(false);
+      );
+    }
+  
+    if (view === "map") {
+      const deleteTarget = deleteTargetId ? districts.find((d) => d.id === deleteTargetId) ?? null : null;
+      return (
+        <>
+          <WorldMapView
+            darkMode={darkMode}
+            districts={liveDistricts}
+            roads={world.roads}
+            selectedDistrictId={districtId}
+            chronPlanByDistrict={chronPlanByDistrict}
+            clearedByDistrict={clearedByDistrict}
+            statusBanner={mapBanner}
+            savedCamera={mapCamera}
+            focusCoord={focusCoord}
+            onCameraChange={setMapCamera}
+            onClearFocusCoord={() => setFocusCoord(null)}
+            onDismissBanner={() => setMapBanner(null)}
+            onBackHome={() => setView("home")}
+            onSelectDistrict={(id) => setDistrictId(id)}
+            onEnterDistrict={(d) => handleEnterDistrict(districts.find((x) => x.id === d.id) ?? d)}
+            onOpenCreate={(targetHex) => {
+              setPendingTargetHex(targetHex ?? null);
+              openAdd();
             }}
+            onRequestLook={setLookFor}
+            onRequestDelete={(d) => setDeleteTargetId(d.id)}
+            onToggleTheme={() => setDarkMode((v) => !v)}
           />
-        )}
-        {deleteTarget && (
-          <DeleteDistrictModal
-            district={deleteTarget}
-            onConfirmDelete={handleConfirmDeleteDistrict}
-            onClose={() => setDeleteTargetId(null)}
+          {createOpen && (
+            <CreateCourseModal
+              existingIds={districts.map((d) => d.id)}
+              targetHex={pendingTargetHex}
+              onCreate={handleCreateDistrict}
+              onClose={() => {
+                setPendingTargetHex(null);
+                setCreateOpen(false);
+              }}
+            />
+          )}
+          {deleteTarget && (
+            <DeleteDistrictModal
+              district={deleteTarget}
+              onConfirmDelete={handleConfirmDeleteDistrict}
+              onClose={() => setDeleteTargetId(null)}
+            />
+          )}
+        </>
+      );
+    }
+  
+    if (view === "street" || view === "template") {
+      const inHall = view === "template";
+      const location = inHall ? coursePlan.templateFacilityTitle ?? "學科實驗館" : "Lore 學院大道";
+      const echoDestination = inHall ? "template" : nearFacilityId ?? coursePlan.primaryFacility;
+      const followEcho = () => {
+        setOverlay("none");
+        if (inHall && nextStation) templateSceneRef.current?.walkToStation(nextStation.id);
+        else streetSceneRef.current?.walkToFacility(echoDestination);
+      };
+      const FACILITY_TITLES: Record<string, string> = {
+        datacenter: "超級運算機房",
+        lecture: "數位講堂",
+        robotics: "機器人全端工廠",
+        homebase: "主角的家",
+      };
+      return (
+        <main className="modular-stage" aria-label={location}>
+          <div className="modular-canvas-host" ref={inHall ? templateHostRef : streetHostRef} aria-label={`${location} 3D 場景`} />
+  
+          <div className="hud-top-left">
+            <button
+              type="button"
+              className="hud-btn hud-btn-quiet"
+              onClick={() => {
+                if (inHall) return exitToStreetFrom("template");
+                setOverlay("none");
+                setView("map");
+              }}
+            >
+              {inHall ? "← 學院大道" : "← 學院地圖"}
+            </button>
+            <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+              <span className="hud-loc-primary">{location}</span>
+              {!inHall && activeDistrict && (
+                <>
+                  <span className="hud-sep">·</span>
+                  <span className="hud-loc-sub">{activeDistrict.title}</span>
+                </>
+              )}
+            </header>
+            {objectiveHint}
+          </div>
+  
+          <div className="hud-top-actions">
+            <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
+              任務
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
+              複習
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
+              背包
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
+              手冊
+            </button>
+            <span className="hud-divider" aria-hidden="true" />
+            <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+              {darkMode ? "切換淺色" : "切換深色"}
+            </button>
+          </div>
+  
+          {(!inHall || !selectedStation) && proximityHud}
+          {inHall && selectedStation && overlay === "none" && (
+            <aside className="bay-mission-drawer lore-reticle-panel station-study-drawer"
+              aria-label={`${selectedStation.code} ${selectedStation.title} 研討`}>
+              <div className="bay-drawer-head" style={{ borderLeftColor: coursePlan.accentHex }}>
+                <h2 className="bay-drawer-title">{selectedStation.code} · {selectedStation.title}</h2>
+                <button type="button" className="icon-close" aria-label="關閉" onClick={() => selectStation(null)}>×</button>
+              </div>
+              <div className="station-brief">
+                <div>
+                  <strong>{selectedStation.npcName}</strong>
+                  <button type="button" className="sub-pill" onClick={() => void loreVoice.speak(selectedStation.prompt, "tpl-scholar")}>
+                    朗讀
+                  </button>
+                </div>
+                <small>{selectedStation.npcRole}</small>
+                <p>{selectedStation.prompt}</p>
+              </div>
+              {stationState.problem === "none"
+                ? <p className="panel-problem" role="alert">這門課還沒有教材。選幾篇回顧論文，教授就能備課</p>
+                : stationState.problem && <p className="panel-problem" role="alert">{stationState.problem}</p>}
+              <div className="bay-drawer-footer">
+                {stationState.problem === "none" ? (
+                  <button type="button" className="primary-btn bay-primary-full" onClick={() => openAdd({ field: activeDistrict?.title ?? "" })}>找回顧論文</button>
+                ) : (
+                  <button type="button" className="primary-btn bay-primary-full" disabled={stationState.busy} onClick={() => void startStation()}>
+                    {stationState.busy ? "教授正在備課…" : stationDone ? "再上一次" : "開始這一站"}
+                  </button>
+                )}
+              </div>
+            </aside>
+          )}
+  
+  
+  
+  
+  
+          {overlay === "echo" && (
+            <EchoCompanionModal
+              primaryBuildingName={echoDestination === "template" ? coursePlan.templateFacilityTitle ?? "學科實驗館" : FACILITY_TITLES[echoDestination]}
+              studyHint={inHall ? resolvedObjective.allMainCleared ? "所有研討站都完成了，可以回顧筆記或複習。" :
+                `前往「${nextStation?.title}」，找${nextStation?.npcName}上課。` : undefined}
+              buildingTitle={inHall ? location : null}
+              dueReviewCount={totalDueReviews}
+              talkedToMentor={masterWalkState === "arrived"}
+              stageCleared={completedDcStageIds.length > 0}
+              onWalkIntoBuilding={followEcho}
+              onOpenReview={() => setOverlay("review")}
+              onOpenDialogue={inHall ? briefScholar : followEcho}
+              onClose={() => setOverlay("none")}
+            />
+          )}
+        </main>
+      );
+    }
+  
+    if (view === "lecture") {
+      const boardTopic = lectureTopicId === "math-transformer-attention" ? "math-llm-attention" : lectureTopicId;
+      const nearProf = nearProfessorId
+        ? LECTURE_PROFESSORS.find((p) => p.id === nearProfessorId) ?? null
+        : null;
+  
+      return (
+        <main className="modular-stage" aria-label="數位講堂">
+          <div
+            className="modular-canvas-host"
+            ref={lectureHostRef}
+            aria-label="數位講堂 3D 階梯教室"
+            style={lectureFocused ? { visibility: "hidden", pointerEvents: "none" } : undefined}
           />
-        )}
-      </>
-    );
-  }
-
-  if (view === "street" || view === "template") {
-    const inHall = view === "template";
-    const location = inHall ? coursePlan.templateFacilityTitle ?? "學科實驗館" : "Lore 學院大道";
-    const echoDestination = inHall ? "template" : nearFacilityId ?? coursePlan.primaryFacility;
-    const followEcho = () => {
-      setOverlay("none");
-      if (inHall && nextStation) templateSceneRef.current?.walkToStation(nextStation.id);
-      else streetSceneRef.current?.walkToFacility(echoDestination);
-    };
-    const FACILITY_TITLES: Record<CampusFacilityId, string> = {
-      datacenter: "超級運算機房",
-      lecture: "數位講堂",
-      robotics: "機器人全端工廠",
-      homebase: "主角的家",
-    };
+  
+          {!lectureFocused && (
+            <>
+              <div className="hud-top-left">
+                <button
+                  type="button"
+                  className="hud-btn hud-btn-quiet"
+                  onClick={() => exitToStreetFrom("lecture")}
+                >
+                  ← 學院大道
+                </button>
+                <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+                  <span className="hud-loc-primary">數位講堂</span>
+                </header>
+                {objectiveHint}
+              </div>
+  
+              <div className="hud-top-actions">
+                <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setLectureFocused(true)}>
+                  聚焦黑板上課
+                </button>
+                <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
+                  任務
+                </button>
+                <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
+                  複習
+                </button>
+                <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
+                  背包
+                </button>
+                <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
+                  手冊
+                </button>
+                <span className="hud-divider" aria-hidden="true" />
+                <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+                  {darkMode ? "切換淺色" : "切換深色"}
+                </button>
+              </div>
+  
+              {proximityHud}
+  
+  
+  
+  
+  
+              {overlay === "echo" && (
+                <EchoCompanionModal
+                  primaryBuildingName="數位講堂 · 雙黑板講台"
+                  buildingTitle={nearProf ? `數位講堂 · ${nearProf.name}` : "數位講堂"}
+                  dueReviewCount={totalDueReviews}
+                  talkedToMentor={talkedToMentor}
+                  stageCleared={completedDcStageIds.length > 0}
+                  onWalkIntoBuilding={() => {
+                    setOverlay("none");
+                    lectureSceneRef.current?.walkToPodium("tower");
+                  }}
+                  onOpenReview={() => setOverlay("review")}
+                  onOpenDialogue={() => {
+                    setOverlay("none");
+                    setLectureFocused(true);
+                  }}
+                  onClose={() => setOverlay("none")}
+                />
+              )}
+            </>
+          )}
+  
+          <div
+            className="lecture-focus-overlay"
+            style={{ display: lectureFocused ? "flex" : "none" }}
+            aria-hidden={!lectureFocused}
+          >
+            <DigitalLectureBoard
+              districtId={districtId}
+              guest={guest?.board ?? null}
+              onPredict={(predictionId, closeness) => void world.save([{ type: "RECORD_PREDICTION", districtId, predictionId, closeness }])}
+              onTeach={(lesson) => { setTelling(lesson); setView("homebase"); }}
+              initialTopicId={boardTopic}
+              topicRequest={{ topicId: boardTopic, seq: lectureTopicSeq }}
+              visible={lectureFocused}
+              darkMode={darkMode}
+              onToggleTheme={() => setDarkMode((v) => !v)}
+              returnLabel={guest ? (lectureReturnView === "template" ? "返回研討站" : "回到街上") :
+                lectureReturnView === "street"
+                  ? "回到數位講堂"
+                  : lectureReturnView === "homebase"
+                    ? "返回主角的家"
+                    : lectureReturnView === "robotics"
+                      ? "返回機器人工廠"
+                      : lectureReturnView === "template" ? "返回研討站" : "返回機櫃繼續實戰"
+              }
+              secondaryBackLabel={guest || lectureReturnView === "street" ? "離開至學院大道" : "進入 3D 教室"}
+              onSecondaryBack={() => {
+                if (guest) { leaveGuest(); setView("street"); return; }
+                if (lectureReturnView === "street") {
+                  setLectureFocused(false);
+                  exitToStreetFrom("lecture");
+                } else {
+                  setLectureReturnView("street");
+                  setLectureFocused(false);
+                }
+              }}
+              onActiveLectureChange={(meta) => {
+                if (!guest) setLectureTopicId(meta.topicId);
+                lectureSceneRef.current?.setActiveLecturePreview(meta);
+              }}
+              onCompleteCourse={handleCompleteLecture}
+              onReturnToBay={leaveLecture}
+            />
+          </div>
+        </main>
+      );
+    }
+  
+    if (view === "homebase") {
+      return (
+        <HomeBaseView
+          darkMode={darkMode}
+          equippedOutfitId={equippedOutfitId}
+          lessonOf={lessonOf}
+          telling={telling}
+          onSelfCheck={(d, topicId, covered, total) => void world.save([{ type: "RECORD_TEACH_BACK", districtId: d, topicId, covered, total }])}
+          onTold={leaveLecture}
+          covered={overlay !== "none"}
+          dueReviewCount={totalDueReviews}
+          onContinue={continueToday}
+          onSelectOutfit={(id) => setEquippedOutfitId(id)}
+          onOpenReview={() => setOverlay("review")}
+          onOpenInventory={() => setOverlay("inventory")}
+          onGoStreet={() => exitToStreetFrom("homebase")}
+          onGoMap={() => { setTelling(null); setView("map"); }}
+          onToggleTheme={() => setDarkMode((v) => !v)}
+        />
+      );
+    }
+  
+    if (view === "robotics") {
+      const selectedBay = selectedBayId ? robBays.find((b) => b.id === selectedBayId) ?? null : null;
+      const activeBayObj = activeBayId ? robBays.find((b) => b.id === activeBayId) ?? null : null;
+      return (
+        <main className="modular-stage" aria-label="機器人全端工廠">
+          <div className="modular-canvas-host" ref={robHostRef} aria-label="機器人全端工廠 3D 場景" />
+  
+          <div className="hud-top-left">
+            <button
+              type="button"
+              className="hud-btn hud-btn-quiet"
+              onClick={() => exitToStreetFrom("robotics")}
+            >
+              ← 學院大道
+            </button>
+  
+            <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+              <span className="hud-loc-primary">機器人全端工廠</span>
+            </header>
+            {objectiveHint}
+          </div>
+  
+          <div className="hud-top-actions">
+            <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
+              任務
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
+              複習
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
+              背包
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
+              手冊
+            </button>
+            <span className="hud-divider" aria-hidden="true" />
+            <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+              {darkMode ? "切換淺色" : "切換深色"}
+            </button>
+          </div>
+  
+          {!selectedBay && proximityHud}
+  
+          {selectedBay && overlay === "none" && (
+            <BayMissionDrawer
+              bay={selectedBay}
+              missions={getRoboticsMissionsForBay(selectedBay.id)}
+              npcs={ROBOTICS_NPCS}
+              completedStageIds={completedDcStageIds}
+              activeMissionId={selectedMissionId}
+              masterWalkState={masterWalkState}
+              arrivedMasterName={arrivedMasterName}
+              progress={diagnosis}
+              onProgress={(stageId, next) => setDiagnosis((p) => ({ ...p, [stageId]: next }))}
+              onSelectMission={(stageId) => setSelectedMissionId(stageId)}
+              onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
+              onOpenLecture={(topicId) => handleOpenLecture(topicId)}
+              onCompleteMission={handleCompleteDcMission}
+              onClose={() => {
+                loreVoice.stop();
+                setSelectedBayId(null);
+              }}
+            />
+          )}
+  
+  
+  
+  
+  
+          {overlay === "echo" && (
+            <EchoCompanionModal
+              primaryBuildingName="1 號工位 · 大腦中控與 RL 模擬區"
+              buildingTitle={activeBayObj ? `${activeBayObj.code} · ${activeBayObj.title}` : "機器人全端工廠"}
+              dueReviewCount={totalDueReviews}
+              talkedToMentor={masterWalkState === "arrived"}
+              stageCleared={completedDcStageIds.some((id) => id.startsWith("rob-"))}
+              onWalkIntoBuilding={() => {
+                setOverlay("none");
+                setSelectedBayId("bay-r1-brain");
+              }}
+              onOpenReview={() => setOverlay("review")}
+              onOpenDialogue={() => {
+                setOverlay("none");
+                setSelectedBayId("bay-r1-brain");
+              }}
+              onClose={() => setOverlay("none")}
+            />
+          )}
+        </main>
+      );
+    }
+  
+    if (view === "datacenter") {
+      const selectedBay = selectedBayId ? dcBays.find((b) => b.id === selectedBayId) ?? null : null;
+      const activeBayObj = activeBayId ? dcBays.find((b) => b.id === activeBayId) ?? null : null;
+      return (
+        <main className="modular-stage" aria-label="超級運算機房">
+          <div className="modular-canvas-host" ref={dcHostRef} aria-label="超級運算機房 3D 場景" />
+  
+          {/* Top-left: Lore Crisp Hairline Back-to-Street + Location Readout (ZERO ugly text tabs!) */}
+          <div className="hud-top-left">
+            <button
+              type="button"
+              className="hud-btn hud-btn-quiet"
+              onClick={() => exitToStreetFrom("datacenter")}
+            >
+              ← 學院大道
+            </button>
+  
+            <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+              <span className="hud-loc-primary">超級運算機房</span>
+            </header>
+            {objectiveHint}
+          </div>
+  
+          {/* Top-right: Same clean RPG bar */}
+          <div className="hud-top-actions">
+            <button
+              type="button"
+              className="hud-btn"
+              aria-expanded={overlay === "quest"}
+              onClick={() => toggleOverlay("quest")}
+            >
+              任務
+            </button>
+            <button
+              type="button"
+              className="hud-btn"
+              aria-expanded={overlay === "review"}
+              onClick={() => toggleOverlay("review")}
+            >
+              複習
+            </button>
+            <button
+              type="button"
+              className="hud-btn"
+              aria-expanded={overlay === "inventory"}
+              onClick={() => toggleOverlay("inventory")}
+            >
+              背包
+            </button>
+            <button
+              type="button"
+              className="hud-btn"
+              aria-expanded={overlay === "manual"}
+              onClick={() => toggleOverlay("manual")}
+            >
+              手冊
+            </button>
+            <span className="hud-divider" aria-hidden="true" />
+            <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+              {darkMode ? "切換淺色" : "切換深色"}
+            </button>
+          </div>
+  
+          {!selectedBay && proximityHud}
+  
+          {/* Right-Docked Bay Incident & Hands-On Cluster Terminal Drawer */}
+          {selectedBay && overlay === "none" && (
+            <BayMissionDrawer
+              bay={selectedBay}
+              completedStageIds={completedDcStageIds}
+              activeMissionId={selectedMissionId}
+              masterWalkState={masterWalkState}
+              arrivedMasterName={arrivedMasterName}
+              progress={diagnosis}
+              onProgress={(stageId, next) => setDiagnosis((p) => ({ ...p, [stageId]: next }))}
+              onSelectMission={(stageId) => setSelectedMissionId(stageId)}
+              onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
+              onOpenLecture={(topicId) => handleOpenLecture(topicId)}
+              onCompleteMission={handleCompleteDcMission}
+              onClose={() => {
+                loreVoice.stop();
+                setSelectedBayId(null);
+              }}
+            />
+          )}
+  
+  
+  
+  
+  
+          {overlay === "echo" && (
+            <EchoCompanionModal
+              primaryBuildingName="A 區 · 控制平面叢集"
+              buildingTitle={activeBayObj ? `${activeBayObj.code} · ${activeBayObj.title}` : "超級運算機房"}
+              dueReviewCount={totalDueReviews}
+              talkedToMentor={masterWalkState === "arrived"}
+              stageCleared={completedDcStageIds.length > 0}
+              onWalkIntoBuilding={() => {
+                setOverlay("none");
+                dcSceneRef.current?.walkToBay("bay-a-control");
+              }}
+              onOpenReview={() => setOverlay("review")}
+              onOpenDialogue={() => {
+                setOverlay("none");
+                setSelectedBayId("bay-a-control");
+              }}
+              onClose={() => setOverlay("none")}
+            />
+          )}
+        </main>
+      );
+    }
+  
+    const fixtureDescription = (() => {
+      if (!selectedFixture) return "";
+      if (!isRobotics && !dynamicBuildingStage && selectedFixture.role === "worker-cluster") {
+        return stageCleared
+          ? "兩座工作節點皆已恢復穩定，正承接控制平面派發的工作負載。"
+          : "右側第二座工作節點正在發出紅燈警示，可點擊導師或前往中央全息操作台排查。";
+      }
+      return selectedFixture.summaryZh;
+    })();
+  
+    const activeNode =
+      completedStepIdx > 0 ? steps[Math.min(completedStepIdx - 1, steps.length - 1)].activeNode : null;
+  
     return (
-      <main className="modular-stage" aria-label={location}>
-        <div className="modular-canvas-host" ref={inHall ? templateHostRef : streetHostRef} aria-label={`${location} 3D 場景`} />
-
+      <main className="modular-stage">
+        <div className="modular-canvas-host" ref={hostRef} aria-label="模組化數位學院 3D 場景" />
+  
+        {/* Top-left: Return to Academy Map + pure hairline location readout */}
         <div className="hud-top-left">
           <button
             type="button"
             className="hud-btn hud-btn-quiet"
             onClick={() => {
-              if (inHall) return exitToStreetFrom("template");
               setOverlay("none");
               setView("map");
             }}
           >
-            {inHall ? "← 學院大道" : "← 學院地圖"}
+            ← 學院地圖
           </button>
           <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-            <span className="hud-loc-primary">{location}</span>
-            {!inHall && activeDistrict && (
+            <span className="hud-loc-primary">{activeDistrict?.title ?? blueprint?.title ?? "Kubernetes 容器調度"}</span>
+            {buildingTitle && (
               <>
                 <span className="hud-sep">·</span>
-                <span className="hud-loc-sub">{activeDistrict.title}</span>
+                <span className="hud-loc-sub">{buildingTitle}</span>
               </>
             )}
           </header>
-          {objectiveHint}
         </div>
-
-        <div className="hud-top-actions">
-          <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
-            任務
-          </button>
-          <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
-            複習
-          </button>
-          <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
-            背包
-          </button>
-          <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
-            手冊
-          </button>
-          <span className="hud-divider" aria-hidden="true" />
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
-            {darkMode ? "切換淺色" : "切換深色"}
-          </button>
-        </div>
-
-        {(!inHall || !selectedStation) && proximityHud}
-        {inHall && selectedStation && overlay === "none" && (
-          <aside className="bay-mission-drawer lore-reticle-panel station-study-drawer"
-            aria-label={`${selectedStation.code} ${selectedStation.title} 研討`}>
-            <div className="bay-drawer-head" style={{ borderLeftColor: coursePlan.accentHex }}>
-              <h2 className="bay-drawer-title">{selectedStation.code} · {selectedStation.title}</h2>
-              <button type="button" className="icon-close" aria-label="關閉" onClick={() => selectStation(null)}>×</button>
-            </div>
-            <div className="station-brief">
-              <div>
-                <strong>{selectedStation.npcName}</strong>
-                <button type="button" className="sub-pill" onClick={() => void loreVoice.speak(selectedStation.prompt, "tpl-scholar")}>
-                  朗讀
-                </button>
-              </div>
-              <small>{selectedStation.npcRole}</small>
-              <p>{selectedStation.prompt}</p>
-            </div>
-            <div className="bay-steps-stack" role="group" aria-label="研討驗證步驟">
-              {selectedStation.steps.map((step, i) => (
-                <button key={step.id} type="button" className="bay-step-btn" disabled={i !== stationSteps}
-                  aria-pressed={i < stationSteps}
-                  onClick={() => setStationStepProgressByStage(prev => ({ ...prev, [stationProgressKey]: i + 1 }))}>
-                  <span aria-hidden="true">{i < stationSteps ? "✓" : "○"}</span>
-                  {step.label}
-                </button>
-              ))}
-            </div>
-            <output aria-live="polite">{selectedStation.steps[stationSteps - 1]?.output}</output>
-            <div className="bay-drawer-footer">
-              <button type="button" className="secondary-btn" onClick={() => handleOpenLecture(selectedStation.lectureTopicId)}>
-                前往數位講堂精讀
-              </button>
-              {stationSteps === selectedStation.steps.length && (
-                <button type="button" className="primary-btn bay-primary-full" disabled={stationDone} onClick={completeStation}>
-                  {stationDone ? "已完成本站研討" : "完成本站研討"}
-                </button>
-              )}
-            </div>
-          </aside>
-        )}
-
-        {overlay === "quest" && (
-          <QuestPanel
-            quests={quests}
-            onClose={() => setOverlay("none")}
-            onExecuteAction={handleQuestAction}
-          />
-        )}
-
-        {overlay === "review" && activeDistrict && (
-          <ReviewLorePanel
-            districtId={activeDistrict.id}
-            districtTitle={inHall ? coursePlan.title : "Lore 學院大道 · 綜合複習"}
-            stageTitles={(inHall ? coursePlan.templateStations : DATACENTER_MISSIONS).map((m) => ({ stageId: m.stageId, title: m.title }))}
-            reviewedCardIds={reviewedCardIds}
-            tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
-            chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
-            paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
-            evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
-            onRateCard={handleRateReviewCard}
-            onSaveChronPlan={(plan) =>
-              setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
-            }
-            onExportPaperDone={() =>
-              setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-            }
-            onChangeEvoStatus={(status) =>
-              setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
-            }
-            onSolveTripleLock={() =>
-              setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-            }
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "inventory" && (
-          <InventoryPanel
-            ownedItemIds={ownedItemIds}
-            equippedCyberware={equippedCyberware}
-            thoughtSlots={thoughtSlots}
-            internalizeProgress={internalizeProgress}
-            equippedOutfitId={equippedOutfitId}
-            socraticCount={socraticCount}
-            onToggleCyberware={() => setEquippedCyberware((v) => !v)}
-            onUseSocraticLens={inHall ? () => {
-              if (socraticCount <= 0) return;
-              setSocraticCount(count => count - 1);
-              briefScholar();
-            } : handleUseSocraticLens}
-            onAssignThoughtSlot={(idx, itemId) =>
-              setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
-            }
-            onSelectOutfit={setEquippedOutfitId}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "manual" && (
-          <ManualPanel
-            districtTitle={inHall ? coursePlan.title : "Lore 學院 · 實戰手冊"}
-            darkMode={darkMode}
-            entries={inHall ? coursePlan.templateStations.map(st => ({
-              termId: st.stageId, title: st.title, summary: st.prompt, keyRelation: st.npcRole, unlockedByDefault: true,
-            })) : manualEntries}
-            decodedTermIds={decodedTerms}
-            farBridges={inHall ? [] : farBridges}
-            marginNote={marginNotes[districtId] ?? ""}
-            onChangeMarginNote={handleChangeMarginNote}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "echo" && (
-          <EchoCompanionModal
-            primaryBuildingName={echoDestination === "template" ? coursePlan.templateFacilityTitle ?? "學科實驗館" : FACILITY_TITLES[echoDestination]}
-            studyHint={inHall ? resolvedObjective.allMainCleared ? "所有研討站都完成了，可以回顧筆記或複習。" :
-              `前往「${nextStation?.title}」，與 ${nextStation?.npcName} 一起完成三個驗證步驟。` : undefined}
-            buildingTitle={inHall ? location : null}
-            dueReviewCount={totalDueReviews}
-            talkedToMentor={masterWalkState === "arrived"}
-            stageCleared={completedDcStageIds.length > 0}
-            onWalkIntoBuilding={followEcho}
-            onOpenReview={() => setOverlay("review")}
-            onOpenDialogue={inHall ? briefScholar : followEcho}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-      </main>
-    );
-  }
-
-  if (view === "lecture") {
-    const boardTopic = lectureTopicId === "math-transformer-attention" ? "math-llm-attention" : lectureTopicId;
-    const nearProf = nearProfessorId
-      ? LECTURE_PROFESSORS.find((p) => p.id === nearProfessorId) ?? null
-      : null;
-
-    return (
-      <main className="modular-stage" aria-label="數位講堂">
-        <div
-          className="modular-canvas-host"
-          ref={lectureHostRef}
-          aria-label="數位講堂 3D 階梯教室"
-          style={lectureFocused ? { visibility: "hidden", pointerEvents: "none" } : undefined}
-        />
-
-        {!lectureFocused && (
-          <>
-            <div className="hud-top-left">
-              <button
-                type="button"
-                className="hud-btn hud-btn-quiet"
-                onClick={() => exitToStreetFrom("lecture")}
-              >
-                ← 學院大道
-              </button>
-              <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-                <span className="hud-loc-primary">數位講堂</span>
-              </header>
-              {objectiveHint}
-            </div>
-
-            <div className="hud-top-actions">
-              <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setLectureFocused(true)}>
-                聚焦黑板上課
-              </button>
-              <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
-                任務
-              </button>
-              <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
-                複習
-              </button>
-              <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
-                背包
-              </button>
-              <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
-                手冊
-              </button>
-              <span className="hud-divider" aria-hidden="true" />
-              <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
-                {darkMode ? "切換淺色" : "切換深色"}
-              </button>
-            </div>
-
-            {proximityHud}
-
-            {overlay === "quest" && (
-              <QuestPanel
-                quests={quests}
-                onClose={() => setOverlay("none")}
-                onExecuteAction={handleQuestAction}
-              />
-            )}
-
-            {overlay === "review" && activeDistrict && (
-              <ReviewLorePanel
-                districtId={activeDistrict.id}
-                districtTitle="數位講堂 · 綜合複習"
-                stageTitles={DATACENTER_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
-                reviewedCardIds={reviewedCardIds}
-                tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
-                chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
-                paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
-                evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
-                onRateCard={handleRateReviewCard}
-                onSaveChronPlan={(plan) =>
-                  setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
-                }
-                onExportPaperDone={() =>
-                  setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-                }
-                onChangeEvoStatus={(status) =>
-                  setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
-                }
-                onSolveTripleLock={() =>
-                  setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-                }
-                onClose={() => setOverlay("none")}
-              />
-            )}
-
-            {overlay === "inventory" && (
-              <InventoryPanel
-                ownedItemIds={ownedItemIds}
-                equippedCyberware={equippedCyberware}
-                thoughtSlots={thoughtSlots}
-                internalizeProgress={internalizeProgress}
-                equippedOutfitId={equippedOutfitId}
-                socraticCount={socraticCount}
-                onToggleCyberware={() => setEquippedCyberware((v) => !v)}
-                onUseSocraticLens={handleUseSocraticLens}
-                onAssignThoughtSlot={(idx, itemId) =>
-                  setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
-                }
-                onSelectOutfit={(id) => {
-                  setEquippedOutfitId(id);
-                  lectureSceneRef.current?.applyOutfitAccent(id);
-                }}
-                onClose={() => setOverlay("none")}
-              />
-            )}
-
-            {overlay === "manual" && (
-              <ManualPanel
-                districtTitle="數位講堂 · 實戰手冊"
-                darkMode={darkMode}
-                entries={manualEntries}
-                decodedTermIds={decodedTerms}
-                farBridges={farBridges}
-                marginNote={marginNotes[districtId] ?? ""}
-                onChangeMarginNote={handleChangeMarginNote}
-                onClose={() => setOverlay("none")}
-              />
-            )}
-
-            {overlay === "echo" && (
-              <EchoCompanionModal
-                primaryBuildingName="數位講堂 · 雙黑板講台"
-                buildingTitle={nearProf ? `數位講堂 · ${nearProf.name}` : "數位講堂"}
-                dueReviewCount={totalDueReviews}
-                talkedToMentor={talkedToMentor}
-                stageCleared={completedDcStageIds.length > 0}
-                onWalkIntoBuilding={() => {
-                  setOverlay("none");
-                  lectureSceneRef.current?.walkToPodium("kelsey");
-                }}
-                onOpenReview={() => setOverlay("review")}
-                onOpenDialogue={() => {
-                  setOverlay("none");
-                  setLectureFocused(true);
-                }}
-                onClose={() => setOverlay("none")}
-              />
-            )}
-          </>
-        )}
-
-        <div
-          className="lecture-focus-overlay"
-          style={{ display: lectureFocused ? "flex" : "none" }}
-          aria-hidden={!lectureFocused}
-        >
-          <DigitalLectureBoard
-            initialTopicId={boardTopic}
-            topicRequest={{ topicId: boardTopic, seq: lectureTopicSeq }}
-            visible={lectureFocused}
-            darkMode={darkMode}
-            onToggleTheme={() => setDarkMode((v) => !v)}
-            returnLabel={
-              lectureReturnView === "street"
-                ? "回到數位講堂"
-                : lectureReturnView === "homebase"
-                  ? "返回主角的家"
-                  : lectureReturnView === "robotics"
-                    ? "返回機器人工廠"
-                    : lectureReturnView === "template" ? "返回研討站" : "返回機櫃繼續實戰"
-            }
-            secondaryBackLabel={lectureReturnView === "street" ? "離開至學院大道" : "進入 3D 教室"}
-            onSecondaryBack={() => {
-              if (lectureReturnView === "street") {
-                setLectureFocused(false);
-                exitToStreetFrom("lecture");
-              } else {
-                setLectureReturnView("street");
-                setLectureFocused(false);
-              }
-            }}
-            onActiveLectureChange={(meta) => {
-              setLectureTopicId(meta.topicId);
-              lectureSceneRef.current?.setActiveLecturePreview(meta);
-            }}
-            onCompleteCourse={handleCompleteLecture}
-            onReturnToBay={() => {
-              if (lectureReturnView === "street") {
-                setLectureFocused(false);
-              } else {
-                setLectureFocused(false);
-                setView(lectureReturnView === "template" || lectureReturnView === "homebase" ||
-                  lectureReturnView === "robotics" ? lectureReturnView : "datacenter");
-              }
-            }}
-          />
-        </div>
-      </main>
-    );
-  }
-
-  if (view === "homebase") {
-    return (
-      <HomeBaseView
-        darkMode={darkMode}
-        equippedOutfitId={equippedOutfitId}
-        completedStageCount={completedDcStageIds.length}
-        totalStageCount={DATACENTER_MISSIONS.length + ROBOTICS_MISSIONS.length}
-        dueReviewCount={totalDueReviews}
-        onSelectOutfit={(id) => setEquippedOutfitId(id)}
-        onOpenReview={() => {
-          setView("datacenter");
-          setOverlay("review");
-        }}
-        onOpenManual={() => {
-          setView("datacenter");
-          setOverlay("manual");
-        }}
-        onOpenInventory={() => {
-          setView("datacenter");
-          setOverlay("inventory");
-        }}
-        onGoDataCenter={() => setView("datacenter")}
-        onGoRobotics={() => {
-          setSelectedBayId(null);
-          setMasterWalkState("idle");
-          setArrivedMasterName(null);
-          setView("robotics");
-        }}
-        onGoLecture={() => handleOpenLecture(lectureTopicId, false)}
-        onGoStreet={() => exitToStreetFrom("homebase")}
-        onGoMap={() => setView("map")}
-        onToggleTheme={() => setDarkMode((v) => !v)}
-      />
-    );
-  }
-
-  if (view === "robotics") {
-    const selectedBay = selectedBayId ? robBays.find((b) => b.id === selectedBayId) ?? null : null;
-    const activeBayObj = activeBayId ? robBays.find((b) => b.id === activeBayId) ?? null : null;
-    return (
-      <main className="modular-stage" aria-label="機器人全端工廠">
-        <div className="modular-canvas-host" ref={robHostRef} aria-label="機器人全端工廠 3D 場景" />
-
-        <div className="hud-top-left">
-          <button
-            type="button"
-            className="hud-btn hud-btn-quiet"
-            onClick={() => exitToStreetFrom("robotics")}
-          >
-            ← 學院大道
-          </button>
-
-          <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-            <span className="hud-loc-primary">機器人全端工廠</span>
-          </header>
-          {objectiveHint}
-        </div>
-
-        <div className="hud-top-actions">
-          <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
-            任務
-          </button>
-          <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
-            複習
-          </button>
-          <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
-            背包
-          </button>
-          <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
-            手冊
-          </button>
-          <span className="hud-divider" aria-hidden="true" />
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
-            {darkMode ? "切換淺色" : "切換深色"}
-          </button>
-        </div>
-
-        {!selectedBay && proximityHud}
-
-        {selectedBay && overlay === "none" && (
-          <BayMissionDrawer
-            bay={selectedBay}
-            missions={getRoboticsMissionsForBay(selectedBay.id)}
-            npcs={ROBOTICS_NPCS}
-            completedStageIds={completedDcStageIds}
-            activeMissionId={selectedMissionId}
-            masterWalkState={masterWalkState}
-            arrivedMasterName={arrivedMasterName}
-            stepProgressByStage={bayStepProgressByStage}
-            terminalLogByStage={bayTerminalLogByStage}
-            onUpdateStageProgress={(stageId, nextStepCount, log) => {
-              setBayStepProgressByStage((p) => ({ ...p, [stageId]: nextStepCount }));
-              setBayTerminalLogByStage((p) => ({ ...p, [stageId]: log }));
-            }}
-            onSelectMission={(stageId) => setSelectedMissionId(stageId)}
-            onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
-            onOpenLecture={(topicId) => handleOpenLecture(topicId)}
-            onCompleteMission={handleCompleteDcMission}
-            onClose={() => {
-              loreVoice.stop();
-              setSelectedBayId(null);
-            }}
-          />
-        )}
-
-        {overlay === "quest" && (
-          <QuestPanel
-            quests={quests}
-            onClose={() => setOverlay("none")}
-            onExecuteAction={handleQuestAction}
-          />
-        )}
-
-        {overlay === "review" && activeDistrict && (
-          <ReviewLorePanel
-            districtId="robotics-control"
-            districtTitle="機器人全端工廠 · 控制與力學"
-            stageTitles={ROBOTICS_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
-            reviewedCardIds={reviewedCardIds}
-            tripleLockSolved={Boolean(tripleLockSolvedByDistrict["robotics-control"])}
-            chronPlan={chronPlanByDistrict["robotics-control"] ?? null}
-            paperExported={Boolean(paperExportedByDistrict["robotics-control"])}
-            evoStatus={evoStatusByDistrict["robotics-control"] ?? "pending"}
-            onRateCard={handleRateReviewCard}
-            onSaveChronPlan={(plan) =>
-              setChronPlanByDistrict((prev) => ({ ...prev, "robotics-control": plan }))
-            }
-            onExportPaperDone={() =>
-              setPaperExportedByDistrict((prev) => ({ ...prev, "robotics-control": true }))
-            }
-            onChangeEvoStatus={(status) =>
-              setEvoStatusByDistrict((prev) => ({ ...prev, "robotics-control": status }))
-            }
-            onSolveTripleLock={() =>
-              setTripleLockSolvedByDistrict((prev) => ({ ...prev, "robotics-control": true }))
-            }
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "inventory" && (
-          <InventoryPanel
-            ownedItemIds={ownedItemIds}
-            equippedCyberware={equippedCyberware}
-            thoughtSlots={thoughtSlots}
-            internalizeProgress={internalizeProgress}
-            equippedOutfitId={equippedOutfitId}
-            socraticCount={socraticCount}
-            onToggleCyberware={() => setEquippedCyberware((v) => !v)}
-            onUseSocraticLens={handleUseSocraticLens}
-            onAssignThoughtSlot={(idx, itemId) =>
-              setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
-            }
-            onSelectOutfit={(id) => {
-              setEquippedOutfitId(id);
-              const found = PROFESSION_OUTFITS.find((o) => o.id === id);
-              if (found) robSceneRef.current?.applyOutfitAccent(found.id, found.accentHex);
-            }}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "manual" && (
-          <ManualPanel
-            districtTitle="機器人全端工廠 · 實戰手冊"
-            darkMode={darkMode}
-            entries={DISTRICT_MANUAL_ENTRIES["robotics-control"] ?? manualEntries}
-            decodedTermIds={decodedTerms}
-            farBridges={DISTRICT_FAR_BRIDGES["robotics-control"] ?? farBridges}
-            marginNote={marginNotes["robotics-control"] ?? ""}
-            onChangeMarginNote={handleChangeMarginNote}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "echo" && (
-          <EchoCompanionModal
-            primaryBuildingName="1 號工位 · 大腦中控與 RL 模擬區"
-            buildingTitle={activeBayObj ? `${activeBayObj.code} · ${activeBayObj.title}` : "機器人全端工廠"}
-            dueReviewCount={totalDueReviews}
-            talkedToMentor={masterWalkState === "arrived"}
-            stageCleared={completedDcStageIds.some((id) => id.startsWith("rob-"))}
-            onWalkIntoBuilding={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-r1-brain");
-            }}
-            onOpenReview={() => setOverlay("review")}
-            onOpenDialogue={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-r1-brain");
-            }}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-      </main>
-    );
-  }
-
-  if (view === "datacenter") {
-    const selectedBay = selectedBayId ? dcBays.find((b) => b.id === selectedBayId) ?? null : null;
-    const activeBayObj = activeBayId ? dcBays.find((b) => b.id === activeBayId) ?? null : null;
-    return (
-      <main className="modular-stage" aria-label="超級運算機房">
-        <div className="modular-canvas-host" ref={dcHostRef} aria-label="超級運算機房 3D 場景" />
-
-        {/* Top-left: Lore Crisp Hairline Back-to-Street + Location Readout (ZERO ugly text tabs!) */}
-        <div className="hud-top-left">
-          <button
-            type="button"
-            className="hud-btn hud-btn-quiet"
-            onClick={() => exitToStreetFrom("datacenter")}
-          >
-            ← 學院大道
-          </button>
-
-          <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-            <span className="hud-loc-primary">超級運算機房</span>
-          </header>
-          {objectiveHint}
-        </div>
-
-        {/* Top-right: Same clean RPG bar */}
+  
+        {/* Top-right: Clean RPG bar — NO awkward dev "切換場景" dropdown! */}
         <div className="hud-top-actions">
           <button
             type="button"
@@ -2117,470 +2280,201 @@ export function ModularApp() {
             {darkMode ? "切換淺色" : "切換深色"}
           </button>
         </div>
-
-        {!selectedBay && proximityHud}
-
-        {/* Right-Docked Bay Incident & Hands-On Cluster Terminal Drawer */}
-        {selectedBay && overlay === "none" && (
-          <BayMissionDrawer
-            bay={selectedBay}
-            completedStageIds={completedDcStageIds}
-            activeMissionId={selectedMissionId}
-            masterWalkState={masterWalkState}
-            arrivedMasterName={arrivedMasterName}
-            stepProgressByStage={bayStepProgressByStage}
-            terminalLogByStage={bayTerminalLogByStage}
-            onUpdateStageProgress={(stageId, nextStepCount, log) => {
-              setBayStepProgressByStage((p) => ({ ...p, [stageId]: nextStepCount }));
-              setBayTerminalLogByStage((p) => ({ ...p, [stageId]: log }));
-            }}
-            onSelectMission={(stageId) => setSelectedMissionId(stageId)}
-            onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
-            onOpenLecture={(topicId) => handleOpenLecture(topicId)}
-            onCompleteMission={handleCompleteDcMission}
-            onClose={() => {
-              loreVoice.stop();
-              setSelectedBayId(null);
-            }}
-          />
-        )}
-
-        {/* Shared RPG Drawers inside Data Center */}
-        {overlay === "quest" && (
-          <QuestPanel
-            quests={quests}
+  
+  
+  
+  
+  
+        {/* Constrained-Branch NPC Dialogue Modal */}
+        {overlay === "dialogue" && (
+          <NpcDialogueModal
+            scenario={dialogueScenario}
+            pickedOptionId={pickedOptionByKey[activeStageKey] ?? null}
+            onSelectOption={handleNpcOption}
             onClose={() => setOverlay("none")}
-            onExecuteAction={handleQuestAction}
+            onOpenConsole={() => setOverlay("console")}
           />
         )}
-
-        {overlay === "review" && activeDistrict && (
-          <ReviewLorePanel
-            districtId={activeDistrict.id}
-            districtTitle="超級運算機房 · K8s 與 KubeRay"
-            stageTitles={DATACENTER_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
-            reviewedCardIds={reviewedCardIds}
-            tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
-            chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
-            paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
-            evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
-            onRateCard={handleRateReviewCard}
-            onSaveChronPlan={(plan) =>
-              setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
-            }
-            onExportPaperDone={() =>
-              setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-            }
-            onChangeEvoStatus={(status) =>
-              setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
-            }
-            onSolveTripleLock={() =>
-              setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-            }
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "inventory" && (
-          <InventoryPanel
-            ownedItemIds={ownedItemIds}
-            equippedCyberware={equippedCyberware}
-            thoughtSlots={thoughtSlots}
-            internalizeProgress={internalizeProgress}
-            equippedOutfitId={equippedOutfitId}
-            socraticCount={socraticCount}
-            onToggleCyberware={() => setEquippedCyberware((v) => !v)}
-            onUseSocraticLens={handleUseSocraticLens}
-            onAssignThoughtSlot={(idx, itemId) =>
-              setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
-            }
-            onSelectOutfit={(id) => {
-              setEquippedOutfitId(id);
-              dcSceneRef.current?.applyOutfitAccent(id);
-            }}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
-        {overlay === "manual" && (
-          <ManualPanel
-            districtTitle="超級運算機房 · 實戰手冊"
-            darkMode={darkMode}
-            entries={manualEntries}
-            decodedTermIds={decodedTerms}
-            farBridges={farBridges}
-            marginNote={marginNotes[districtId] ?? ""}
-            onChangeMarginNote={handleChangeMarginNote}
-            onClose={() => setOverlay("none")}
-          />
-        )}
-
+  
+        {/* Echo Companion Modal (triggered by clicking 3D Echo!) */}
         {overlay === "echo" && (
           <EchoCompanionModal
-            primaryBuildingName="A 區 · 控制平面叢集"
-            buildingTitle={activeBayObj ? `${activeBayObj.code} · ${activeBayObj.title}` : "超級運算機房"}
+            primaryBuildingName={primaryBuildingName}
+            buildingTitle={buildingTitle}
             dueReviewCount={totalDueReviews}
-            talkedToMentor={masterWalkState === "arrived"}
-            stageCleared={completedDcStageIds.length > 0}
+            talkedToMentor={talkedToMentor}
+            stageCleared={stageCleared}
             onWalkIntoBuilding={() => {
               setOverlay("none");
-              dcSceneRef.current?.walkToBay("bay-a-control");
+              sceneRef.current?.walkToBuilding(0);
             }}
             onOpenReview={() => setOverlay("review")}
-            onOpenDialogue={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-a-control");
-            }}
+            onOpenDialogue={() => setOverlay("dialogue")}
             onClose={() => setOverlay("none")}
           />
+        )}
+  
+        {/* Quiet bottom-right inspection card */}
+        {selectedFixture && overlay === "none" && !pendingReward && (
+          <section
+            className="fixture-card"
+            aria-label={selectedFixture.title}
+            style={selectedAccent ? { borderLeftColor: selectedAccent } : undefined}
+          >
+            <div className="fixture-card-head">
+              <h2 className="fixture-title">{selectedFixture.title}</h2>
+              <button
+                type="button"
+                className="icon-close"
+                aria-label="關閉"
+                onClick={() => sceneRef.current?.selectFixtureById(null)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="fixture-desc">{fixtureDescription}</p>
+            <div className="fixture-action-row">
+              {selectedFixture.role === "holo-console" && (
+                <button type="button" className="fixture-action" onClick={() => setOverlay("console")}>
+                  開啟操作台
+                </button>
+              )}
+              <button type="button" className="secondary-btn" onClick={() => setOverlay("dialogue")}>
+                請教導師
+              </button>
+            </div>
+          </section>
+        )}
+  
+        {/* Post-Clear Collectible Reward Card */}
+        {pendingReward && overlay === "none" && (
+          <section className="reward-card" aria-label="獲得道具">
+            <img className="reward-img" src={pendingReward.image} alt={pendingReward.name} />
+            <div className="reward-body">
+              <h2 className="fixture-title">{pendingReward.name}</h2>
+              <p className="fixture-desc">{pendingReward.note}</p>
+              <button type="button" className="fixture-action" onClick={claimReward}>
+                收進背包
+              </button>
+            </div>
+          </section>
+        )}
+  
+        {/* Playable 3-Step Tactical Dispatch / Robotics Console */}
+        {overlay === "console" && (
+          <section className="console-sheet" aria-label="全息操作台">
+            <div className="console-head">
+              <div className="console-title-wrap">
+                <h2>
+                  {dynamicBuildingStage
+                    ? `${dynamicBuildingStage.buildingTitle} · ${dynamicBuildingStage.stageTitle}`
+                    : buildingTitle
+                      ? `${buildingTitle} · 全息操作台`
+                      : "全息操作台"}
+                </h2>
+                <span className="console-mode-tag">
+                  {equippedCyberware ? "認知義體輔助中" : "裸考精通模式"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="icon-close"
+                aria-label="關閉操作台"
+                onClick={() => setOverlay("none")}
+              >
+                ×
+              </button>
+            </div>
+  
+            <div className="console-grid">
+              <div className="console-diagram">
+                {isRobotics ? (
+                  <div className="console-diagram-row">
+                    <div className={`diag-box${activeNode === "control" || activeNode === "both" ? " active" : ""}`}>
+                      目標軌跡與正運動學
+                    </div>
+                    <span>→</span>
+                    <div className="diag-workers">
+                      <div className={`diag-box${activeNode === "both" ? " active" : ""}`}>
+                        PD 微分阻尼控制器
+                      </div>
+                      <div
+                        className={`diag-box${
+                          completedStepIdx >= 3 ? " recovered" : completedStepIdx >= 1 ? " active" : ""
+                        }`}
+                      >
+                        {completedStepIdx >= 3 ? "重力前饋＋力矩限幅（已穩定）" : "關節馬達輸出（待補償）"}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="console-diagram-row">
+                    <div className={`diag-box${activeNode === "control" || activeNode === "both" ? " active" : ""}`}>
+                      控制平面
+                    </div>
+                    <span>→</span>
+                    <div className="diag-workers">
+                      <div className={`diag-box${activeNode === "workers" || activeNode === "both" ? " active" : ""}`}>
+                        工作節點 1
+                      </div>
+                      <div
+                        className={`diag-box${
+                          completedStepIdx >= 3 ? " recovered" : completedStepIdx >= 1 ? " fault" : ""
+                        }`}
+                      >
+                        {completedStepIdx >= 3
+                          ? "工作節點 2（已恢復）"
+                          : completedStepIdx >= 2
+                            ? "工作節點 2（已隔離）"
+                            : "工作節點 2（異常）"}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+  
+              <div className="console-term">
+                <pre className="console-output">{terminalText}</pre>
+              </div>
+            </div>
+  
+            <div className="console-footer">
+              <div className="hand-cards" role="group" aria-label="排查指令">
+                {steps.map((step, idx) => (
+                  <button
+                    key={step.id}
+                    type="button"
+                    className="hand-card"
+                    aria-pressed={idx < completedStepIdx}
+                    onClick={() => handleStepClick(idx)}
+                  >
+                    {step.label}
+                  </button>
+                ))}
+              </div>
+  
+              <div className="console-footer-right">
+                {equippedCyberware && completedStepIdx < steps.length && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() =>
+                      setTerminalText(`【義體提示】\n${steps[completedStepIdx].socraticQuestion}`)
+                    }
+                  >
+                    查看引導提問
+                  </button>
+                )}
+                {completedStepIdx >= steps.length && (
+                  <button type="button" className="fixture-action" onClick={finishStage}>
+                    完成並接通光纖
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
         )}
       </main>
     );
   }
-
-  const fixtureDescription = (() => {
-    if (!selectedFixture) return "";
-    if (!isRobotics && !dynamicBuildingStage && selectedFixture.role === "worker-cluster") {
-      return stageCleared
-        ? "兩座工作節點皆已恢復穩定，正承接控制平面派發的工作負載。"
-        : "右側第二座工作節點正在發出紅燈警示，可點擊導師或前往中央全息操作台排查。";
-    }
-    return selectedFixture.summaryZh;
-  })();
-
-  const activeNode =
-    completedStepIdx > 0 ? steps[Math.min(completedStepIdx - 1, steps.length - 1)].activeNode : null;
-
-  return (
-    <main className="modular-stage">
-      <div className="modular-canvas-host" ref={hostRef} aria-label="模組化數位學院 3D 場景" />
-
-      {/* Top-left: Return to Academy Map + pure hairline location readout */}
-      <div className="hud-top-left">
-        <button
-          type="button"
-          className="hud-btn hud-btn-quiet"
-          onClick={() => {
-            setOverlay("none");
-            setView("map");
-          }}
-        >
-          ← 學院地圖
-        </button>
-        <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-          <span className="hud-loc-primary">{activeDistrict?.title ?? blueprint?.title ?? "Kubernetes 容器調度"}</span>
-          {buildingTitle && (
-            <>
-              <span className="hud-sep">·</span>
-              <span className="hud-loc-sub">{buildingTitle}</span>
-            </>
-          )}
-        </header>
-      </div>
-
-      {/* Top-right: Clean RPG bar — NO awkward dev "切換場景" dropdown! */}
-      <div className="hud-top-actions">
-        <button
-          type="button"
-          className="hud-btn"
-          aria-expanded={overlay === "quest"}
-          onClick={() => toggleOverlay("quest")}
-        >
-          任務
-        </button>
-        <button
-          type="button"
-          className="hud-btn"
-          aria-expanded={overlay === "review"}
-          onClick={() => toggleOverlay("review")}
-        >
-          複習
-        </button>
-        <button
-          type="button"
-          className="hud-btn"
-          aria-expanded={overlay === "inventory"}
-          onClick={() => toggleOverlay("inventory")}
-        >
-          背包
-        </button>
-        <button
-          type="button"
-          className="hud-btn"
-          aria-expanded={overlay === "manual"}
-          onClick={() => toggleOverlay("manual")}
-        >
-          手冊
-        </button>
-        <span className="hud-divider" aria-hidden="true" />
-        <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
-          {darkMode ? "切換淺色" : "切換深色"}
-        </button>
-      </div>
-
-      {/* Quest Log Drawer */}
-      {overlay === "quest" && (
-        <QuestPanel
-          quests={quests}
-          onClose={() => setOverlay("none")}
-          onExecuteAction={handleQuestAction}
-        />
-      )}
-
-      {/* Review, LEAM Heatmap, Lore Bridge & Rumor Triple-Lock */}
-      {overlay === "review" && activeDistrict && (
-        <ReviewLorePanel
-          districtId={activeDistrict.id}
-          districtTitle={blueprint?.title ?? activeDistrict.title}
-          stageTitles={activeDistrict.buildings.map((b) => ({ stageId: b.stageId, title: b.title }))}
-          reviewedCardIds={reviewedCardIds}
-          tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
-          chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
-          paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
-          evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
-          onRateCard={handleRateReviewCard}
-          onSaveChronPlan={(plan) =>
-            setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
-          }
-          onExportPaperDone={() =>
-            setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-          }
-          onChangeEvoStatus={(status) =>
-            setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
-          }
-          onSolveTripleLock={() =>
-            setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
-          }
-          onClose={() => setOverlay("none")}
-        />
-      )}
-
-      {/* Full 4-Category Inventory + Thought Cabinet + Pack F Profession Outfits */}
-      {overlay === "inventory" && (
-        <InventoryPanel
-          ownedItemIds={ownedItemIds}
-          equippedCyberware={equippedCyberware}
-          thoughtSlots={thoughtSlots}
-          internalizeProgress={internalizeProgress}
-          equippedOutfitId={equippedOutfitId}
-          socraticCount={socraticCount}
-          onToggleCyberware={() => setEquippedCyberware((v) => !v)}
-          onUseSocraticLens={handleUseSocraticLens}
-          onAssignThoughtSlot={(idx, itemId) =>
-            setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
-          }
-          onSelectOutfit={(id) => {
-            setEquippedOutfitId(id);
-            const found = PROFESSION_OUTFITS.find((o) => o.id === id);
-            if (found) sceneRef.current?.applyOutfitAccent(found.id, found.accentHex);
-          }}
-          onClose={() => setOverlay("none")}
-        />
-      )}
-
-      {/* Tunic-Style Progressive Decoded Field Manual */}
-      {overlay === "manual" && (
-        <ManualPanel
-          districtTitle={blueprint?.title ?? activeDistrict?.title ?? "容器調度特區"}
-          darkMode={darkMode}
-          entries={manualEntries}
-          decodedTermIds={decodedTerms}
-          farBridges={farBridges}
-          marginNote={marginNotes[districtId] ?? ""}
-          onChangeMarginNote={handleChangeMarginNote}
-          onClose={() => setOverlay("none")}
-        />
-      )}
-
-      {/* Constrained-Branch NPC Dialogue Modal */}
-      {overlay === "dialogue" && (
-        <NpcDialogueModal
-          scenario={dialogueScenario}
-          pickedOptionId={pickedOptionByKey[activeStageKey] ?? null}
-          onSelectOption={handleNpcOption}
-          onClose={() => setOverlay("none")}
-          onOpenConsole={() => setOverlay("console")}
-        />
-      )}
-
-      {/* Echo Companion Modal (triggered by clicking 3D Echo!) */}
-      {overlay === "echo" && (
-        <EchoCompanionModal
-          primaryBuildingName={primaryBuildingName}
-          buildingTitle={buildingTitle}
-          dueReviewCount={totalDueReviews}
-          talkedToMentor={talkedToMentor}
-          stageCleared={stageCleared}
-          onWalkIntoBuilding={() => {
-            setOverlay("none");
-            sceneRef.current?.walkToBuilding(0);
-          }}
-          onOpenReview={() => setOverlay("review")}
-          onOpenDialogue={() => setOverlay("dialogue")}
-          onClose={() => setOverlay("none")}
-        />
-      )}
-
-      {/* Quiet bottom-right inspection card */}
-      {selectedFixture && overlay === "none" && !pendingReward && (
-        <section
-          className="fixture-card"
-          aria-label={selectedFixture.title}
-          style={selectedAccent ? { borderLeftColor: selectedAccent } : undefined}
-        >
-          <div className="fixture-card-head">
-            <h2 className="fixture-title">{selectedFixture.title}</h2>
-            <button
-              type="button"
-              className="icon-close"
-              aria-label="關閉"
-              onClick={() => sceneRef.current?.selectFixtureById(null)}
-            >
-              ×
-            </button>
-          </div>
-          <p className="fixture-desc">{fixtureDescription}</p>
-          <div className="fixture-action-row">
-            {selectedFixture.role === "holo-console" && (
-              <button type="button" className="fixture-action" onClick={() => setOverlay("console")}>
-                開啟操作台
-              </button>
-            )}
-            <button type="button" className="secondary-btn" onClick={() => setOverlay("dialogue")}>
-              請教導師
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* Post-Clear Collectible Reward Card */}
-      {pendingReward && overlay === "none" && (
-        <section className="reward-card" aria-label="獲得道具">
-          <img className="reward-img" src={pendingReward.image} alt={pendingReward.name} />
-          <div className="reward-body">
-            <h2 className="fixture-title">{pendingReward.name}</h2>
-            <p className="fixture-desc">{pendingReward.note}</p>
-            <button type="button" className="fixture-action" onClick={claimReward}>
-              收進背包
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* Playable 3-Step Tactical Dispatch / Robotics Console */}
-      {overlay === "console" && (
-        <section className="console-sheet" aria-label="全息操作台">
-          <div className="console-head">
-            <div className="console-title-wrap">
-              <h2>
-                {dynamicBuildingStage
-                  ? `${dynamicBuildingStage.buildingTitle} · ${dynamicBuildingStage.stageTitle}`
-                  : buildingTitle
-                    ? `${buildingTitle} · 全息操作台`
-                    : "全息操作台"}
-              </h2>
-              <span className="console-mode-tag">
-                {equippedCyberware ? "認知義體輔助中" : "裸考精通模式"}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="icon-close"
-              aria-label="關閉操作台"
-              onClick={() => setOverlay("none")}
-            >
-              ×
-            </button>
-          </div>
-
-          <div className="console-grid">
-            <div className="console-diagram">
-              {isRobotics ? (
-                <div className="console-diagram-row">
-                  <div className={`diag-box${activeNode === "control" || activeNode === "both" ? " active" : ""}`}>
-                    目標軌跡與正運動學
-                  </div>
-                  <span>→</span>
-                  <div className="diag-workers">
-                    <div className={`diag-box${activeNode === "both" ? " active" : ""}`}>
-                      PD 微分阻尼控制器
-                    </div>
-                    <div
-                      className={`diag-box${
-                        completedStepIdx >= 3 ? " recovered" : completedStepIdx >= 1 ? " active" : ""
-                      }`}
-                    >
-                      {completedStepIdx >= 3 ? "重力前饋＋力矩限幅（已穩定）" : "關節馬達輸出（待補償）"}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="console-diagram-row">
-                  <div className={`diag-box${activeNode === "control" || activeNode === "both" ? " active" : ""}`}>
-                    控制平面
-                  </div>
-                  <span>→</span>
-                  <div className="diag-workers">
-                    <div className={`diag-box${activeNode === "workers" || activeNode === "both" ? " active" : ""}`}>
-                      工作節點 1
-                    </div>
-                    <div
-                      className={`diag-box${
-                        completedStepIdx >= 3 ? " recovered" : completedStepIdx >= 1 ? " fault" : ""
-                      }`}
-                    >
-                      {completedStepIdx >= 3
-                        ? "工作節點 2（已恢復）"
-                        : completedStepIdx >= 2
-                          ? "工作節點 2（已隔離）"
-                          : "工作節點 2（異常）"}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="console-term">
-              <pre className="console-output">{terminalText}</pre>
-            </div>
-          </div>
-
-          <div className="console-footer">
-            <div className="hand-cards" role="group" aria-label="排查指令">
-              {steps.map((step, idx) => (
-                <button
-                  key={step.id}
-                  type="button"
-                  className="hand-card"
-                  aria-pressed={idx < completedStepIdx}
-                  onClick={() => handleStepClick(idx)}
-                >
-                  {step.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="console-footer-right">
-              {equippedCyberware && completedStepIdx < steps.length && (
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() =>
-                    setTerminalText(`【義體提示】\n${steps[completedStepIdx].socraticQuestion}`)
-                  }
-                >
-                  查看引導提問
-                </button>
-              )}
-              {completedStepIdx >= steps.length && (
-                <button type="button" className="fixture-action" onClick={finishStage}>
-                  完成並接通光纖
-                </button>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-    </main>
-  );
 }
