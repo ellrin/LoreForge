@@ -1,0 +1,7 @@
+{
+  "order": "Why this check or subgroup was evaluated, finding with the table or figure reference, its deciding numbers, analytical reading of what it adds to or qualifies about the main result.",
+  "inputs": ["card", "neighbours", "definitions", "limits"],
+  "move": "State why this secondary check was run (from the card question), give the deciding numbers briefly, then spend half the paragraph interpreting what it adds to or qualifies about the main result.",
+  "check": "The paragraph adds something the paragraph before does not say and explains its relation to the main result. Table numbers are not all repeated, only those the claim stands on.",
+  "avoid": "Inventing ungrounded causes. Pure data recitation without reading. Repeating the numbers of the main result. Reciting every cell."
+}

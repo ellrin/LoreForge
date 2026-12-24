@@ -13,6 +13,7 @@ pub(crate) mod recap;
 pub(crate) mod reviewer;
 
 use lore_notation::punct::{self, Guard, ParagraphRange};
+pub use pc_core::draft::oddwords::number_forms;
 use pc_core::profile::Rule;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -53,6 +54,88 @@ pub fn sentence_limit(rules: &[Rule], check: &str) -> Option<usize> {
     rules.iter().find(|r| r.check == check && r.scope == "sentence").and_then(|r| r.threshold.trim().parse().ok())
 }
 
+/// The paper's own material: its references' keys and titles, its notation, its experiment record.
+pub(crate) fn paper_own(ws: &Path, p: &Path) -> String {
+    let mut own = String::new();
+    for r in pc_core::draft::material::refs(ws, p) {
+        own += &format!("\n{} {}", r.key, r.title);
+    }
+    own += &serde_json::to_string(&crate::notation::load(ws, p)).unwrap_or_default();
+    // the experiment record's names (datasets, tools, settings)
+    for e in std::fs::read_dir(pc_core::draft::session::draft_dir(p).join(pc_core::draft::session::RECORDS_DIR)).into_iter().flatten().flatten() {
+        own += &std::fs::read_to_string(e.path()).unwrap_or_default();
+    }
+    own
+}
+
+/// The compounds the author kept, stored with the paper.
+fn coined_kept_file(paper: &Path) -> std::path::PathBuf {
+    pc_core::paper::app_dir(paper).join("coined-ok.json")
+}
+
+pub(crate) fn coined_kept(paper: &Path) -> Vec<String> {
+    std::fs::read_to_string(coined_kept_file(paper)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The author keeps this word: never asked about or marked again in this paper.
+pub(crate) fn keep_coined(paper: &Path, word: &str) -> Result<(), String> {
+    let mut kept = coined_kept(paper);
+    if !kept.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+        kept.push(word.to_string());
+    }
+    let file = coined_kept_file(paper);
+    std::fs::create_dir_all(file.parent().unwrap_or(paper)).map_err(|e| e.to_string())?;
+    pc_core::paper::write_atomic(&file, &serde_json::to_string(&kept).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// The coined compounds of a text of this paper that the author has not kept.
+pub(crate) fn coined(ws: &Path, paper: &Path, text: &str) -> Vec<String> {
+    let kept = coined_kept(paper);
+    let mut found = pc_core::draft::oddwords::coined(text, &paper_own(ws, paper));
+    found.retain(|w| !kept.iter().any(|k| k.eq_ignore_ascii_case(w)));
+    found
+}
+
+/// Every unkept compound of the paper's own pages (common and coined alike), `(place, word)`,
+/// so the author sees every compound highlighted for review.
+pub(crate) fn coined_places(ws: &Path, paper: &Path) -> Vec<(String, String)> {
+    scan_compound_places(ws, paper, pc_core::draft::oddwords::compounds)
+}
+
+/// Only unkept genuinely coined/exaggerated compounds of the paper's own pages, `(place, word)`.
+// Without separating genuinely coined compounds from common ones, preflight fails export on standard terms like `fine-tuning`.
+pub(crate) fn coined_strict_places(ws: &Path, paper: &Path) -> Vec<(String, String)> {
+    scan_compound_places(ws, paper, pc_core::draft::oddwords::coined)
+}
+
+fn scan_compound_places(ws: &Path, paper: &Path, finder: fn(&str, &str) -> Vec<String>) -> Vec<(String, String)> {
+    let (own, kept) = (paper_own(ws, paper), coined_kept(paper));
+    let mut out = vec![];
+    let mut scan = |at: String, text: &str| {
+        // names of people and places are not the paper's wording
+        if ["\\author", "\\affil", "\\address", "\\email"].iter().any(|c| text.contains(c)) {
+            return;
+        }
+        let words = finder(text, &own);
+        out.extend(words.into_iter().filter(|w| !kept.iter().any(|k| k.eq_ignore_ascii_case(w))).map(|w| (at.clone(), w)));
+    };
+    let main = pc_core::open::main_file(paper);
+    let body = std::fs::read_to_string(&main).unwrap_or_default();
+    let body = body.split_once("\\begin{document}").map_or("", |x| x.1);
+    for (k, p) in body.split("\n\n").enumerate() {
+        scan(format!("main.tex ¶{}", k + 1), p);
+    }
+    for s in pc_core::open::sections(paper) {
+        if main.ends_with(&s.file) {
+            continue;
+        }
+        for (k, p) in s.paragraphs.iter().enumerate() {
+            scan(format!("{} ¶{}", s.file, k + 1), p);
+        }
+    }
+    out
+}
+
 /// The guard for a paper (or, with `paper` None, for the workspace: the writing panel).
 pub fn load(ws: &Path, paper: Option<&Path>, rules: &[Rule]) -> Guard {
     let Some(mut rule) = workspace_rule(ws) else { return Guard::default() };
@@ -64,23 +147,14 @@ pub fn load(ws: &Path, paper: Option<&Path>, rules: &[Rule]) -> Guard {
     // its notation and its experiment record
     let mut own = String::new();
     if let Some(p) = paper {
-        for r in pc_core::draft::material::refs(ws, p) {
-            own += &format!("\n{} {}", r.key, r.title);
-        }
-        own += &serde_json::to_string(&crate::notation::load(ws, p)).unwrap_or_default();
-        // the experiment record's names (datasets, tools, settings)
-        for e in std::fs::read_dir(pc_core::draft::session::draft_dir(p).join(pc_core::draft::session::RECORDS_DIR)).into_iter().flatten().flatten() {
-            own += &std::fs::read_to_string(e.path()).unwrap_or_default();
-        }
+        own += &paper_own(ws, p);
     }
     Guard { rule, exempt: punct::hyphenated_terms(&own) }
 }
 
 /// The paragraph ranges by section (`Introduction`, `Methods`, …); empty when not set.
+// Without decoupling from `[punctuation].allowed`, an author who configures paragraph lengths without punctuation restrictions silently gets no paragraph ranges.
 pub fn paragraph_ranges(ws: &Path) -> BTreeMap<String, ParagraphRange> {
-    if !workspace_rule(ws).is_some_and(|r| r.marks_on()) {
-        return BTreeMap::new();
-    }
     punct::paragraph_ranges(&checks_raw(ws))
 }
 
@@ -136,6 +210,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_kept_compound_is_not_asked_again() {
+        let d = tempfile::tempdir().unwrap();
+        let paper = d.path().join("p");
+        std::fs::create_dir_all(paper.join("sections")).unwrap();
+        std::fs::write(paper.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nA zorp-bank-sorted set.\n\\end{document}\n").unwrap();
+        assert_eq!(coined_places(d.path(), &paper), [("main.tex ¶1".to_string(), "zorp-bank-sorted".to_string())]);
+        keep_coined(&paper, "zorp-bank-sorted").unwrap();
+        assert!(coined_places(d.path(), &paper).is_empty() && coined(d.path(), &paper, "Zorp-bank-sorted again.").is_empty());
+
+        // Common compounds like `state-of-the-art` are highlighted in `coined_places`, but do not trigger `coined` rewrites.
+        std::fs::write(paper.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nA state-of-the-art model.\n\\end{document}\n").unwrap();
+        assert_eq!(coined_places(d.path(), &paper), [("main.tex ¶1".to_string(), "state-of-the-art".to_string())]);
+        assert!(coined(d.path(), &paper, "A state-of-the-art model.").is_empty());
+    }
+
+    #[test]
     fn off_without_the_authors_table_and_reads_his_limits() {
         let ws = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(ws.path().join("style")).unwrap();
@@ -161,7 +251,7 @@ mod tests {
         assert_eq!((g.rule.max_words, g.rule.max_commas), (Some(35), Some(3)));
         assert!(g.check("A self-supervised X-ray model.").is_empty(), "the paper's own reference and the whitelist");
         assert_eq!(g.check("A data-driven model: fast.").len(), 2, "a library entry the paper does not cite exempts nothing");
-        assert_eq!(load(ws.path(), None, &rules).check("A self-supervised model.").len(), 1, "no paper: the whitelist only");
+        assert_eq!(load(ws.path(), None, &rules).check("A data-driven model.").len(), 1, "no paper: the whitelist only");
         assert_eq!(paragraph_ranges(ws.path())["Methods"].target, (55, 120));
         assert!(outline_sizes(&paragraph_ranges(ws.path())).contains("- Methods: 55–120 words"));
         assert!(outline_sizes(&BTreeMap::new()).is_empty());
@@ -197,6 +287,15 @@ mod tests {
         std::fs::remove_file(ws.path().join("style/checks.toml")).unwrap();
         assert!(load(ws.path(), None, &[]).rule.marks_on());
         SHARED_TEST.with(|s| *s.borrow_mut() = None);
+    }
+
+    #[test]
+    fn an_established_compound_is_never_opened() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ws.path().join("style")).unwrap();
+        std::fs::write(ws.path().join("style/checks.toml"), "[punctuation]\nallowed = [\".\", \",\"]\n").unwrap();
+        let g = load(ws.path(), None, &[]);
+        assert_eq!(g.fix("A held-out set, a Fine-tuned model, a data-driven view."), "A held-out set, a Fine-tuned model, a data driven view.");
     }
 
     /// The model reply every path is tested with: a colon, an em dash, a semicolon, a compound.
@@ -248,5 +347,20 @@ mod tests {
         assert_eq!(g.fix("Dice per site: internal vs. external — a data-driven view."), "Dice per site, internal vs. external, a data driven view.");
         // maths and citations stay as they are
         assert!(g.check("We minimise $L: x \\to y$ as in~\\cite{lee-2020}.").is_empty());
+    }
+
+    #[test]
+    fn paragraph_ranges_work_without_punctuation_allowed() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ws.path().join("style")).unwrap();
+        std::fs::write(
+            ws.path().join("style/checks.toml"),
+            "[paragraph_words.Introduction]\ntarget = [80, 140]\nbounds = [50, 180]\n",
+        )
+        .unwrap();
+        assert!(!load(ws.path(), None, &[]).rule.marks_on());
+        let ranges = paragraph_ranges(ws.path());
+        assert_eq!(ranges["Introduction"].target, (80, 140));
+        assert_eq!(ranges["Introduction"].bounds, (50, 180));
     }
 }

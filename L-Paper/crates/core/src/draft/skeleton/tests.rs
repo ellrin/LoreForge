@@ -706,6 +706,13 @@ fn write_only_what_has_no_text_unless_one_paragraph_is_asked() {
     let m = plan::write_more(&sk, "p2");
     assert!(m.contains("A wins") && m.contains("承接 A 對 B"), "{m}");
     assert!(plan::write_more(&sk, "p1").contains("The next paragraph will say (do not say it here): B 對 C"));
+    for want in ["$-0.100$", "5.5\\%", "0.900 (95\\% CI 0.800 to 0.950)", "held-out"] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    sk.sections[0].role = "methods".into();
+    assert!(!plan::write_more(&sk, "p2").contains("open with the finding"));
+    sk.sections[0].role = "results".into();
+    assert!(plan::write_more(&sk, "p2").contains("open with the finding"));
 }
 
 #[test]
@@ -881,4 +888,43 @@ fn citation_edit_undo_match_and_verify_flow() {
     sk.decide(&tid, "c2", true).unwrap();
     assert_eq!(sk.para("p1").unwrap().say, "坐姿掃描的比較");
     assert_eq!(sk.para("p1").unwrap().cites, vec!["smith2019"]);
+}
+
+#[test]
+fn the_take_home_question_comes_before_older_open_ones() {
+    let mut k = Skeleton::default();
+    let open = |anchor: &str| Thread { anchor: anchor.into(), kind: "choice".into(), status: "open".into(), question: "?".into(), ..Default::default() };
+    let first = k.add_thread(open("p1"));
+    assert_eq!(k.next(), Some(first));
+    let take = k.add_thread(open(crate::draft::ask::TAKEAWAY_ANCHOR));
+    assert_eq!(k.next(), Some(take));
+}
+
+#[test]
+fn an_answer_marks_the_result_and_what_draws_on_it_only() {
+    use crate::draft::rules::{Basis, Reason};
+    let para = |id: &str, source: &str| Para { id: id.into(), say: id.into(), sources: vec![source.into()], text: "Text.".into(), state: State::Text, ..Default::default() };
+    let section = |role: &str, paras: Vec<Para>| Section { id: role.into(), title: role.into(), role: role.into(), blocks: vec![Block { id: format!("b-{role}"), paras, ..Default::default() }] };
+    let mut k = Skeleton { sections: vec![section("methods", vec![para("m", "R1")]), section("results", vec![para("r", "R1"), para("r2", "R2")]), section("discussion", vec![para("d", "R1"), para("d2", "R2")]), section("conclusion", vec![para("c", "R1")])], ..Default::default() };
+    assert_eq!(k.answers_for("d"), "");
+    k.para_mut("r").unwrap().result_reason = Some(Reason { text: "cause".into(), basis: Basis::Conjecture });
+    assert!(k.answers_for("d").contains("cause") && k.answers_for("r").contains("cause"));
+    assert!(k.answers_for("d2").is_empty() && k.answers_for("m").is_empty());
+    k.mark_answered("r");
+    let marked: Vec<&str> = k.paras().filter(|p| k.redoable(p)).map(|p| p.id.as_str()).collect();
+    assert_eq!(marked, ["r", "d", "c"]);
+    k.para_mut("d").unwrap().hand = true;
+    k.para_mut("c").unwrap().state = State::Done;
+    assert_eq!(k.paras().filter(|p| k.redoable(p)).count(), 1, "the author's words and done ones stay");
+    // one that names no evidence sums every result up; a limitation does not
+    for (id, kind) in [("d", ""), ("d2", "Limitation")] {
+        let p = k.para_mut(id).unwrap();
+        (p.sources, p.kind) = (vec![], kind.into());
+    }
+    assert_eq!(k.drawing_on("r"), ["d", "c"]);
+    // while a why question is open only the result paragraph is redone
+    k.para_mut("d").unwrap().hand = false;
+    k.threads.push(Thread { id: "q".into(), status: "open".into(), ..Default::default() });
+    k.why.insert("q".into(), vec![]);
+    assert_eq!(k.paras().filter(|p| k.redoable(p)).map(|p| p.id.as_str()).collect::<Vec<_>>(), ["r"]);
 }

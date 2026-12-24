@@ -303,6 +303,20 @@ pub struct SeamWarning {
     pub fix: String,
 }
 
+/// A fact of the new files as the paper's record keeps it, taken in when one of its ops is accepted.
+// Without it the writers, who read the confirmed record only, never see an accepted result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct RecordEntry {
+    /// `finding`, `method`, `metric`, `population` or `limit`.
+    #[serde(default, deserialize_with = "de_str")]
+    pub kind: String,
+    /// Paper English.
+    #[serde(default, deserialize_with = "de_str")]
+    pub text: String,
+    #[serde(default, deserialize_with = "de_vec")]
+    pub op_ids: Vec<String>,
+}
+
 /// A complete incremental skeleton proposal waiting for author review & confirmation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SkeletonDelta {
@@ -333,6 +347,8 @@ pub struct SkeletonDelta {
     pub questions: Vec<DeltaQuestion>,
     #[serde(default)]
     pub seam_warnings: Vec<SeamWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_entries: Vec<RecordEntry>,
     #[serde(default)]
     pub conflicts: Vec<RecordConflict>,
     #[serde(default)]
@@ -534,6 +550,9 @@ pub fn apply_accepted_ops(
                     }
                 }
                 let mut new_para = Para {
+                    result_reason: None,
+                    explains: vec![],
+                    hand: false,
                     id: new_pid.clone(),
                     kind: String::new(),
                     say: op.after_say.clone().unwrap_or_default(),

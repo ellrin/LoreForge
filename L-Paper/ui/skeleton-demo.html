@@ -36,6 +36,7 @@
   <div id="root"></div>
 </div>
 <script>document.write(`<script src="${SHARED}icons.js"><\/script>`);</script>
+<script>document.write(`<script src="${SHARED}choices.js"><\/script>`);</script>
 <script src="skeleton.js"></script>
 <script>
 const Q = new URLSearchParams(location.search);
@@ -132,7 +133,8 @@ async function call(path, body) {
     })();
     return bump();
   }
-  if (path === "/place") return bump();
+  // the reply is the View, with `warnings` only when something went wrong on the way (the screen does not read it)
+  if (path === "/place") return { ...bump(), warnings: ["tab:demo · 這張表沒有放進論文"] };
   if (path === "/style") return { sections: V.sections.filter((s) => s.blocks.some((b) => b.paras.some((p) => p.text))).map((s) => ({ id: s.id, title: s.title, rows: [
     { id: "para_words", label: "每段字數", mine: [80, 150], draft: 46.0, ok: false },
     { id: "sentences", label: "每段句數", mine: [4, 6], draft: 3.0, ok: false },

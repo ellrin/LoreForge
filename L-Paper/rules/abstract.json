@@ -1,0 +1,7 @@
+{
+  "order": "Background, aim, methods, main results with the primary comparison first, conclusion. The conclusion states the author's take-home message as a suggestion with a subject and may, no command.",
+  "inputs": ["claims", "takeaway"],
+  "move": "Keep the journal's structure and word limit, given below. Spell out every abbreviation. No citations, equations or references to figures and tables.",
+  "check": "All stands in the claim lines. Mark exploratory work. A number names its measure and model in the same clause; pairs keep both sides, else use words.",
+  "avoid": "Anything from development data. Claims, causal consequences (e.g. risking overestimated performance) or numbers not in the text. A copy of the key value sentence. Placeholders."
+}

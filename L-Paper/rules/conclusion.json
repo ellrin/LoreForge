@@ -1,0 +1,7 @@
+{
+  "order": "The strongest claims with their main numbers, one honest limitation, one concrete next step.",
+  "inputs": ["claims", "takeaway"],
+  "move": "Say what this study showed with the deciding numbers, then the take-home message, all of it, as what readers may consider, no command, then a limitation of the method itself, then the next study.",
+  "check": "Numbers are from claim lines. One limitation, one next step. A number names its measure and model in the same clause; pairs keep both sides, else use words.",
+  "avoid": "Retelling the protocol. New claims. A generic future work or benefit sentence. A limitation that is only about future use."
+}

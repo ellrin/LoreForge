@@ -210,6 +210,110 @@ default = "tier:deep"
 fallback = "tier:fallback-strong"
 max_tokens = 16000
 
+# 公版紀錄: the record rewritten into paper wording, one card per table or figure. The second
+# call reads it once more on another model (claims against data, missed exceptions).
+[task.pc-record-card]
+purpose = "write"
+agy = true
+label = "公版紀錄"
+class = "create"
+needs = { json = true }
+# the format is fixed, so the rewrite thinks little; the review is the careful pass
+default = "agy:gemini-4-neon-low"
+fallback = "tier:fallback-strong"
+max_tokens = 32000
+
+[task.pc-record-card-review]
+purpose = "write"
+agy = true
+label = "公版紀錄審查"
+class = "create"
+needs = { json = true }
+default = "tier:fallback-strong"
+fallback = "tier:deep"
+max_tokens = 8000
+
+# 用詞: every distinct word once, which would a reader of the journal find odd. The same default
+# as the record rewrite.
+[task.pc-odd-words]
+purpose = "write"
+agy = true
+label = "用詞檢查"
+class = "create"
+needs = { json = true }
+default = "agy:gemini-4-neon-low"
+fallback = "tier:fallback-strong"
+max_tokens = 8000
+
+# 結果段的「為什麼」: one question per main result, its reasons drafted from the card.
+[task.pc-draft-why]
+purpose = "plan"
+agy = true
+label = "結果為什麼"
+class = "create"
+needs = { json = true }
+# the balanced tier used lab words, missed the second layer and removed a sound reason
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 8000
+
+# The options of all 為什麼 questions judged together: none that defeats the paper is offered.
+[task.pc-draft-why-check]
+purpose = "plan"
+agy = true
+label = "檢查為什麼選項"
+class = "create"
+needs = { json = true }
+# the balanced tier used lab words, missed the second layer and removed a sound reason
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 8000
+
+# Asked before planning: which sentence should readers take away.
+[task.pc-draft-takeaway]
+purpose = "plan"
+agy = true
+label = "全文主要訊息"
+class = "create"
+needs = { json = true }
+# the balanced tier used lab words, missed the second layer and removed a sound reason
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 8000
+
+# The nouns and verbs a workflow figure is drawn from; the author confirms them before it is drawn.
+[task.pc-draft-flow-list]
+purpose = "plan"
+agy = true
+label = "流程圖清單"
+class = "create"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-strong"
+max_tokens = 4000
+
+# Words typed on one of those questions: an answer, or a reason to ask again.
+[task.pc-draft-reply]
+purpose = "plan"
+agy = true
+label = "讀懂回答"
+class = "create"
+needs = { json = true }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+max_tokens = 2000
+
+# Every Results paragraph in one call (the other way of pc-compose-paragraph).
+[task.pc-draft-results]
+purpose = "write"
+agy = true
+label = "撰寫結果"
+class = "create"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 16000
+
 [task.pc-draft-plan]
 purpose = "plan"
 agy = true
@@ -467,3 +571,60 @@ needs = { json = true }
 default = "local:current"
 fallback = "claude:selected"
 offline = true
+
+# 宣稱界線: from the confirmed card, what each result lets the text claim; once per card.
+[task.pc-claim-lines]
+purpose = "plan"
+agy = true
+label = "各結果能說到哪裡"
+class = "create"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 8000
+
+# 超過證據的檢查: each written section read once against those lines.
+[task.pc-claim-check]
+purpose = "plan"
+agy = true
+label = "超過證據的句子"
+class = "create"
+needs = { json = true }
+# misreading a statistic is the fault looked for, and a careful sentence must not be flagged
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 8000
+
+# 表格改排: only when no layout the program can make fits the page. One table a call.
+[task.pc-table-variants]
+purpose = "tidy"
+agy = true
+label = "表格改排"
+class = "tidy"
+needs = { json = true }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+max_tokens = 4000
+
+# 表註核對: one question a paragraph about the facts no rule could prove; a failed one keeps the note.
+[task.pc-table-evidence]
+purpose = "tidy"
+agy = true
+label = "表註核對"
+class = "tidy"
+needs = { json = true }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+max_tokens = 2000
+
+# 表格裁決: only when the fast model's layouts did not give exactly one that passes.
+[task.pc-table-judge]
+purpose = "plan"
+agy = true
+label = "表格裁決"
+class = "create"
+needs = { json = true }
+# what a shortened name still says is judgement; the author's strong tier is tier:deep
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 4000

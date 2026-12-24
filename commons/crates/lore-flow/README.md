@@ -48,6 +48,12 @@ right angles on a sparse grid: never through a module or a panel title, feedback
 lines between panels in the gaps, unrelated lines never on one track. Up to three corners = a
 straight/bent connector attached to its modules; more = an open polyline.
 
+**A study's workflow in four columns** (`columns_v1: true` in a spec, `LayoutOptions.columns`):
+blocks name their place with `col` (0 test data, 1 models and the training data above and below
+them, 2 predictions, 3 results) and, in column 1, `lane`. One computation places and wires them in
+the spec's frame (largest text, then largest pictures); `Layout.said` says where each line's words
+stand. A block or line the author moves sends the figure to the ordinary layout.
+
 ## Filling a page (the base draft)
 
 `pack::pack(graph, Format, Measure, arrangement, Air)` draws a figure's blocks as large as a page of

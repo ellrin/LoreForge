@@ -18,18 +18,27 @@
 //! [`fallback`]. 待補 (results still to come) are in [`pending`]; the answer
 //! options prepared before the interview in [`candidates`].
 
+pub mod ask;
 pub mod candidates;
+pub mod card;
+pub mod card_prompt;
+pub mod claims;
 pub mod delta;
 pub mod discuss;
+pub mod evidence;
 pub mod fallback;
 pub mod figures;
 pub mod intake;
 pub mod lens;
 pub mod notes;
+pub mod names;
+pub mod oddwords;
 pub mod material;
 pub mod pending;
 pub mod prompts;
+pub mod review;
 pub mod revise;
+pub mod rules;
 pub mod session;
 pub mod skeleton;
 pub mod venue;

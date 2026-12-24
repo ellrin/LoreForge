@@ -12,7 +12,12 @@ fn value(v: &Value) -> Option<f64> {
 fn uncertainty(name: &str) -> bool {
     let l = name.to_lowercase();
     let words: Vec<_> = l.split(|c: char| !c.is_alphanumeric()).collect();
-    words.iter().any(|w| {
+    let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
+    words.iter().enumerate().any(|(i, w)| {
+        // `AIS 3 or lower` names a group, not the lower end of an interval
+        if matches!(*w, "lower" | "upper") && i > 0 && matches!(words[i - 1], "or" | "and") {
+            return false;
+        }
         matches!(
             *w,
             "sd" | "se"
@@ -330,6 +335,12 @@ pub fn check(s: &Spec) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_named_or_lower_is_not_an_interval_column() {
+        assert!(!uncertainty("AIS 3 or lower delta AUROC") && !uncertainty("Grade 4 and upper"));
+        assert!(uncertainty("lower") && uncertainty("AUROC lower") && uncertainty("95% CI upper"));
+    }
     use serde_json::json;
     fn spec(rows: Value) -> Spec {
         Spec::from_value(

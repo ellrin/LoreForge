@@ -143,6 +143,54 @@ pub(super) fn comparison(spec: &Spec) -> Result<Option<String>, String> {
     Ok((!clauses.is_empty()).then(|| clauses.join(" ")))
 }
 
+/// The figure's caption: the one the author confirmed on the card, with the note on its error
+/// bars; without one, what the columns say.
+// The card's caption was dropped for "Panel 1. Wug delta AUROC by Subgroup stratum.".
+pub(super) fn of(spec: &Spec, sess: &super::Session, label: &str, caption: &str) -> Result<String, String> {
+    let confirmed = super::card::confirmed(sess).and_then(|r| r.cards.iter().find(|x| x.label == label).map(|x| pc_core::draft::names::Renamer::of(r).text(x.caption.trim())));
+    let Some(mut text) = confirmed.filter(|x| !x.is_empty()) else {
+        return Ok(comparison(spec)?.unwrap_or_else(|| caption.to_owned()));
+    };
+    if !text.ends_with('.') {
+        text.push('.');
+    }
+    for p in &spec.panels {
+        let Some(t) = spec.data.get(p.data.as_deref().unwrap_or_default()).or_else(|| spec.data.values().next()) else { continue };
+        if let Some(note) = interval(t, p)?.filter(|n| !text.contains(n.as_str())) {
+            text = format!("{text} {note}");
+        }
+    }
+    Ok(text)
+}
+
+/// The figure with every name as the paper writes it, the short form where there is one.
+// The text said "model pretrained on public images", the figure beside it "proxy checkpoint".
+pub(super) fn in_paper_names(spec: Spec, card: &pc_core::draft::card::RecordCard) -> Result<Spec, String> {
+    let mut short = card.clone();
+    short.terms.iter_mut().filter(|t| t.plain && !t.short.is_empty()).for_each(|t| t.paper = t.short.clone());
+    let names = pc_core::draft::names::Renamer::of(&short);
+    fn walk(v: &mut Value, f: &impl Fn(&str) -> String) {
+        match v {
+            Value::String(s) => *s = f(s),
+            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, f)),
+            Value::Object(o) => o.values_mut().for_each(|x| walk(x, f)),
+            _ => {}
+        }
+    }
+    let mut v: Value = serde_json::from_str(&spec.to_json()).map_err(|e| e.to_string())?;
+    let first = |s: &str| {
+        let new = names.text(s);
+        // a name that opened the label opens it still
+        if new != s && s.starts_with(char::is_uppercase) { new.chars().next().into_iter().flat_map(char::to_uppercase).chain(new.chars().skip(1)).collect() } else { new }
+    };
+    for part in ["data", "panels", "title"] {
+        if let Some(x) = v.get_mut(part) {
+            walk(x, &first);
+        }
+    }
+    Spec::from_value(v).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +201,25 @@ mod tests {
     "rows":[["one",0.5,2,0.4,0.7],["two",0.6,4,null,null],["three",0.3,8,null,null],["four",0.2,9,null,null]]}},
     "panels":[{"type":"bar","x":"Group","data":"R","series":[{"y":"Response","err_low":"95% CI_lower","err_high":"95% CI_upper"},{"y":"Count","hidden":true}]}]})).unwrap()
     }
+    #[test]
+    fn a_figure_carries_the_papers_names_and_the_confirmed_caption() {
+        use pc_core::draft::card::{Card, RecordCard, Term};
+        let mut spec = sample();
+        spec.data.get_mut("R").unwrap().rows[0][0] = json!("Medical proxy checkpoint");
+        let card = RecordCard {
+            confirmed: true,
+            cards: vec![Card { label: "fig:a".into(), caption: "Response of the medical proxy checkpoint in four groups".into(), ..Default::default() }],
+            terms: vec![Term { lab: "medical proxy checkpoint".into(), paper: "model pretrained on open images".into(), short: "pretrained model".into(), plain: true, ..Default::default() }],
+            ..Default::default()
+        };
+        let spec = in_paper_names(spec, &card).unwrap();
+        assert_eq!(spec.data["R"].rows[0][0], "Pretrained model");
+        assert_eq!(spec.panels[0].series[0].y.as_deref(), Some("Response"));
+        let sess = crate::draft::Session { record_card: Some(card), ..Default::default() };
+        assert_eq!(of(&spec, &sess, "fig:a", "plan").unwrap(), "Response of the model pretrained on open images in four groups. Error bars show the reported 95% CI where available.");
+        assert_eq!(of(&spec, &sess, "fig:b", "plan").unwrap(), comparison(&spec).unwrap().unwrap());
+    }
+
     #[test]
     fn caption_tracks_binding_after_sort_and_omission() {
         let mut s = sample();

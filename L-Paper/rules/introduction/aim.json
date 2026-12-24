@@ -1,0 +1,7 @@
+{
+  "order": "The open question, what this study does about it, ending on the paper's thesis.",
+  "inputs": ["cites", "neighbours", "record", "thesis", "takeaway"],
+  "move": "End on one complete, specific, supportable sentence of what the paper holds and why, one idea, never a question or a topic announcement. Mark any exploratory hypothesis explicitly as exploratory.",
+  "check": "The thesis closes the paragraph and claims no more than this study can show. No exploratory association is stated as an established finding or causal dependency.",
+  "avoid": "Result numbers, intervals or test outcomes with values. A list of sections. I think or we believe. Presenting an exploratory hypothesis as an established fact or dependency."
+}

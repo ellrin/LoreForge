@@ -982,7 +982,16 @@ async fn compose_paragraph(State(s): State<Shared>, Json(body): Json<ComposeBody
                 let l = s.loaded.read().await;
                 let Some(p) = &l.profile else { break };
                 let mut check = compose::check_draft(p, &req, &points, &refs, &mut draft);
-                let broken = guard_draft(&guard, &mut draft, false);
+                // hyphens and spellings the program puts right itself are never asked again
+                let joined = draft.sentences.iter().map(|x| x.text.trim()).collect::<Vec<_>>().join(" ");
+                let broken = guard.worth_a_rewrite(&joined);
+                let text: Vec<&str> = draft.sentences.iter().map(|x| x.text.as_str()).collect();
+                let coined = pc_core::draft::oddwords::coined(&text.join("\n"), &points.iter().map(|x| format!("{x:?}")).collect::<String>());
+                // named once; what is left is kept and marked for the author
+                if !coined.is_empty() && feedback.is_none() {
+                    feedback = Some(pc_core::draft::oddwords::coined_note(&coined));
+                    continue;
+                }
                 if (check.ok() && broken.is_empty()) || feedback.is_some() {
                     // after the repair: the mechanical fixes, and what is left is a problem
                     check.problems.extend(guard::flags(&guard_draft(&guard, &mut draft, true)));
@@ -2438,9 +2447,56 @@ fn write_paper_bib(ws: &Path, dir: &Path) -> Result<BibOut, String> {
         .join("\n");
     let need: Vec<String> = bib::cited_keys(&tex).into_iter().filter(|k| !own_keys.contains(k)).collect();
     let (entries, _) = load_library(ws);
-    let (body, missing) = bib::paper_bib(&entries, &need);
     let mut files = own.clone();
-    let target = if own.is_empty() { listed.first().cloned().unwrap_or_else(|| "refs.bib".into()) } else { PC_BIB.into() };
+    // Without checking BIB_MARK on the target file itself, a user-owned pc-refs.bib would be overwritten.
+    let is_user_owned = |name: &str| {
+        std::fs::read_to_string(dir.join(name)).is_ok_and(|t| !t.starts_with(BIB_MARK))
+    };
+    let mut target = if own.is_empty() {
+        listed.first().cloned().unwrap_or_else(|| "refs.bib".into())
+    } else {
+        PC_BIB.into()
+    };
+    if is_user_owned(&target) {
+        target = "pc-library.bib".into();
+        let mut n = 2usize;
+        while is_user_owned(&target) {
+            target = format!("pc-library-{n}.bib");
+            n += 1;
+        }
+    }
+    // Without preserving existing generated-file entries absent from refs/library.bib,
+    // paper-local bibliography entries are wiped out on export.
+    let existing_entries: Vec<bib::Entry> = std::fs::read_to_string(dir.join(&target))
+        .ok()
+        .filter(|t| t.starts_with(BIB_MARK))
+        .map(|t| bib::parse(&t).0)
+        .unwrap_or_default();
+    let lib_keys: std::collections::HashSet<&str> = entries.iter().map(|e| e.key.as_str()).collect();
+    let mut merged = entries.clone();
+    for e in &existing_entries {
+        if !lib_keys.contains(e.key.as_str()) {
+            merged.push(e.clone());
+        }
+    }
+    let (mut body, missing) = bib::paper_bib(&merged, &need);
+    // Keep uncited paper-local entries that were in target so they are never silently dropped.
+    let emitted_keys: std::collections::HashSet<&str> = need.iter().map(String::as_str).collect();
+    let mut preserved = String::new();
+    for e in &existing_entries {
+        if !lib_keys.contains(e.key.as_str()) && !emitted_keys.contains(e.key.as_str()) {
+            if !preserved.is_empty() {
+                preserved.push('\n');
+            }
+            preserved.push_str(&bib::write_entry(e));
+        }
+    }
+    if !preserved.is_empty() {
+        if !body.trim().is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&preserved);
+    }
     if own.is_empty() || !body.trim().is_empty() {
         paper::write_atomic(&dir.join(&target), &format!("{BIB_MARK}\n\n{body}")).map_err(|e| e.to_string())?;
         if !listed.contains(&target) && !own.is_empty() {
@@ -2507,6 +2563,30 @@ pub fn pending_refusal(dir: &Path) -> Option<serde_json::Value> {
 }
 
 /// Compile to PDF, or convert to Word; the paper's .bib is brought up to date first.
+/// The unkept coined compounds of the paper, its card and its 骨架: what the page marks.
+async fn coined_words(State(s): State<Shared>, AxPath(name): AxPath<String>) -> impl IntoResponse {
+    let ws = match refs_root(&s).await { Ok(w) => w, Err(r) => return r };
+    let dir = match paper_dir(&s, &name).await { Ok(d) => d, Err(r) => return r };
+    let mut words: std::collections::BTreeSet<String> = guard::coined_places(&ws, &dir).into_iter().map(|x| x.1).collect();
+    let drafted = draft::drafted_texts(&s, &name).await;
+    words.extend(guard::coined(&ws, &dir, &drafted));
+    words.extend(draft::proposed_names(&s, &name).await);
+    Json(serde_json::json!({ "words": words })).into_response()
+}
+
+#[derive(Deserialize)]
+struct KeepWord {
+    word: String,
+}
+
+async fn coined_keep(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<KeepWord>) -> impl IntoResponse {
+    let dir = match paper_dir(&s, &name).await { Ok(d) => d, Err(r) => return r };
+    match guard::keep_coined(&dir, b.word.trim()) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
 async fn export_paper(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<ExportBody>) -> impl IntoResponse {
     let ws = match refs_root(&s).await { Ok(w) => w, Err(r) => return r };
     let dir = match paper_dir(&s, &name).await { Ok(d) => d, Err(r) => return r };
@@ -2514,6 +2594,14 @@ async fn export_paper(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
         && let Some(r) = pending_refusal(&dir)
     {
         return Json(r).into_response();
+    }
+    // before the paper is sent out, the author goes through the compounds he has not kept yet
+    if b.submission || b.kind == "latex" {
+        let coined = guard::coined_places(&ws, &dir);
+        if !coined.is_empty() {
+            let errors: Vec<_> = coined.iter().map(|(at, w)| serde_json::json!({ "message": format!("自造複合詞還沒確認：{w}（{at}）。在稿子上點標記，保留或改掉") })).collect();
+            return Json(serde_json::json!({ "ok": false, "errors": errors })).into_response();
+        }
     }
     // a draft with 待補 marks compiles with them shown (pending.tex)
     // (and, once none is left, the preamble's \input{pending} goes)
@@ -4085,6 +4173,7 @@ pub fn router(paths: Paths) -> Router {
         .route("/api/papers/{name}/tidy", get(get_tidy).post(post_tidy))
         .route("/api/papers/{name}/import-summary", get(import_summary))
         .route("/api/papers/{name}/export", post(export_paper))
+        .route("/api/papers/{name}/coined", get(coined_words).post(coined_keep))
         .route("/api/papers/{name}/fix-unicode", post(fix_unicode))
         .route("/api/papers/{name}/figure", get(paper_figure))
         .route("/api/papers/{name}/figure-sizes", post(paper_figure_sizes))
@@ -4499,5 +4588,73 @@ mod tests {
         assert_eq!(cache.loads.load(std::sync::atomic::Ordering::Relaxed), 2, "edit must invalidate cache");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_paper_bib_preserves_non_library_entries_and_never_overwrites_user_bib() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("ws");
+        let dir = ws.join("papers/p1");
+        std::fs::create_dir_all(ws.join("refs")).unwrap();
+        std::fs::create_dir_all(dir.join("sections")).unwrap();
+
+        // Library only has one entry.
+        std::fs::write(
+            ws.join("refs/library.bib"),
+            "@article{lib2024,\n  title = {From Library},\n  year = {2024}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.tex"),
+            "\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\bibliography{pc-refs}\n\\end{document}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("sections/intro.tex"),
+            "\\section{Intro}\nSee \\cite{lib2024,local2023}.\n",
+        )
+        .unwrap();
+
+        // Case 1: Generated pc-refs.bib already contains a paper-local entry not in library.bib.
+        std::fs::write(
+            dir.join("pc-refs.bib"),
+            format!(
+                "{BIB_MARK}\n\n@article{{local2023,\n  title = {{Paper Local}},\n  year = {{2023}}\n}}\n@article{{uncited2022,\n  title = {{Uncited Local}},\n  year = {{2022}}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let out = write_paper_bib(&ws, &dir).unwrap();
+        assert!(out.missing.is_empty(), "local2023 must not be reported missing: {:?}", out.missing);
+        let bib_text = std::fs::read_to_string(dir.join("pc-refs.bib")).unwrap();
+        assert!(bib_text.contains("lib2024"), "library entry must be written");
+        assert!(bib_text.contains("local2023"), "cited local entry must be preserved");
+        assert!(bib_text.contains("uncited2022"), "uncited local entry must be preserved");
+
+        // Case 2: User-owned pc-refs.bib (no BIB_MARK) must never be overwritten.
+        let dir2 = ws.join("papers/p2");
+        std::fs::create_dir_all(dir2.join("sections")).unwrap();
+        std::fs::write(
+            dir2.join("main.tex"),
+            "\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\bibliography{pc-refs}\n\\end{document}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir2.join("sections/intro.tex"),
+            "\\section{Intro}\nSee \\cite{lib2024,mine2021}.\n",
+        )
+        .unwrap();
+        let user_content = "@article{mine2021,\n  title = {My Own Bib},\n  year = {2021}\n}\n";
+        std::fs::write(dir2.join("pc-refs.bib"), user_content).unwrap();
+        let out2 = write_paper_bib(&ws, &dir2).unwrap();
+        assert!(out2.missing.is_empty(), "{:?}", out2.missing);
+        assert_eq!(
+            std::fs::read_to_string(dir2.join("pc-refs.bib")).unwrap(),
+            user_content,
+            "user-owned pc-refs.bib must not be overwritten"
+        );
+        assert!(
+            dir2.join("pc-library.bib").is_file(),
+            "library entries should go to a separate generated file"
+        );
     }
 }

@@ -5,11 +5,15 @@
 //! parsed and validated here, so every engine is held to the user's phrase
 //! bank in the same way ("tone lock").
 
-use crate::profile::Profile;
+use crate::profile::{Phrase, Profile};
 use crate::retrieve::{search, search_transitions, Hit, Query};
 use crate::text::{strip_latex, tokens, word_count};
 use crate::usage::{Choice, Seen};
+use crate::variants::Variant;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ComposeRequest {
@@ -185,6 +189,85 @@ pub fn reference_phrases_seen(profile: &Profile, req: &ComposeRequest, points: &
     hits
 }
 
+/// Patterns one paragraph of a paper is offered at most.
+const OFFERED: usize = 4;
+
+/// Shares the bank out among the paragraphs of a paper (`paras`, in paper order, each with its
+/// key) before any of them is written: each pattern goes to one paragraph, a turn each.
+// Sections are written side by side, so no paragraph could see what the others took.
+pub fn reserve(profile: &Profile, paras: &[(String, ComposeRequest)], seen: &Seen) -> BTreeMap<String, Vec<Hit>> {
+    let candidates: Vec<Vec<Hit>> = paras
+        .iter()
+        .map(|(_, req)| {
+            let mut hits = reference_phrases_seen(profile, req, &parse_points(&req.points), seen);
+            // only where it fits: something besides its priority speaks for it
+            hits.retain(|h| h.score + seen.penalty(&h.phrase, &profile.variants) > h.phrase.priority as f32 * 0.2 + 0.01);
+            hits
+        })
+        .collect();
+    let mut out: BTreeMap<String, Vec<Hit>> = paras.iter().map(|(k, _)| (k.clone(), vec![])).collect();
+    let mut taken = BTreeSet::new();
+    for _ in 0..OFFERED {
+        for ((key, _), hits) in paras.iter().zip(&candidates) {
+            if let Some(h) = hits.iter().find(|h| !taken.contains(&h.phrase.id)) {
+                taken.insert(h.phrase.id.clone());
+                out.entry(key.clone()).or_default().push(h.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The fixed words of a template, between its slots.
+fn frame(template: &str) -> Vec<Vec<String>> {
+    static SLOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^{}]*\}").expect("pattern"));
+    SLOT.split(template).map(plain_words).filter(|w| !w.is_empty()).collect()
+}
+
+fn plain_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// A frame said twice in `paragraphs` (in paper order): `(later paragraph, its fixed words)`.
+/// A frame counts with a run of four fixed words, or six in all.
+pub fn bank_repeats(phrases: &[Phrase], variants: &[Variant], paragraphs: &[&str]) -> Vec<(usize, String)> {
+    let said: Vec<(usize, Vec<String>)> = paragraphs.iter().enumerate().flat_map(|(k, p)| crate::text::sentences(p).into_iter().map(move |x| (k, plain_words(&x)))).collect();
+    let holds = |words: &[String], frame: &[Vec<String>]| {
+        let mut from = 0;
+        frame.iter().all(|chunk| match words[from..].windows(chunk.len()).position(|w| w == chunk.as_slice()) {
+            Some(at) => {
+                from += at + chunk.len();
+                true
+            }
+            None => false,
+        })
+    };
+    let mut out: Vec<(usize, String)> = vec![];
+    for p in phrases {
+        let mut at = vec![];
+        let mut shown = String::new();
+        for (_, wording) in crate::usage::keyed(p, variants) {
+            let f = frame(wording);
+            if f.iter().map(Vec::len).max().unwrap_or(0) < 4 && f.iter().map(Vec::len).sum::<usize>() < 6 {
+                continue;
+            }
+            for (i, (k, words)) in said.iter().enumerate() {
+                if holds(words, &f) && !at.iter().any(|(j, _)| *j == i) {
+                    at.push((i, *k));
+                    shown = f.iter().map(|c| c.join(" ")).collect::<Vec<_>>().join(" … ");
+                }
+            }
+        }
+        at.sort();
+        for (_, k) in at.into_iter().skip(1) {
+            out.push((k, shown.clone()));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Prompt {
     pub system: String,
@@ -215,13 +298,14 @@ pub fn build_prompt(profile: &Profile, req: &ComposeRequest, points: &[Point], r
 }
 
 /// [`build_prompt`] with what the author's drafts already used ([`crate::usage`]).
+// Without the seen list the same wording is offered again while unused ones are left.
 pub fn build_prompt_seen(profile: &Profile, req: &ComposeRequest, points: &[Point], refs: &[Hit], style: &str, seen: &Seen) -> Prompt {
     let lang = if req.language.starts_with("zh") { "Traditional Chinese" } else { "English" };
     let system = format!(
         "You write one paragraph of an academic paper in the author's own voice.\n\
 Rules:\n\
 1. The points are the only source of content: they are what the author wants to convey (his motivation, the facts, his own view), and every claim, number and finding comes from them.\n\
-2. Write in the author's voice: phrase as many points as you can with the author's patterns below. \
+2. The author's patterns below are options in the author's voice: use one only where its situation is what the point says, each at most once, and otherwise write a plain sentence. \
 A pattern gives the sentence frame and its fixed words, and you fill the {{slots}} from the point. \
 Where a pattern lists other words for a word of its frame, you may use one of them when its note fits. \
 You may join related points in one sentence and add the transitions the patterns use. \
@@ -280,6 +364,33 @@ Use \"phrase_id\": null for a sentence that uses no pattern.",
         user += &format!("\nNext paragraph (lead into it):\n{a}\n");
     }
     crate::draft::with_style(Prompt { system, user }, style)
+}
+
+/// Append the author's phrase-bank patterns to an existing prompt (such as a rules-leaf prompt)
+/// so the rules path keeps the author's sentence patterns instead of discarding them.
+// Without this, paragraphs drafted via rules leaves ignore the author's phrase bank completely.
+pub fn with_author_patterns(mut prompt: Prompt, profile: &Profile, req: &ComposeRequest, refs: &[Hit], seen: &Seen) -> Prompt {
+    if refs.is_empty() {
+        return prompt;
+    }
+    prompt.system += "\nAuthor's patterns: use an offered pattern below only where its situation fits a point (each at most once, filling {slots} from the inputs; never invent content from a pattern). Set `phrase_id` to its id when used, else null.\n";
+    prompt.user += "\nAuthor's patterns:\n";
+    let chosen = offered(profile, req, refs, seen);
+    for (h, c) in refs.iter().zip(&chosen) {
+        let p = &h.phrase;
+        let wording = c.wording;
+        let marks = if c.worn { " (reword)" } else { "" };
+        prompt.user += &format!("- {} [{} / {}] {}{}\n", p.id, p.function, p.position, wording, marks);
+        for s in crate::variants::swaps(p, &profile.variants, wording) {
+            let opts: Vec<String> = s
+                .options
+                .iter()
+                .map(|(w, n)| if n.is_empty() { format!("\"{w}\"") } else { format!("\"{w}\" ({n})") })
+                .collect();
+            prompt.user += &format!("    \"{}\" may also be: {}\n", s.slot, opts.join("; "));
+        }
+    }
+    prompt
 }
 
 /// `prompt` with the guide's sentence structures for this paragraph (a [`crate::patterns::block`];
@@ -462,6 +573,33 @@ mod tests {
     }
 
     #[test]
+    fn each_pattern_is_reserved_for_one_paragraph_in_paper_order() {
+        let mut pr = profile();
+        pr.phrases = (1..=6).map(|i| Phrase { id: format!("P{i}"), section: "Result".into(), function: "f".into(), position: "body".into(), template: format!("The recall of {{x}} number {i} improves."), example: String::new(), tags: vec![], priority: 3 }).collect();
+        pr.phrases.push(Phrase { id: "Z".into(), section: "Result".into(), function: "f".into(), position: "body".into(), template: "Quokka marmot {x}.".into(), example: String::new(), tags: vec![], priority: 5 });
+        let paras: Vec<(String, ComposeRequest)> = ["a", "b"].iter().map(|k| (k.to_string(), req())).collect();
+        let got = reserve(&pr, &paras, &Seen::default());
+        let ids = |k: &str| got[k].iter().map(|h| h.phrase.id.as_str()).collect::<Vec<_>>();
+        assert_eq!((ids("a"), ids("b")), (vec!["P1", "P3", "P5"], vec!["P2", "P4", "P6"]), "a turn each, none twice, none that fits nothing");
+        assert_eq!(reserve(&pr, &paras, &Seen::default())["b"][0].phrase.id, "P2", "every call agrees");
+    }
+
+    #[test]
+    fn a_stock_frame_said_twice_is_found_in_the_later_paragraph() {
+        let ph = |id: &str, t: &str| Phrase { id: id.into(), section: "Any".into(), function: "f".into(), position: "body".into(), template: t.into(), example: String::new(), tags: vec![], priority: 3 };
+        let bank = [ph("A", "When a zorp has to keep {goal}, the first thing to try is to {approach}."), ph("B", "However, {process} is slow and dull."), ph("C", "In contrast, {x}.")];
+        let paras = [
+            "When a zorp has to keep zorp safety, the first thing to try is to test wugs. In contrast, blickets fail.",
+            "However, wug sorting is time intensive and laborious. In contrast, dax counts rise.",
+            "When a zorp has to keep dax yield, the first thing to try is to sort them. However, this is new.",
+        ];
+        let got = bank_repeats(&bank, &[], &paras);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, 2);
+        assert!(got[0].1.starts_with("when a zorp has to keep"), "{got:?}");
+    }
+
+    #[test]
     fn key_value_becomes_a_rule() {
         let pr = profile();
         let mut r = req();
@@ -480,7 +618,7 @@ mod tests {
         let pts = parse_points(&r.points);
         let s = build_prompt(&pr, &r, &pts, &[], "").system;
         assert!(s.contains("A pattern that fits no point is not used"));
-        assert!(s.contains("phrase as many points as you can with the author's patterns"));
+        assert!(s.contains("options in the author's voice") && s.contains("otherwise write a plain sentence"));
         assert!(s.contains("never a source of content"));
         assert!(s.contains("Do not reproduce any sentence from the author's earlier papers"));
         assert!(!s.contains("example") && !s.contains("keeping the pattern wording"));
@@ -700,5 +838,30 @@ mod tests {
         let refs = reference_phrases(&pr, &r, &pts);
         assert_eq!(refs[0].phrase.id, "P009", "lowest-priority P009 must rank #1 via Chinese points + place/tone tags + kind");
         assert!(refs[0].score > refs[1].score + 1.0, "relevance score must clearly beat ID/priority order: {refs:?}");
+    }
+
+    #[test]
+    fn with_author_patterns_attaches_phrase_bank_to_rules_prompt() {
+        let mut pr = profile();
+        pr.phrases = vec![Phrase {
+            id: "P010".into(),
+            section: "Method".into(),
+            function: "procedure".into(),
+            position: "body".into(),
+            template: "We trained {model} using {loss}.".into(),
+            example: String::new(),
+            tags: vec![],
+            priority: 5,
+        }];
+        let mut r = req();
+        r.section = "Method".into();
+        let pts = parse_points("- train model");
+        let refs = reference_phrases(&pr, &r, &pts);
+        let base = Prompt { system: "Rule sys.".into(), user: "Rule user.".into() };
+        let got = with_author_patterns(base.clone(), &pr, &r, &refs, &Seen::default());
+        assert!(got.system.contains("Author's patterns:"), "{}", got.system);
+        assert!(got.user.contains("P010") && got.user.contains("We trained {model}"), "{}", got.user);
+        let empty = with_author_patterns(base, &pr, &r, &[], &Seen::default());
+        assert_eq!(empty.user, "Rule user.");
     }
 }

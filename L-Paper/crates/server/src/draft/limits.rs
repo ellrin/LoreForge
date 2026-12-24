@@ -105,11 +105,46 @@ pub(super) fn bind(spec: &mut lore_plot::Spec, sess: &Session) -> Result<(), Str
     }
     Ok(())
 }
+
+/// An interval kept in two columns goes to the two bounds. A bound named as the error is not a
+/// half width.
+// The upper bound was drawn as the length of the bar on both sides, silently when it was positive.
+pub(super) fn pair_bounds(spec: &mut lore_plot::Spec) {
+    let side = |name: &str| {
+        let words: Vec<String> = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect();
+        let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+        if has(&["lower", "low", "lo"]) { Some(false) } else if has(&["upper", "high", "hi"]) { Some(true) } else { None }
+    };
+    let stem = |name: &str| name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "lower" | "low" | "lo" | "upper" | "high" | "hi") && w.parse::<u32>().is_err()).collect::<Vec<_>>().join(" ");
+    for panel in &mut spec.panels {
+        let Some(table) = panel.data.as_deref().and_then(|k| spec.data.get(k)).or_else(|| spec.data.values().next()) else { continue };
+        for series in &mut panel.series {
+            let Some(err) = series.err.clone() else { continue };
+            let Some(is_upper) = side(&err) else { continue };
+            let Some(other) = table.columns.iter().find(|c| side(c) == Some(!is_upper) && stem(c) == stem(&err)) else { continue };
+            let (lo, hi) = if is_upper { (other.clone(), err) } else { (err, other.clone()) };
+            series.err = None;
+            series.rest.insert("err_low".into(), lo.into());
+            series.rest.insert("err_high".into(), hi.into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pc_core::draft::session::ResultTable;
     use serde_json::json;
+    #[test]
+    fn a_bound_is_never_a_half_width() {
+        let mut spec = lore_plot::Spec::from_value(json!({"lore_plot":1,"data":{"R":{"columns":["Group","Bias^1","Lower CI^2","Upper CI^2","Other","Other_sd"],"rows":[["a",2.1,1.7,2.5,0.4,0.1],["b",-1.3,-1.9,-0.7,0.6,0.1],["c",0.8,0.4,1.2,0.5,0.1]]}},
+            "panels":[{"type":"bar","x":"Group","data":"R","series":[{"y":"Bias^1","err":"Upper CI^2"},{"y":"Other","err":"Other_sd"}]}]})).unwrap();
+        pair_bounds(&mut spec);
+        let s = &spec.panels[0].series;
+        assert_eq!((s[0].err.clone(), s[0].rest["err_low"].as_str(), s[0].rest["err_high"].as_str()), (None, Some("Lower CI^2"), Some("Upper CI^2")));
+        assert_eq!(s[1].err.as_deref(), Some("Other_sd"));
+        lore_plot::publication::check(&spec).unwrap();
+    }
     #[test]
     fn preserve_asymmetric_intervals_by_category_even_after_sort_and_omission() {
         let mut sess = Session::default();

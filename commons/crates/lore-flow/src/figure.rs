@@ -493,6 +493,7 @@ impl FlowSpec {
         let mut g = self.graph(&cat.library)?;
         let mut theme = cat.theme(&self.theme);
         let mut opt = LayoutOptions { frame, place: self.place.clone(), ends: self.ends.clone(), ..Default::default() };
+        opt.columns = self.other.get("columns_v1").and_then(Value::as_bool) == Some(true);
         if let Some(p) = self.page.as_ref().filter(|p| p.width_pt > 0.0 && p.ratio[0] > 0 && p.ratio[1] > 0) {
             opt.page = Some(crate::plate::Format::new(p.width_pt, (p.ratio[0], p.ratio[1])));
             opt.arrangement = p.arrangement.clone();
@@ -689,7 +690,7 @@ pub fn render(spec: &FlowSpec, cat: &Catalogue, notation: Option<&lore_notation:
     if let Some(t) = &spec.timeline {
         // a timeline is placed and drawn by its own style; it comes back as the same Figure
         let (bounds, scale, built) = crate::timeline::tracks::render(t, cat, &cat.theme(&spec.theme).font, frame, first_id)?;
-        let layout = crate::layout::Layout { nodes: vec![], panels: vec![], regions: vec![], legend: vec![], swatches: vec![], edge_labels: BTreeMap::new(), bounds, scale };
+        let layout = crate::layout::Layout { nodes: vec![], panels: vec![], regions: vec![], legend: vec![], swatches: vec![], edge_labels: BTreeMap::new(), bounds, scale, said: None };
         return Ok((Figure { layout, routes: vec![], built, composition_applied: None }, Graph { fig: t.fig_id().to_string(), ..Default::default() }));
     }
     let (g, theme, options) = spec.prepare(cat, frame)?;

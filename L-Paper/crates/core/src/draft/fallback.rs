@@ -196,11 +196,12 @@ pub fn merge_records(parts: Vec<RecordReply>) -> RecordReply {
     out
 }
 
-/// Numbers in a table cell (`0.83`, `12`, `-1.5`; a `±` spread counts as
+/// Numbers in a table cell (`0.83`, `12`, `-1.5`, `1,234`; a `±` spread counts as
 /// two numbers).
 pub fn measurement_tokens(cell: &str) -> Vec<String> {
+    // Match thousands-separated numbers as one token; without this, `1,234` splits into `1` and `234` and triggers false unfound-number warnings.
     static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"[+−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+−-]?[0-9]+)?%?").unwrap()
+        regex::Regex::new(r"[+−-]?(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+−-]?[0-9]+)?%?").unwrap()
     });
     NUMBER.find_iter(cell).map(|m| m.as_str().replace('−', "-")).collect()
 }
@@ -250,12 +251,13 @@ pub fn check_labelled(record: &str, experiments: &[Experiment]) -> Result<(), St
 /// ones not found (the author checks them; nothing is removed). Returns how
 /// many tables were flagged.
 pub fn flag_unfound_numbers(tables: &mut [ResultTable], record: &str) -> usize {
-    let source: std::collections::HashSet<_> = measurement_tokens(record).into_iter().collect();
+    // Strip thousands commas when comparing so `1,234` in the record matches both `1,234` and `1234` in tables.
+    let source: std::collections::HashSet<_> = measurement_tokens(record).into_iter().map(|n| n.replace(',', "")).collect();
     let mut flagged = 0;
     for t in tables.iter_mut() {
         let mut missing: Vec<String> = vec![];
         for n in t.rows.iter().flatten().flat_map(|c| measurement_tokens(c)) {
-            if !source.contains(&n) && !missing.contains(&n) {
+            if !source.contains(&n.replace(',', "")) && !missing.contains(&n) {
                 missing.push(n);
             }
         }
@@ -491,6 +493,25 @@ mod tests {
         assert_eq!(t[0].note, "");
         assert!(t[1].note.starts_with("主表") && t[1].note.contains("0.91"), "{}", t[1].note);
         assert_eq!(t[1].rows[0][1], "0.91");
+    }
+
+    #[test]
+    fn thousands_separated_numbers_not_split_or_misflagged() {
+        assert_eq!(measurement_tokens("N = 4,820 samples (1,234.5 ms)"), ["4,820", "1,234.5"]);
+        let mut t = vec![
+            ResultTable {
+                caption: "Cohort".into(),
+                columns: vec!["Split".into(), "Samples".into()],
+                rows: vec![
+                    vec!["Train".into(), "4,820".into()],
+                    vec!["Val".into(), "1200".into()],
+                ],
+                ..Default::default()
+            },
+        ];
+        // Record has 4,820 and 1,200; neither should be split or falsely flagged.
+        assert_eq!(flag_unfound_numbers(&mut t, "Train: 4,820; Val: 1,200"), 0);
+        assert!(t[0].note.is_empty(), "unexpected note: {}", t[0].note);
     }
 
     #[test]

@@ -46,7 +46,17 @@ pub fn use_pdf_maker(f: Arc<PdfMaker>) {
     let _ = PDF.set(f);
 }
 
+// A unit test's stand-in is its own thread's: the other tests of the binary print real PDFs.
+#[cfg(test)]
+thread_local! {
+    static TEST_PDF: std::cell::RefCell<Option<Arc<PdfMaker>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn make_pdf(svg: &str) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    if let Some(f) = TEST_PDF.with(|f| f.borrow().clone()) {
+        return f(svg);
+    }
     match PDF.get() {
         Some(f) => f(svg),
         None => lore_plot::export::export(&lore_plot::Tools::find(), svg, None, lore_plot::Format::Pdf, 0).map_err(|e| e.to_string()),
@@ -678,7 +688,7 @@ mod tests {
 
     #[test]
     fn save_figure_surfaces_notation_findings_when_notation_is_provided() {
-        use_pdf_maker(Arc::new(|_svg| Ok(b"%PDF-1.4 test".to_vec())));
+        TEST_PDF.with(|f| *f.borrow_mut() = Some(Arc::new(|_svg| Ok(b"%PDF-1.4 test".to_vec()))));
         let dir = tempfile::tempdir().unwrap();
         let not = lore_notation::Notation::from_json(
             r#"{"version":1,"entries":[{"id":"w","kind":"symbol","latex":"\\boldsymbol{w}","meaning_en":"weight"}]}"#,

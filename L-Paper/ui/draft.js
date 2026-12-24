@@ -47,6 +47,13 @@ const PCDraft = (() => {
   const written = () => (sess().skeleton?.sections ?? []).some((s) => s.blocks.some((b) => b.paras.some((p) => (p.text ?? "").trim())));
   const structured = () => sess().records.some((r) => /\.lore\.json$/i.test(r.file));
   const recordRead = () => sess().experiments.length > 0 || !!sess().record_summary;
+  // 公版紀錄 built (or being built) but not confirmed: nothing is planned in words or written yet
+  const cardWaits = () => { const rc = sess().record_card; return !!rc && (rc.running || ((rc.cards?.length || rc.entries?.length) && !rc.confirmed)); };
+  const cardActions = () => ({
+    again: () => run("整理公版紀錄", () => call("/card", modelBody("record")), true),
+    accept: () => run("確認公版紀錄", () => call("/card/confirm"), true),
+    save: (body) => run("儲存公版紀錄", () => call("/card", body, "PUT"), true),
+  });
   /** Where a session opens: audit and revision where they were, everything between at the skeleton
    *  once the record is read (a session from the replaced flow lands there too). */
   function landing() {
@@ -360,7 +367,7 @@ const PCDraft = (() => {
   /** 預想選項 are prepared in the background: look again until every group has them. */
   function schedulePrep() {
     clearTimeout(D.prepTimer);
-    if (!D.data || !(sess().groups.some((g) => g.prep === "running" || g.grade === "running") || sess().figures?.running || D.data.planning)) return;
+    if (!D.data || !(sess().groups.some((g) => g.prep === "running" || g.grade === "running") || sess().figures?.running || sess().record_card?.running || D.data.planning)) return;
     D.prepTimer = setTimeout(async () => {
       if (!$("#dlgDraft").open || D.busy) { schedulePrep(); return; }
       try { D.data = await api(withChapter(base())); draw(); } catch { /* next time */ }
@@ -551,8 +558,14 @@ const PCDraft = (() => {
       D.figAsked = true;
       queueMicrotask(() => run("規劃圖表", () => call("/figures", modelBody("figures")), true));
     }
+    // then the record card, once, from the record and that plan
+    const figs = sess().figures;
+    if ((key === "record" || key === "skeleton") && recordRead() && !structured() && !sess().defer_record_jobs && !hasSkeleton() && figs && !figs.running && !figs.failed && !sess().record_card && !D.cardAsked && !D.busy && !D.err && !D.cancelled) {
+      D.cardAsked = true;
+      queueMicrotask(cardActions().again);
+    }
     const figuring = !!sess().figures?.running && !hasSkeleton();
-    const skReady = key === "skeleton" && !gated && !D.busy && !D.err && !figuring && (hasSkeleton() || recordRead());
+    const skReady = key === "skeleton" && !gated && !D.busy && !D.err && !figuring && (hasSkeleton() || (recordRead() && !cardWaits()));
     refsChip();
     showSk(skReady);
     if (skReady) { $("#dlgDraft").classList.remove("with-side"); return; }
@@ -570,6 +583,7 @@ const PCDraft = (() => {
     if (key === "skeleton") {
       // 素材 lists the figure plan: wait for it, so the first list is the whole one
       if (figuring) { main.append(busyBar("規劃圖表…")); schedulePrep(); return; }
+      if (cardWaits() && !D.busy) { main.append(row(note("公版紀錄還沒確認"), btn("看公版紀錄", () => go(stepIdx("record"))))); schedulePrep(); return; }
       if (!sess().records.length && !D.busy) main.append(row(note("骨架從實驗記錄排出來"), btn("上傳實驗記錄", () => go(stepIdx("record")))));
       return;
     }
@@ -1004,7 +1018,7 @@ const PCDraft = (() => {
     const done = sess().experiments.length > 0;
     const tidy = btn(structured() ? (done ? "重新匯入" : "本機匯入") : done ? "重新整理" : "整理實驗記錄", () => run(structured() ? "驗證格式" : "整理實驗記錄", () => call("/record", structured() ? {} : modelBody("record"))), done ? "ghost small" : "primary small");
     tidy.disabled ||= !sess().records.length || (structured() && sess().records.length !== 1);
-    main.append(row(tidy, stepTag("record"), el("span", "df-grow"), ...(done ? [btn("檢視骨架素材", () => go(stepIdx("skeleton")), "primary small")] : [])));
+    main.append(row(tidy, stepTag("record"), el("span", "df-grow"), ...(done ? [btn("檢視骨架素材", () => go(stepIdx("skeleton")), cardWaits() ? "ghost small" : "primary small")] : [])));
     if (done && sess().defer_record_jobs) {
       const f = sess().figures;
       const plan = btn(f?.running ? "規劃中…" : "用本機模型規劃圖表", () => run("規劃圖表", () => call("/figures", { model: "local:managed" })), "ghost small");
@@ -1012,7 +1026,10 @@ const PCDraft = (() => {
       main.append(row(plan, note("後續排骨架與撰寫會依各步驟的模型設定執行。")));
       if (f?.failed) main.append(note(f.failed, "warn"));
     }
-    if (sess().figures?.items?.length) {
+    const rc = sess().record_card;
+    if (rc || (done && !hasSkeleton() && !structured() && sess().figures && !sess().figures.running)) {
+      main.append(PCRecordCard.node(rc ?? {}, cardActions()));
+    } else if (sess().figures?.items?.length) {
       const items = sess().figures.items.filter(i => i.status !== "removed");
       const panel = fold("圖表與證據", items.length);
       for (const [what, kind, range] of [["圖", "figure", sess().figures.figures], ["表", "table", sess().figures.tables]]) {

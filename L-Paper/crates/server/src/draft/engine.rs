@@ -202,15 +202,31 @@ pub async fn record(e: &dyn Engines, key_value: &str, lens: &Lens, records: &str
     let task = "pc-draft-record";
     let schema = dp::record_schema();
     let parse = |x: &str| dp::parse_record(x, lens);
+    let mut truncation_notice: Option<String> = None;
     let (mut r, used) = first_working!(e, task, picked, |c| match c.budget {
         None => {
-            let text = if records.chars().count() > RECORD_MAX_CHARS { records.chars().take(RECORD_MAX_CHARS).collect::<String>() + "\n[… record truncated …]\n" } else { records.to_string() };
+            let (text, notice) = pc_core::draft::intake::truncate_records_with_notice(records, RECORD_MAX_CHARS);
+            truncation_notice = notice;
             ask(e, task, &c, &dp::record_prompt(key_value, lens, &text, material), &schema, parse).await
         }
-        Some(b) => record_in_pieces(e, &c, b, key_value, lens, records, material).await,
+        Some(b) => {
+            truncation_notice = None;
+            record_in_pieces(e, &c, b, key_value, lens, records, material).await
+        }
     })?;
     fb::check_labelled(records, &r.experiments)?;
     fb::flag_unfound_numbers(&mut r.tables, records);
+    // Surface truncation warnings and programmatic cross-file conflicts directly in `conflicts` so the author sees them.
+    if let Some(notice) = truncation_notice {
+        if !r.conflicts.contains(&notice) {
+            r.conflicts.push(notice);
+        }
+    }
+    for conflict in pc_core::draft::intake::detect_cross_file_conflicts(records) {
+        if !r.conflicts.contains(&conflict) {
+            r.conflicts.push(conflict);
+        }
+    }
     Ok((r, used))
 }
 
@@ -281,6 +297,20 @@ pub async fn figures(e: &dyn Engines, prompt: &Prompt, known: &std::collections:
     let task = pc_core::draft::figures::TASK;
     let schema = pc_core::draft::figures::schema();
     first_working!(e, task, picked, |c| ask(e, task, &c, prompt, &schema, |x| pc_core::draft::figures::parse(x, known, pending, paper_labels)).await)
+}
+
+/// 公版紀錄: the build call (the reply read by the card's parser).
+pub async fn record_card(e: &dyn Engines, prompt: &Prompt, picked: Option<&str>) -> Result<(pc_core::draft::card::RecordCard, EngineUsed), String> {
+    use pc_core::draft::card_prompt as cp;
+    let schema = cp::schema();
+    first_working!(e, cp::TASK_BUILD, picked, |c| ask(e, cp::TASK_BUILD, &c, prompt, &schema, cp::parse).await)
+}
+
+/// 公版紀錄: the one review on the task's own model.
+pub async fn record_card_review(e: &dyn Engines, prompt: &Prompt) -> Result<(Vec<pc_core::draft::card::Finding>, EngineUsed), String> {
+    use pc_core::draft::card_prompt as cp;
+    let schema = cp::review_schema();
+    first_working!(e, cp::TASK_REVIEW, None, |c| ask(e, cp::TASK_REVIEW, &c, prompt, &schema, cp::parse_review).await)
 }
 
 /// 深度討論: one reply (Sonnet; cloud only, the task has no local fallback).
@@ -389,6 +419,7 @@ async fn audit_by_section_parallel(
             let schema = schema.clone();
             async move { (idx, ask(e, task, c, &prompt, &schema, dp::parse_audit).await) }
         })
+        // Speed: the review reads five sections at once.
         .buffer_unordered(5)
         .collect()
         .await;

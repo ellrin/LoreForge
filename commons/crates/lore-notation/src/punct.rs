@@ -18,6 +18,9 @@ use serde::Serialize;
 /// Marks the guard knows. A mark in [`Rule::allowed`] is never a violation.
 const MARKS: &[char] = &[':', ';', '—', '–', '"', '“', '”', '‘', '’', '!', '?'];
 
+/// Shown to the writer as the words that keep their hyphen.
+const EXAMPLES: &[&str] = &["pre-registered", "post-hoc", "held-out", "fine-tuned", "de-identified"];
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rule {
     /// Punctuation allowed in prose besides what is always fine (parentheses, apostrophes of
@@ -106,7 +109,8 @@ impl Rule {
         }
         let marks: String = self.allowed.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(" and ");
         let mut s = format!(
-            "Punctuation in prose: only {marks} (parentheses only for an abbreviation or statistics). No colons, semicolons, dashes, quotation marks or exclamation marks; a range is written \"0.70 to 0.75\"; keep hyphenated technical terms from the notes and standard bound-prefix compounds (e.g. \"semi-supervised\", \"pre-trained\", \"multi-scale\", \"non-linear\", \"end-to-end\", \"cross-modal\") intact, and avoid coining decorative compounds."
+            "Punctuation in prose: only {marks} (parentheses only for an abbreviation or statistics). No colons, semicolons, dashes, quotation marks or exclamation marks; a range is written \"0.70 to 0.75\"; words with a bound prefix, established compounds and the technical terms of the notes keep their hyphen ({}), other word pairs are written open.",
+            EXAMPLES.iter().filter(|x| established(x)).map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ")
         );
         if let Some(w) = self.max_words {
             s += &format!(" At most {w} words per sentence.");
@@ -333,9 +337,25 @@ fn is_word_char(c: u8) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-/// Prefixes that cannot stand alone: a compound that starts with one is still a finding (the
-/// author wants few compounds, a model rewrites it), but it is never opened mechanically:
-/// "pre trained" and "non linear" are not English.
+/// Compounds that are ordinary English with their hyphen. With [`PREFIXES`] this is the one list
+/// the check and the prompt both go by.
+// Without it "held out" and "fine tuned" were printed, and paragraphs were rewritten over a hyphen.
+pub const ESTABLISHED: &[&str] = &[
+    "held-out", "hold-out", "fine-tune", "fine-tuned", "fine-tuning", "follow-up", "cross-validation", "long-tailed", "well-known", "well-established",
+    "open-source", "state-of-the-art", "end-to-end", "in-house", "real-world", "large-scale", "high-resolution", "low-resolution", "patient-level",
+    "image-level", "two-sided", "one-sided", "long-term", "short-term", "time-consuming", "time-intensive", "evidence-based", "decision-making",
+    "chi-squared",
+];
+
+/// A word with a bound prefix ("pre-registered", "co-occurs") or a compound of [`ESTABLISHED`]
+/// (its plural too): never a finding, never opened.
+pub fn established(token: &str) -> bool {
+    let t = token.to_lowercase();
+    ESTABLISHED.iter().any(|x| t == *x || t.strip_suffix('s') == Some(x))
+        || t.split_once('-').is_some_and(|(first, rest)| PREFIXES.contains(&first) && (!rest.contains('-') || established(rest)))
+}
+
+/// Prefixes that cannot stand alone: "pre registered" and "non linear" are not English.
 const PREFIXES: &[&str] = &[
     "anti", "auto", "bi", "co", "counter", "de", "hyper", "hypo", "inter", "intra", "macro", "meta", "micro", "mid", "mini", "multi", "non",
     "over", "post", "pre", "pseudo", "quasi", "re", "self", "semi", "sub", "super", "trans", "tri", "ultra", "un", "under", "uni",
@@ -345,7 +365,7 @@ const PREFIXES: &[&str] = &[
 fn hyphen_ok(token: &str, rule: &Rule, exempt: &[String]) -> bool {
     // a name, not a compound: a digit or a capital inside a part (ResNet-50, U-Net, BERT-base,
     // t-SNE). Opening it ("ResNet 50") would change the name.
-    if token.split('-').any(|p| p.chars().any(|c| c.is_ascii_digit()) || p.chars().skip(1).any(|c| c.is_ascii_uppercase()) || (p.len() == 1 && p.chars().all(|c| c.is_ascii_uppercase()))) {
+    if established(token) || token.split('-').any(|p| p.chars().any(|c| c.is_ascii_digit()) || p.chars().skip(1).any(|c| c.is_ascii_uppercase()) || (p.len() == 1 && p.chars().all(|c| c.is_ascii_uppercase()))) {
         return true;
     }
     let t = token.to_lowercase();
@@ -667,7 +687,6 @@ pub fn fix(text: &str, rule: &Rule, exempt: &[String]) -> String {
             }
             Kind::Range => " to ".into(),
             Kind::Quote => String::new(),
-            Kind::Hyphen if found.split_once('-').is_some_and(|(first, rest)| !rest.contains('-') && PREFIXES.contains(&first.to_lowercase().as_str())) => continue,
             Kind::Hyphen => found.replace('-', " "),
             _ => continue,
         };
@@ -714,6 +733,14 @@ pub struct Guard {
 impl Guard {
     pub fn active(&self) -> bool {
         self.rule.enabled()
+    }
+    /// What a second model call is worth: nothing when the text breaks only what [`Guard::fix`]
+    /// puts right by itself (hyphens and spellings).
+    // 11 of 12 whole-paragraph rewrites of one paper were only about a hyphen.
+    pub fn worth_a_rewrite(&self, text: &str) -> Vec<Violation> {
+        let found = self.check(text);
+        let ours = found.iter().all(|v| matches!(v.kind, Kind::Hyphen | Kind::Spelling));
+        if ours && self.check(&self.fix(text)).is_empty() { vec![] } else { found }
     }
     pub fn check(&self, text: &str) -> Vec<Violation> {
         if !self.active() {
@@ -840,8 +867,8 @@ The model's AUC (95\\% CI, 0.70 to 0.75) on 65,133 patients improved, as a regio
 Chest X-ray, COVID-19 and Grad-CAM maps were used \\pending{P1}{site-B AUC}\\pendingdep{P1}.\n\\begin{equation}f(x) = x; y\\end{equation}\n";
         assert_eq!(check(ok, &rule(), &[]), vec![], "{:?}", check(ok, &rule(), &[]));
         // the document's own terms (reference titles, notation)
-        assert_eq!(kinds("A self-supervised encoder.", &[]), [Kind::Hyphen]);
-        assert!(kinds("A self-supervised encoder.", &hyphenated_terms("Self-Supervised Learning of Chest Images")).is_empty());
+        assert_eq!(kinds("A data-driven encoder.", &[]), [Kind::Hyphen]);
+        assert!(kinds("A data-driven encoder.", &hyphenated_terms("Data-Driven Learning of Chest Images")).is_empty());
         assert_eq!(hyphenated_terms("Self-Supervised x-ray, a-b-c; -x"), ["a-b-c", "Self-Supervised", "x-ray"]);
         // e.g. and et al. do not end a sentence; a long aside is flagged
         assert!(kinds("As in Lee et al. (2020), e.g. the encoder works.", &[]).is_empty());
@@ -852,16 +879,26 @@ Chest X-ray, COVID-19 and Grad-CAM maps were used \\pending{P1}{site-B AUC}\\pen
     }
 
     #[test]
-    fn a_bound_prefix_is_never_opened_by_the_mechanical_fix() {
+    fn prefixed_words_and_established_compounds_keep_their_hyphen() {
         let r = Rule { hyphen_whitelist: vec![], ..rule() };
-        let t = "A pre-trained, non-linear, semi-supervised, multi-scale model with self-attention and co-occurrence counts.";
-        // found (few compounds: a model rewrites them, or they are a warning), never opened by code
-        assert_eq!(kinds(t, &[]).iter().filter(|k| **k == Kind::Hyphen).count(), 6);
-        assert_eq!(fix(t, &r, &[]), t);
-        // an ordinary compound is still opened, and a preferred spelling still wins over the prefix rule
-        assert_eq!(fix("An end-to-end, data-driven model.", &r, &[]), "An end to end, data driven model.");
+        let ok = "A pre-registered and post-hoc and fine-tuned and held-out and de-identified and non-linear un-fine-tuned model with end-to-end follow-ups co-occurs.";
+        assert!(kinds(ok, &[]).is_empty(), "{:?}", kinds(ok, &[]));
+        assert_eq!(fix(ok, &r, &[]), ok);
+        // a new stack is refused, an unlisted pair is opened
+        assert_eq!(kinds("A zorp-bank-sorted set.", &[]), [Kind::Hyphen]);
+        assert_eq!(kinds("A pre-zorp-bank set.", &[]), [Kind::Hyphen]);
+        assert_eq!(fix("A data-driven model.", &r, &[]), "A data driven model.");
         let sp = Rule { spellings: vec!["cross entropy".into()], ..r.clone() };
         assert_eq!(fix("The cross-entropy loss.", &sp, &[]), "The cross entropy loss.");
+        assert!(rule().prompt_line().contains("keep their hyphen (\"pre-registered\", \"post-hoc\", \"held-out\""));
+    }
+
+    #[test]
+    fn only_what_code_cannot_put_right_is_worth_a_second_call() {
+        let g = Guard { rule: rule(), exempt: vec![] };
+        assert!(g.worth_a_rewrite("A data-driven view of the test-set.").is_empty());
+        assert_eq!(g.worth_a_rewrite("A data-driven view: fast.").len(), 2);
+        assert!(!g.worth_a_rewrite("A data-driven view of a zorp.\n\nIt is fast; very.").is_empty());
     }
 
     #[test]

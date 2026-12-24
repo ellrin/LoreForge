@@ -116,9 +116,19 @@ pub struct Para {
     /// The author's reason for adding or moving it, until the next 暫存.
     #[serde(default)]
     pub reason: String,
+    /// A Results paragraph: why the result came out so, as the author answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_reason: Option<crate::draft::rules::Reason>,
+    /// A Discussion paragraph: the Results paragraphs it interprets.
+    // A block points at one Results block only, so a paragraph was given another result's claims.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explains: Vec<String>,
     /// Edited since the last 暫存.
     #[serde(default)]
     pub touched: bool,
+    /// The text is the author's (typed, or a change accepted): never rewritten without being asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hand: bool,
     /// Normalized evidence ids (record/table/figure sources) bound to this paragraph for incremental impact tracking.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence_ids: Vec<String>,
@@ -418,6 +428,9 @@ pub struct Skeleton {
     /// A follow-up thread → the thread it follows (never a second follow-up).
     #[serde(default)]
     pub follow_of: BTreeMap<String, String>,
+    /// A "why did it come out so" thread → the basis of each of its options, in order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub why: BTreeMap<String, Vec<crate::draft::rules::Basis>>,
     #[serde(default)]
     pub job: Option<Job>,
     /// Answered threads whose paragraph was removed while their fill-in ran: the fill-in lands
@@ -612,9 +625,15 @@ impl Skeleton {
         self.threads.iter_mut().find(|t| t.id == id)
     }
 
-    /// The open thread to show now: the first open one in asking order.
+    /// The open thread to show now: the take-home question before any other, then a why question
+    /// (the writing hangs on both), else the first open one in asking order.
     pub fn next(&self) -> Option<String> {
-        self.threads.iter().find(|t| t.status == "open" && !t.question.is_empty()).map(|t| t.id.clone())
+        let open = || self.threads.iter().filter(|t| t.status == "open" && !t.question.is_empty());
+        open()
+            .find(|t| t.anchor == crate::draft::ask::TAKEAWAY_ANCHOR)
+            .or_else(|| open().find(|t| self.why.contains_key(&t.id)))
+            .or_else(|| open().next())
+            .map(|t| t.id.clone())
     }
 
     pub fn dirty(&self) -> bool {
@@ -629,6 +648,68 @@ impl Skeleton {
     /// A paragraph id or a block id that exists.
     pub fn has(&self, id: &str) -> bool {
         self.find(id).is_some() || self.find_block(id).is_some()
+    }
+
+    /// The author's answers paragraph `id` is written from: its own why answer, and for a
+    /// Discussion, Conclusion or Abstract paragraph those of the results it shares evidence with.
+    /// Empty when no cause was given: a text written without one says nothing to take back.
+    pub fn answers_for(&self, id: &str) -> String {
+        let Some(p) = self.para(id) else { return String::new() };
+        let draws = |x: &Para| x.id == p.id || self.drawing_on(&x.id).iter().any(|d| *d == p.id);
+        self.paras()
+            .filter(|x| draws(x))
+            .filter_map(|x| x.result_reason.as_ref().filter(|r| r.basis != crate::draft::rules::Basis::None).map(|r| (x, r)))
+            .map(|(x, r)| format!("About the result \"{}\": {}", x.say, crate::draft::rules::reason_line(Some(r))))
+            .collect()
+    }
+
+    /// The Discussion, Conclusion and Abstract paragraphs that share a record, table or figure
+    /// with the Results paragraph `id`. One that names none sums the results up (the planner gives
+    /// most of them nothing), so it draws on each; a limitation paragraph does not.
+    pub fn drawing_on(&self, id: &str) -> Vec<String> {
+        let Some(from) = self.para(id).filter(|_| self.section_of(id).is_some_and(|s| s.role == "results")) else { return vec![] };
+        let ids = |p: &Para| {
+            let mut x: std::collections::BTreeSet<String> = collect_evidence_ids(p).into_iter().collect();
+            x.extend(p.points.iter().flat_map(|pt| pt.floats.iter().cloned()));
+            x
+        };
+        let mine = ids(from);
+        self.sections
+            .iter()
+            .filter(|s| matches!(s.role.as_str(), "discussion" | "conclusion" | "abstract"))
+            .flat_map(|s| &s.blocks)
+            .flat_map(|b| &b.paras)
+            .filter(|p| {
+                let theirs = ids(p);
+                if theirs.is_empty() { !p.kind.contains("Limitation") } else { !theirs.is_disjoint(&mine) }
+            })
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    /// The why answer of Results paragraph `id` changed: the texts written from it are marked.
+    pub fn mark_answered(&mut self, id: &str) {
+        let mut ids = self.drawing_on(id);
+        ids.push(id.to_string());
+        for p in self.paras_mut().filter(|p| ids.contains(&p.id) && !p.text.trim().is_empty()) {
+            if !p.problems.iter().any(|x| x == plan::STALE_TEXT) {
+                p.problems.push(plan::STALE_TEXT.into());
+            }
+        }
+    }
+
+    /// A marked text the pre-writing may redo by itself: not the author's, not done, and no
+    /// proposed change waiting on it. One outside the Results waits for the last why question.
+    pub fn redoable(&self, p: &Para) -> bool {
+        let sums_up = !self.section_of(&p.id).is_some_and(|s| s.role == "results");
+        // Speed: redone once after the last answer, not once per answer.
+        !(sums_up && self.threads.iter().any(|t| t.status == "open" && self.why.contains_key(&t.id)))
+            && !p.hand
+            && !p.touched
+            && p.state != State::Done
+            && !p.text.trim().is_empty()
+            && p.problems.iter().any(|x| x == plan::STALE_TEXT)
+            && !self.threads.iter().flat_map(|t| &t.changes).any(|c| c.target == p.id && c.state == "proposed")
     }
 
     /// The page's view of it.
@@ -972,7 +1053,10 @@ impl Skeleton {
                 match k.as_str() {
                     "say" => p.say = v.as_str().unwrap_or("").trim().to_string(),
                     "kind" => p.kind = v.as_str().unwrap_or("").trim().to_string(),
-                    "text" => p.text = v.as_str().unwrap_or("").to_string(),
+                    "text" => {
+                        p.text = v.as_str().unwrap_or("").to_string();
+                        p.hand = !p.text.trim().is_empty();
+                    }
                     "points" => p.points = points_of(&v).unwrap_or_default(),
                     "cites" => p.cites = cites_of(&v).unwrap_or_default(),
                     _ => {}

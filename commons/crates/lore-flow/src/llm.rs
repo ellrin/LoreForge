@@ -144,6 +144,7 @@ pub fn schema_with(lib: &Library) -> Value {
     })
 }
 
+// "No invented bars or pictures" below: invented bars or images in a figure read as real results.
 fn system_with(p: &FlowPrompt, lib: &Library, k: &Knowledge, shown: &Shown) -> String {
     let with_styles = !k.modules.is_empty() || !k.examples.is_empty();
     let mut s = String::from(
@@ -610,6 +611,7 @@ const MAX_TEXT_EXAMPLE: usize = 4500;
 const MAX_LIBRARY_CHARS: usize = 8_000;
 
 /// The language, taught once. Compact and exact: every sentence is one the parser reads.
+// "Never invent measurements or draw a paper's photo": invented bars or images in a figure read as real results.
 const LANGUAGE_GUIDE: &str = r##"You draw a figure by WRITING ITS TEXT in a small figure language. A program checks the text, lays it out and draws it. Reply with one JSON object {"dsl": "<the figure text>", "vars_new": [{"id","latex","meaning"}]}. Inside the JSON string a newline is \n, a quote is \" and every LaTeX backslash is doubled (\\mathcal).
 
 ## What the author wants of a figure

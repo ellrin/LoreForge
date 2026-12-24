@@ -652,6 +652,7 @@ struct LlmTermNormOut {
     mappings: Vec<TermMapping>,
 }
 
+// 999 marks a result not in yet: mapping it to words would lose which values are missing.
 async fn terms_normalize(
     State(s): State<Shared>,
     AxPath(name): AxPath<String>,
@@ -672,6 +673,8 @@ async fn terms_normalize(
 
     let prompt = Prompt {
         system: "Replace internal shorthand with concise terminology supported by the manuscript. Omit ambiguous replacements.\n\
+Shorthand is what only the research team understands: labels of study arms or groups taken from trial or lab use (arm (i)), counts of random seeds (say independent runs), \
+names of scripts, files, checkpoints or experiments, and informal abbreviations of a cohort, stratum or effect.\n\
 STRICT EXCLUSIONS:\n\
 - NEVER map or replace numeric placeholders like `999` (keep `999` untouched — it is the system's official unblinded-result placeholder) or any purely numeric string.\n\
 Keep replacements CONCISE (prefer <= 20 chars for model names so tables stay clean). Return ONLY JSON:\n\

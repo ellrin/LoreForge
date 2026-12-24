@@ -1,0 +1,7 @@
+{
+  "order": "The finding first, then its numbers, then what they mean, then the reason when one is given.",
+  "inputs": [],
+  "move": "Say what the data show in the plain words of the journal. Word a conjecture or exploratory observation as a conjecture. Take every number from the inputs below, never from memory or arithmetic.",
+  "check": "The first sentence states a finding. Every number and causal link stands in the inputs.",
+  "avoid": "Coined compounds or 3+ noun stacks (use of/for/on/in), one fails the paper. Praise words. Claims or causes absent from inputs. Seed or single-seed wording."
+}

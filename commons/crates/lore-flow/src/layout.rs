@@ -135,12 +135,14 @@ pub struct LayoutOptions {
     /// With a page: the arrangement picked, as `plate::place` names its options; empty = the
     /// first option.
     pub arrangement: String,
+    /// Placed and wired as a four-column workflow (`col` and `lane` name the places).
+    pub columns: bool,
 }
 
 impl Default for LayoutOptions {
     fn default() -> Self {
         // a 16:9 slide of 10 in with a margin
-        LayoutOptions { composition: None, frame: Rect::new(24.0, 24.0, 672.0, 357.0), max_scale: 1.5, template: None, legend: None, place: BTreeMap::new(), ends: BTreeMap::new(), page: None, arrangement: String::new() }
+        LayoutOptions { composition: None, frame: Rect::new(24.0, 24.0, 672.0, 357.0), max_scale: 1.5, template: None, legend: None, place: BTreeMap::new(), ends: BTreeMap::new(), page: None, arrangement: String::new(), columns: false }
     }
 }
 
@@ -261,6 +263,9 @@ pub struct Layout {
     pub bounds: Rect,
     /// Scale applied to the natural size.
     pub scale: f64,
+    /// Where each line's words stand (edge index → centre), when the layout decides: a line
+    /// not named writes none. `None`: `build` finds them room itself.
+    pub said: Option<BTreeMap<usize, [f64; 2]>>,
 }
 
 impl Layout {
@@ -1719,7 +1724,7 @@ fn layout_fixed(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, opt: &Layo
         s.at = s.at.map(ox, oy, k);
         s.text = s.text.map(ox, oy, k);
     }
-    Layout { nodes, panels, regions, legend, swatches, edge_labels: BTreeMap::new(), bounds: bounds.map(ox, oy, k), scale: k }
+    Layout { nodes, panels, regions, legend, swatches, edge_labels: BTreeMap::new(), bounds: bounds.map(ox, oy, k), scale: k, said: None }
 }
 
 #[cfg(test)]

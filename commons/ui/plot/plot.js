@@ -526,7 +526,7 @@
   const polyline = (pts) => pts.filter((p) => isNum(p[0]) && isNum(p[1])).map((p, i) => `${i ? "L" : "M"}${r2(p[0])} ${r2(p[1])}`).join("");
 
   // helpers the chart files use
-  LorePlot._ = { r2, esc, isNum, num, clamp, clone, col, ncol, table, markerPath, dashArray, polyline, cmap, luminance, darker, hex, toHex, fmtNum, linearTicks, niceStep, quantile, mean, sd, kde, hull, ellipse, trapz, rocFrom, prFrom, kaplanMeier, colorsOf, contScale, bandScale, linScale, ROOT_STYLE, PT };
+  LorePlot._ = { r2, esc, isNum, num, clamp, clone, col, ncol, table, markerPath, dashArray, polyline, cmap, luminance, darker, hex, toHex, fmtNum, linearTicks, niceStep, quantile, mean, sd, kde, hull, ellipse, trapz, rocFrom, prFrom, kaplanMeier, colorsOf, contScale, bandScale, linScale, fitRotatedTickBounds, ROOT_STYLE, PT };
   const CHARTS = (LorePlot.CHARTS = LorePlot.CHARTS ?? {});
   Object.defineProperty(LorePlot, "TYPES", { get: () => Object.entries(CHARTS).map(([id, c]) => ({ id, label: c.label, short: c.short ?? c.label, group: c.group ?? "" })) });
 
@@ -802,6 +802,17 @@
     return out.svg;
   }
 
+  /** The plot area's left edge that keeps tilted tick labels inside: a label hangs left of its tick by its
+   *  rotated corner, and the first one was cut off at the page's edge. `ticks` = [{ at: 0..1 along the axis,
+   *  w, h }]; `edge` = where the labels may begin; `width` given: the plot area's width is fixed (square). */
+  function fitRotatedTickBounds(ticks, rad, edge, left, right, width) {
+    for (const t of ticks) {
+      const need = edge + t.w * Math.cos(rad) + (t.h / 2) * Math.sin(rad);
+      left = Math.max(left, width != null ? need - t.at * width : t.at < 1 ? (need - t.at * right) / (1 - t.at) : left);
+    }
+    return left;
+  }
+
   function drawCartesianOrPolar(spec, p, pi, cell, st, o, plan, T, legItems, pos) {
     const out = [];
     const fTick = fontOf(st, "tick"), fLab = fontOf(st, "label"), fTitle = fontOf(st, "title"), fLeg = { ...fontOf(st, "legend"), size: p.legend?.size ?? st.legend.size ?? st.font.legend };
@@ -883,7 +894,7 @@
     // direct labels at line ends: room on the right
     const ends = pos === "direct" ? (plan.ends ?? []).map((e) => ({ ...e, t: T(e.label, { ...fLeg, color: e.color }) })) : [];
     if (ends.length) right -= Math.max(...ends.map((e) => e.t.w)) + pad;
-    const plotL = left + (yl ? yl.h + pad : 0) + yTickW + (hideYT ? 0 : tp) + tickOut + 0.5;
+    let plotL = left + (yl ? yl.h + pad : 0) + yTickW + (hideYT ? 0 : tp) + tickOut + 0.5;
     const plotB = bottom - (xl ? xl.h + pad * 0.7 : 0) - xTickH - (hideXT ? 0 : tp) - tickOut - 0.5;
     const lastHalf = !rot && plan.x.kind !== "band" && xTexts.length && !hideXT ? xTexts.at(-1).w / 2 : 0;
     let plotR = right - Math.max(pad * 0.6, lastHalf - 2);
@@ -898,11 +909,15 @@
       plotR -= bw + pad + tickOut + tp + Math.max(0, ...texts.map((t) => t.w)) + (cbar.label ? cbar.label.h + pad : 0);
     }
     if (plan.x.top) plotT += xTickH + tp;
+    // tilted labels start inside the panel, whatever the length of the first name
+    const tilted = rot && !hideXT && !plan.noTicks ? xt.map((t, k) => ({ at: sx(t.v), w: xTexts[k].w, h: xTexts[k].h })).filter((t) => t.at >= 0 && t.at <= 1) : [];
+    const ownL = plotL, edge = cell.x + 2;
+    plotL = Math.min(fitRotatedTickBounds(tilted, rad, edge, ownL, plotR), Math.max(ownL, plotR - 10));
     let W = Math.max(10, plotR - plotL), H = Math.max(10, plotB - plotT);
     // square plots (ROC, confusion matrix, embeddings): the smaller side, centred
     if (plan.square || p.square) {
       const s = Math.min(W, H);
-      if (W > s) { const d = (W - s) / 2; W = s; plotR = plotL + s; void d; }
+      if (W > s) { W = s; plotL = fitRotatedTickBounds(tilted, rad, edge, ownL, plotR, s); plotR = plotL + s; }
       if (H > s) { plotT += H - s; H = s; }
     }
     sx = plan.x.kind === "band" ? bandScale(plan.x.cats.length, plotL, plotL + W) : mk(plan.x, xconf, plotL, plotL + W, o.shared?.xdom);
@@ -1013,7 +1028,7 @@
       const y = plotB + tickOut + tp + xTickH + pad * 0.7 + xl.asc;
       out.push(xl.place(plotL + W / 2, plan.x.top ? plotT + H + tickOut + pad + xl.asc : y, { anchor: "middle", part: `xaxis:${pi}` }));
     }
-    if (yl) out.push(yl.place(left + yl.asc, plotT + H / 2, { anchor: "middle", rotate: -90, part: `yaxis:${pi}` }));
+    if (yl) out.push(yl.place(left + plotL - ownL + yl.asc, plotT + H / 2, { anchor: "middle", rotate: -90, part: `yaxis:${pi}` }));
     if (title) out.push(title.place(plotL + W / 2, cell.y + title.asc, { anchor: "middle", part: `title:${pi}` }));
     if (pl) out.push(pl.place(cell.x, cell.y + pl.asc, { part: `panellabel:${pi}` }));
 

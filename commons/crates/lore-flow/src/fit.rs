@@ -175,6 +175,68 @@ pub fn measured(spec: &FlowSpec, fig: &Figure, column_pt: f64) -> (f64, f64) {
     )
 }
 
+/// The smallest printed text of a landscape figure (the shared flow rules' own floor).
+pub const LANDSCAPE_MIN_PT: f64 = 7.0;
+/// Text larger than this looks like a slide beside the paper's own: a sparse figure is set smaller.
+const LANDSCAPE_MAX_PT: f64 = 12.0;
+
+/// Type settings tried for a landscape besides the policy's: (scale, wrap in ems, spacing).
+const LANDSCAPE_TRIALS: [(f64, f64, f64); 5] = [(0.8, 95.0, 1.0), (1.35, 95.0, 0.65), (1.7, 95.0, 0.65), (2.1, 95.0, 0.65), (2.25, 8.0, 0.8)];
+
+/// A workflow on a 16:9 sheet `width` points wide, the ratio never given up. The draft's panels,
+/// their arrangement and directions and the blocks' `col`/`lane` are kept. A model shape is too
+/// narrow for its name at print size, so the name stands under it. Of the type settings that print
+/// between [`LANDSCAPE_MIN_PT`] and [`LANDSCAPE_MAX_PT`], the one whose blocks cover most of the
+/// sheet wins; else the smallest text above that, else the largest below the floor. Returns the smallest text in points, which may be below the
+/// floor: the caller decides. `Err`: not a diagram that can be drawn.
+pub fn landscape(spec: &FlowSpec, cat: &Catalogue, notation: Option<&lore_notation::Notation>, width: f64, policy: &Policy) -> Result<(FlowSpec, Figure, f64), String> {
+    let mut g = spec.graph(&cat.library)?;
+    if spec.timeline.is_some() {
+        return Err("時間軸不是流程圖".into());
+    }
+    g.template.clear();
+    for n in &mut g.nodes {
+        if crate::contracts::rigid(n) && !n.label.is_empty() {
+            let name = std::mem::take(&mut n.label);
+            n.caption = if n.caption.is_empty() { name } else { format!("{name}\\\\{}", n.caption) };
+        }
+    }
+    let mut s = spec.clone();
+    s.dsl = crate::dsl::to_dsl(&g);
+    s.layout.clear();
+    s.place.clear();
+    s.ends.clear();
+    s.other.remove("typeset_v1");
+    s.other.remove("auto_ports_v1");
+    // the arrangement is named by its rows, or the plate picks its own and ignores the `arrange` line
+    let arrangement = g.arrange.iter().map(|row| row.join(" ")).collect::<Vec<_>>().join(" / ");
+    s.page = Some(crate::figure::PageSpec { width_pt: width, ratio: [16, 9], arrangement });
+    s.frame = Some([width, width * 9.0 / 16.0]);
+    let (fig, graph) = render(&s, cat, notation, &NoMath, s.frame_rect(), 2)?;
+    // readable first; then fuller, or while unreadable larger
+    let grade = |pt: f64, f: &Figure| {
+        let cover = crate::look::page_cover(&f.layout, (16, 9));
+        if pt > LANDSCAPE_MAX_PT { (1, -pt, cover) } else if pt >= LANDSCAPE_MIN_PT { (2, cover, pt) } else { (0, pt, cover) }
+    };
+    let warnings = fig.built.warnings.len();
+    let pt = measured(&s, &fig, width).0;
+    let mut top = grade(pt, &fig);
+    let mut best = (s.clone(), fig, pt);
+    let theme = cat.theme(&s.theme);
+    let own = LANDSCAPE_TRIALS.map(|(scale, wrap_em, spacing)| Trial { scale, note_ratio: 1.0, wrap_em, chart_scale: None, spacing: Some(spacing), art_scale: None });
+    for trial in own.iter().chain(&policy.trials).chain(&policy.refine).chain(&policy.natural) {
+        let mut candidate = s.clone();
+        candidate.other.insert("typeset_v1".into(), trial.resolve(&graph, &theme));
+        let Ok((next, _)) = render(&candidate, cat, notation, &NoMath, candidate.frame_rect(), 2) else { continue };
+        let size = measured(&candidate, &next, width).0;
+        let mark = grade(size, &next);
+        if mark > top && next.built.warnings.len() <= warnings {
+            (top, best) = (mark, (candidate, next, size));
+        }
+    }
+    Ok(best)
+}
+
 fn near_square(width: f64, height: f64) -> Option<[u32; 2]> {
     if height <= 0. || width <= height {
         return None;
@@ -595,6 +657,53 @@ fn typography(
 mod tests {
     use super::*;
     use crate::figure::PageSpec;
+    fn print(dsl: &str, width: f64) -> (FlowSpec, Figure, f64) {
+        let spec = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() };
+        landscape(&spec, &Catalogue::builtin(), None, width, &Policy::default()).unwrap()
+    }
+
+    const STAGED: &str = "fig t\narrange a b\npanel a \"First\" dir=right\nx: image-stack \"Images\"\nm: encoder \"Shared network\" role=model\nw: box \"Weights\"\nend\npanel b \"Second\" dir=right\ny: image-stack \"Cases\"\nn: encoder \"Same network\" role=model\ns: box \"Scores\"\nend\nx -> m -> w\ny -> n -> s\nw -> y";
+
+    const PATHS: &str = "fig t\na: box \"Slow ramp\" col=0 lane=0\nb: box \"Fast ramp\" col=0 lane=2\nc: box \"Coarse grains\" col=1 lane=0\nd: box \"Fine grains\" col=1 lane=2\ns: box \"Polishing\" col=2 lane=1\nr: box \"Strength\" col=3 lane=1\na -> c -> s\nb -> d -> s\ns -> r";
+
+    #[test]
+    fn a_landscape_stays_sixteen_to_nine_in_the_arrangement_it_states() {
+        let (out, fig, pt) = print(STAGED, 510.0);
+        assert_eq!(out.frame, Some([510.0, 510.0 * 9.0 / 16.0]));
+        assert_eq!(out.page.as_ref().map(|p| (p.ratio, p.arrangement.as_str())), Some(([16, 9], "a b")));
+        assert!(pt >= LANDSCAPE_MIN_PT && measured(&out, &fig, 510.0).0 == pt, "{pt}");
+        assert!(fig.layout.panels[0].rect.right() <= fig.layout.panels[1].rect.x, "side by side as stated");
+        let (out, fig, _) = print(&STAGED.replace("arrange a b", "arrange a / b"), 510.0);
+        assert_eq!(out.page.unwrap().arrangement, "a / b");
+        assert!(fig.layout.panels[0].rect.bottom() <= fig.layout.panels[1].rect.y, "stacked as stated");
+    }
+
+    #[test]
+    fn compared_paths_keep_their_rows_and_meet_in_one_step() {
+        let (_, fig, pt) = print(PATHS, 510.0);
+        assert!(pt >= LANDSCAPE_MIN_PT && pt <= LANDSCAPE_MAX_PT, "{pt}");
+        let y: Vec<f64> = fig.layout.nodes.iter().map(|n| n.rect.cy()).collect();
+        assert!((y[0] - y[2]).abs() < 1.0 && (y[1] - y[3]).abs() < 1.0 && y[0] < y[4] && y[4] < y[1], "{y:?}");
+    }
+
+    #[test]
+    fn a_model_name_stands_under_its_shape_and_the_shape_stays() {
+        let cat = Catalogue::builtin();
+        let (out, _, _) = print(&STAGED.replace("role=model\nw:", "role=model caption=\"small\"\nw:"), 510.0);
+        let g = out.graph(&cat.library).unwrap();
+        let (m, n) = (&g.nodes[g.node_index("m").unwrap()], &g.nodes[g.node_index("n").unwrap()]);
+        assert_eq!((m.module.as_str(), m.label.as_str()), ("encoder", ""));
+        assert_eq!(m.caption.replace("\\\\", " "), "Shared network small");
+        assert_eq!(n.caption.replace("\\\\", " "), "Same network");
+    }
+
+    #[test]
+    fn text_below_the_floor_is_returned_with_its_size() {
+        let (out, _, pt) = print(STAGED, 130.0);
+        assert!(pt > 0.0 && pt < LANDSCAPE_MIN_PT, "{pt}");
+        assert_eq!(out.frame, Some([130.0, 130.0 * 9.0 / 16.0]), "never reshaped");
+    }
+
     #[test]
     fn a_crossing_side_input_can_bypass_a_panel_but_cannot_move_a_fixed_endpoint() {
         let mut spec = input();

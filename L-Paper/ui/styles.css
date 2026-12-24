@@ -1790,3 +1790,7 @@ textarea.np-input { resize: vertical; line-height: 1.55; }
   .rv-mks { right: 2px; }
   .para.rv-has-cm::before { left: -10px; }
 }
+
+/* 自造複合詞: marked until the author keeps or changes it */
+mark.coined { background: rgba(245, 180, 0, .28); color: inherit; border-bottom: 1px solid rgba(190, 120, 0, .9); cursor: pointer; }
+.coined-menu { position: fixed; z-index: 60; display: flex; gap: 4px; padding: 4px; background: var(--panel, Canvas); border: 1px solid var(--line, GrayText); border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .18); }

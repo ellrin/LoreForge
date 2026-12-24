@@ -452,6 +452,9 @@ pub(crate) fn build_skeleton_from_tex(sections: &[PaperSection], sess: &Session)
             let floats = extract_float_refs(prose);
             let cites = extract_cites(prose);
             let mut p = Para {
+                explains: vec![],
+                result_reason: None,
+                hand: false,
                 id: format!("p{para_idx}"),
                 kind: String::new(),
                 say: clean_sentence_fallback(prose),
@@ -724,6 +727,8 @@ struct LlmDeltaOut {
     #[serde(default, deserialize_with = "de_vec")]
     seam_warnings: Vec<SeamWarning>,
     #[serde(default, deserialize_with = "de_vec")]
+    record_entries: Vec<delta::RecordEntry>,
+    #[serde(default, deserialize_with = "de_vec")]
     experiments: Vec<Experiment>,
 }
 
@@ -840,6 +845,7 @@ pub(crate) fn canonicalize_float_spec(
     fs.label = lbl.clone();
     existing_labels.insert(lbl);
 
+    // A number in a caption goes stale when results change, and the paper is in English.
     // Caption guard: English only, no result numbers (decimals / percentages / p-values)
     let cap_bad = fs.caption.trim().is_empty()
         || has_cjk(&fs.caption)
@@ -2514,7 +2520,9 @@ Core principles:\n\
    (d) `cascade`: if updating a Results paragraph would make an Introduction, Discussion, or Conclusion paragraph contradict the new Results, propose a linked downstream `op` with `cascade_from` pointing to the upstream `para_id` (and link BOTH upstream + downstream ops in the conflict question's `op_decisions`!).\n\
    For EVERY conflict found, emit a `DeltaQuestion` (`kind: \"conflict\"`, `conflict_category: \"numeric\"|\"claim\"|\"method\"|\"cascade\"`, `old_claim`, `new_claim`, `conflict_id` matching the exact `[key]` listed under Deterministic Numeric Conflicts if numeric) with 2–3 concrete clickable options (`resolution: \"use_new\"|\"keep_old\"|\"keep_both\"` where applicable).\n\
 8. ALL user-facing text (`summary`, `facts`, `after_say`, `point_patches.text`, `after_points.text`, `why`, `questions`, `old_claim`, `new_claim`, `seam_warnings`) MUST be concise Traditional Chinese (繁體中文). Only `float_spec.caption` is English.\n\
-9. Do NOT invoke tools; return ONLY a single valid JSON object matching this exact schema:\n\
+9. A NOTE'S SUMMARY IS NOT THE RECORD. (a) Whether an analysis was prespecified, post hoc or exploratory is what its own line says; when the note sums several up under one standing that a line of the note, or what the paper's results allow, contradicts, keep each one's own standing and emit a `method` conflict question. (b) A cause or a mechanism nobody measured is worded 可能, however firmly the note states it. (c) A result stands beside the paper's own result on the same claim from another data set, above all an undetermined one from the test set; when the note leaves that one out, say so in `why` and write both. (d) `after_say` and every point stay inside what each result allows.\n\
+10. `record_entries`: every NEW fact an op brings in, one per analysis, in the paper's own English, 1–3 sentences: the result with its exact numbers, its data set, whether it was prespecified, post hoc or exploratory, and what it cannot show. It uses the names the paper uses, no lab word, code, issue number, seed or file name, and says nothing of a note, the manuscript or their disagreement, which a question asks about. `op_ids` = the ops that use it. Nothing the paper already has.\n\
+11. Do NOT invoke tools; return ONLY a single valid JSON object matching this exact schema:\n\
 {\n\
   \"summary\": \"一句話總結本次建議（繁中）\",\n\
   \"key_value_verdict\": \"unchanged|strengthened|weakened|reversed|expanded\",\n\
@@ -2538,6 +2546,7 @@ Core principles:\n\
   }],\n\
   \"questions\": [{\"id\":\"dq1\",\"anchor\":\"p12\",\"kind\":\"conflict|choice|missing\",\"conflict_category\":\"numeric|claim|method|cascade\",\"old_claim\":\"原稿說法…\",\"new_claim\":\"新紀錄說法…\",\"conflict_id\":\"\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"...\",\"summary\":\"...\",\"resolution\":\"use_new|keep_old|keep_both|\",\"op_decisions\":{\"op1\":\"accepted\"}}]}],\n\
   \"seam_warnings\": [{\"target_id\":\"op2\",\"neighbor_id\":\"p13\",\"why\":\"...\",\"fix\":\"...\"}],\n\
+  \"record_entries\": [{\"kind\":\"finding|method|metric|population|limit\",\"text\":\"...\",\"op_ids\":[\"op2\"]}],\n\
   \"experiments\": []\n\
 }".into(),
         user: format!(
@@ -2545,6 +2554,7 @@ Core principles:\n\
 Venue target balance: figures {}-{} (currently {}), tables {}-{} (currently {}). Prefer complementary plots: {}\n\
 Author note: {}\n\n\
 ## Existing Skeleton (with point IDs & metadata — DO NOT touch unrelated paragraphs)\n{}\n\n\
+{}\n\n\
 ## All Known Result Tables (existing + newly parsed)\n{}\n\n\
 ## Deterministic Numeric Conflicts Detected\n{}\n\n\
 ## Newly Uploaded Experiment Records\n{}\n",
@@ -2558,6 +2568,7 @@ Author note: {}\n\n\
             req.prefer_plots,
             req.note.trim(),
             sk_ctx,
+            crate::draft::skeleton::evidence_lines(&draft_dir(&dir), &sess),
             if tables_ctx.is_empty() { "(none)" } else { &tables_ctx },
             if conflicts_ctx.is_empty() { "(none)" } else { &conflicts_ctx },
             records_blob,
@@ -3047,6 +3058,21 @@ fn normalize_proposal(
                 decision_by: String::new(),
             });
         }
+    }
+
+    let mut record_entries = Vec::new();
+    for mut e in llm_out.record_entries {
+        let bad = find_ungrounded_numbers(&e.text, &upload_nums);
+        if !bad.is_empty() {
+            warnings.push(format!("新紀錄有一條的數字在檔案裡找不到，沒有放進公版（{}）", bad.join("、")));
+            continue;
+        }
+        for id in &mut e.op_ids {
+            if let Some(mapped) = op_id_remap.get(id.trim()) {
+                *id = mapped.clone();
+            }
+        }
+        record_entries.push(e);
     }
 
     // P1-4: Remap `cascade_from` if it referenced an old LLM op ID
@@ -3645,6 +3671,7 @@ fn normalize_proposal(
         ops,
         questions,
         seam_warnings,
+        record_entries,
         conflicts,
         warnings,
         extracted_experiments: grounded_exps,
@@ -4867,6 +4894,7 @@ async fn post_apply(
                 .into_response();
         }
 
+        let card_was_current = crate::draft::card::current(&droot, &work_sess);
         // Persist raw record files
         let mut saved_files = Vec::new();
         for f in &proposal.raw_files {
@@ -4885,6 +4913,11 @@ async fn post_apply(
                         .into_response();
                 }
             }
+        }
+
+        // a table value the author replaced is in the card's tables too: that one he reads again
+        if card_was_current && !proposal.questions.iter().any(|q| q.resolution == "use_new" && !q.chosen_value.trim().is_empty()) {
+            crate::draft::card::take_in(&droot, &mut work_sess, &proposal);
         }
 
         // Sync todos (add awaiting plots, close newly ready plots — P1-15)
@@ -5264,7 +5297,7 @@ mod tests {
                 ..Default::default()
             }],
             seam_warnings: vec![],
-            experiments: vec![Experiment {
+            record_entries: vec![], experiments: vec![Experiment {
                 id: "".into(),
                 title: "Fake".into(),
                 result: "AUROC: 0.9999".into(),
@@ -5478,7 +5511,7 @@ mod tests {
             }],
             questions: vec![],
             seam_warnings: vec![],
-            experiments: vec![],
+            record_entries: vec![], experiments: vec![],
         };
 
         let delta = normalize_proposal(
@@ -5563,7 +5596,7 @@ mod tests {
             ],
             questions: vec![],
             seam_warnings: vec![],
-            experiments: vec![],
+            record_entries: vec![], experiments: vec![],
         };
         let mut delta = normalize_proposal(
             sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
@@ -5604,7 +5637,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -5651,7 +5684,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -5694,7 +5727,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -5804,7 +5837,7 @@ mod tests {
             ],
             questions: vec![],
             seam_warnings: vec![],
-            experiments: vec![],
+            record_entries: vec![], experiments: vec![],
         };
         let base_delta = normalize_proposal(
             sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
@@ -5887,7 +5920,7 @@ mod tests {
                 },
             ],
             seam_warnings: vec![],
-            experiments: vec![],
+            record_entries: vec![], experiments: vec![],
         };
         let mut delta = normalize_proposal(
             sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
@@ -5945,7 +5978,7 @@ mod tests {
             ops: vec![],
             questions: vec![],
             seam_warnings: vec![],
-            experiments: vec![],
+            record_entries: vec![], experiments: vec![],
         };
         let mut delta = normalize_proposal(
             sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
@@ -5980,7 +6013,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6024,7 +6057,7 @@ mod tests {
                 after_points: vec![], link_prev: None, link_next: None, float_spec: None,
                 facts: vec![], why: "".into(), cascade_from: String::new(),
             }],
-            questions: vec![], seam_warnings: vec![], experiments: vec![],
+            questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![],
         };
         let base = normalize_proposal(
             sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
@@ -6093,7 +6126,7 @@ mod tests {
                 after_points: vec![], link_prev: None, link_next: None, float_spec: None,
                 facts: vec![], why: "補充測試集名稱".into(), cascade_from: String::new(),
             }],
-            questions: vec![], seam_warnings: vec![], experiments: vec![],
+            questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![],
         };
         let mut delta = normalize_proposal(
             sk, &sess, &dry, llm_out, &files, vec!["new.md".into()], vec![], vec![],
@@ -6132,7 +6165,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6170,7 +6203,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "cfg.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["cfg.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6195,7 +6228,7 @@ mod tests {
         let rep2 = merge_record_delta_resolved(&mut dry2, vec![], tabs2, "shift.md", &BTreeMap::new());
         let mut d2 = normalize_proposal(
             sk2, &s2, &dry2,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &f2, vec!["shift.md".into()], vec![], vec![],
             vec![], rep2.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6281,7 +6314,7 @@ mod tests {
                 },
             ],
             seam_warnings: vec![],
-            experiments: vec![],
+            record_entries: vec![], experiments: vec![],
         };
         let mut delta = normalize_proposal(
             sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
@@ -6348,7 +6381,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6386,7 +6419,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6419,7 +6452,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], tabs, "new.md", &BTreeMap::new());
         let mut delta = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &files, vec!["new.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6449,7 +6482,7 @@ mod tests {
         let rep_ci = merge_record_delta_resolved(&mut dry_ci, vec![], extract_structured_tables("ci.md", &f_ci[0].content), "ci.md", &BTreeMap::new());
         let mut d_ci = normalize_proposal(
             sk_ci, &sess_ci, &dry_ci,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &f_ci, vec!["ci.md".into()], vec![], vec![],
             vec![], rep_ci.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6481,7 +6514,7 @@ mod tests {
         let rep_pct = merge_record_delta_resolved(&mut dry_pct, vec![], extract_structured_tables("acc.md", &f_pct[0].content), "acc.md", &BTreeMap::new());
         let mut d_pct = normalize_proposal(
             sk_pct, &sess_pct, &dry_pct,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &f_pct, vec!["acc.md".into()], vec![], vec![],
             vec![], rep_pct.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6525,7 +6558,7 @@ mod tests {
                 ],
                 ..Default::default()
             }],
-            seam_warnings: vec![], experiments: vec![],
+            seam_warnings: vec![], record_entries: vec![], experiments: vec![],
         };
         let base = normalize_proposal(
             sk, &sess, &sess, llm_out, &[], vec![], vec![], vec![],
@@ -6600,7 +6633,7 @@ mod tests {
 
         let base = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: new_exps },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: new_exps },
             &files, vec!["mk.md".into()], vec![], vec![],
             vec![], rep.conflicts, tabs, vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6689,7 +6722,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], extract_structured_tables("auc.md", &f[0].content), "auc.md", &BTreeMap::new());
         let mut d = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &f, vec!["auc.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6719,7 +6752,7 @@ mod tests {
         let rep2 = merge_record_delta_resolved(&mut dry2, vec![], extract_structured_tables("m2.md", &f2[0].content), "m2.md", &BTreeMap::new());
         let mut d2 = normalize_proposal(
             sk2, &sess2, &dry2,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &f2, vec!["m2.md".into()], vec![], vec![],
             vec![], rep2.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );
@@ -6747,7 +6780,7 @@ mod tests {
         let rep = merge_record_delta_resolved(&mut dry, vec![], extract_structured_tables("ci95.md", &f[0].content), "ci95.md", &BTreeMap::new());
         let mut d = normalize_proposal(
             sk, &sess, &dry,
-            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], experiments: vec![] },
+            LlmDeltaOut { summary: "".into(), key_value_verdict: "unchanged".into(), facts: vec![], ops: vec![], questions: vec![], seam_warnings: vec![], record_entries: vec![], experiments: vec![] },
             &f, vec!["ci95.md".into()], vec![], vec![],
             vec![], rep.conflicts, vec![], vec![], BTreeSet::new(), "Opus".into(), String::new(),
         );

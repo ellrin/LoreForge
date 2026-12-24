@@ -1,0 +1,7 @@
+{
+  "order": "What was measured, the test and its unit, how the result is read.",
+  "inputs": ["record", "definitions", "limits", "neighbours"],
+  "move": "Name each measure, test, correction and resampling exactly, and the reading rule set beforehand. Give an equation only for a measure this paper defines, every symbol defined.",
+  "check": "Names, counts and levels stand as the record gives them. Required statements stay.",
+  "avoid": "Outcomes. Wrap-ups. Unverified formulas, estimators, or metric modifications absent from the record. Hashes, file checks, contacts, seeds, scripts or long dates: a deviation is one sentence."
+}

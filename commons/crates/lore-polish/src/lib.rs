@@ -237,7 +237,7 @@ pub async fn propose(host: &dyn Host, b: ProposeBody) -> Result<Proposal, Error>
         after = lore_notation::unicode::prose_to_latex(&after);
     }
     // the punctuation guard: one repair call naming what broke it
-    let broken = guard.check(&after);
+    let broken = guard.worth_a_rewrite(&after);
     if !broken.is_empty() && problems.is_empty() {
         let again = format!("{instruction}\nYour previous rewrite was:\n{rewrite}\n{}", lore_notation::punct::repair_note(&broken));
         if let Ok((reply2, e2)) = host.complete(prompt::request(&input!(&again)), b.engine.as_deref()).await {

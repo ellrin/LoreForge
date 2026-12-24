@@ -535,6 +535,10 @@ pub struct Session {
     /// 圖表規劃 ([`super::figures`]): proposed with the question groups, kept by the author.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figures: Option<super::figures::FigurePlan>,
+    /// 公版紀錄 ([`super::card`]): the record in paper wording and one card per table or figure.
+    /// Sessions from before it have none and write from the record as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_card: Option<super::card::RecordCard>,
     /// 寫法筆記: how the author said to write, from the interview ([`super::notes`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writing_notes: Vec<super::notes::WritingNote>,
@@ -542,6 +546,9 @@ pub struct Session {
     /// any text; sessions from before it have none and keep the old steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<super::skeleton::Skeleton>,
+    /// What readers should take away, as the author answered before planning.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub takeaway: String,
     /// IDs of already-applied `SkeletonDelta` proposals (guarantees idempotent apply even if interrupted).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_delta_ids: Vec<String>,
@@ -975,11 +982,13 @@ impl Session {
             self.thoughts.clear();
             self.tables.clear();
             self.conflicts.clear();
+            self.record_card = None;
         }
         if to < Phase::Plan {
             self.groups.clear();
             self.items.clear();
             self.figures = None;
+            self.record_card = None;
         }
         // Later steps' own groups.
         self.revisions.clear();

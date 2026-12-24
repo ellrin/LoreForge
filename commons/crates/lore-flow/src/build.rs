@@ -386,6 +386,8 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
         let inner = rb.depth > 0;
         let fill = match (&own, &mid) {
             (Some(_), Some(m)) if inner => Paint::solid(m),
+            // a placed figure's band: a line running beneath it stays faintly seen, or it reads as two lines
+            (Some((f, _)), _) if lay.said.is_some() && rb.line == "none" => Paint::Solid { color: f.clone(), alpha: crate::columns::BAND_COVER },
             (Some((f, _)), _) => Paint::solid(f),
             // soft frames: a module's frame is opaque, in the colour of what it sits on, so a
             // line that passes beneath it does not show through
@@ -519,7 +521,8 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
     }
     // lines that cross are told apart: the one behind (a side line under a flow line, else the
     // later of the two) is drawn first and lighter, so the crossing reads as depth
-    let behind = lines_behind(g, routes);
+    // (not where the layout placed the lines: there a lighter line reads as another path)
+    let behind = if lay.said.is_some() { vec![false; routes.len()] } else { lines_behind(g, routes) };
     let mut order: Vec<usize> = (0..routes.len()).collect();
     order.sort_by_key(|i| !behind[*i]);
     for ri in order {
@@ -558,6 +561,10 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
             st.tail = "none".into();
         }
         let pts: Vec<(f64, f64)> = r.points.iter().map(|p| (p.0 * EMU_PT, p.1 * EMU_PT)).collect();
+        // a line the layout placed off the middle of a side is not glued: glued, the canvas would
+        // pull it to the middle
+        let off = |ni: usize, side: Side, p: Option<&(f64, f64)>| lay.said.is_some() && p.is_some_and(|p| (p.0 - lay.nodes[ni].port(side).0).abs() + (p.1 - lay.nodes[ni].port(side).1).abs() > 0.5);
+        let loose = [off(a, r.from_side, r.points.first()), off(b, r.to_side, r.points.last())];
         let short = |ni: usize, side: Side| !r.forced && crate::route::words_side(&lay.nodes[ni], side);
         if r.forced {
             warnings.push(format!("{} -> {}: no clear path, drawn straight", e.from, e.to));
@@ -601,8 +608,8 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
                     // a line that leaves another line starts at no block; an end that stops
                     // short of a block's words is not glued either (glued, the canvas would pull
                     // it onto the picture, through the words)
-                    start: (!r.branch && !short(a, r.from_side)).then(|| Attach { id: node_ids[&e.from], site: end_site(r.from_side, r.from_site, lay.nodes[a].ellipse) }),
-                    end: (!short(b, r.to_side)).then(|| Attach { id: node_ids[&e.to], site: end_site(r.to_side, r.to_site, lay.nodes[b].ellipse) }),
+                    start: (!r.branch && !loose[0] && !short(a, r.from_side)).then(|| Attach { id: node_ids[&e.from], site: end_site(r.from_side, r.from_site, lay.nodes[a].ellipse) }),
+                    end: (!loose[1] && !short(b, r.to_side)).then(|| Attach { id: node_ids[&e.to], site: end_site(r.to_side, r.to_site, lay.nodes[b].ellipse) }),
                     text: None,
                 }),
                 id,
@@ -625,8 +632,9 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
             id += 1;
             dots.push(o);
         }
-        if !e.label.is_empty() {
-            let own_small = own.as_ref().map(|c| cx.small(c));
+        if !e.label.is_empty() && lay.said.as_ref().is_none_or(|s| s.contains_key(&r.edge)) {
+            // (where the layout places the words, a pale line's words are darkened until they read)
+            let own_small = own.as_ref().map(|c| if lay.said.is_some() { cx.small(&crate::columns::readable(c, theme)) } else { cx.small(c) });
             let (mut o, w, h) = cx.text("", &e.label, own_small.as_ref().unwrap_or(&small), 0.0, 0.0);
             let gap = 1.5 * k;
             // along the longest segments first, on the side that is free of modules and other labels
@@ -670,6 +678,9 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
             let mut pick = cands.iter().find(|c| clear(c) && clear_frames(c))
                 .or_else(|| cands.iter().find(|c| clear(c)))
                 .or(cands.first()).copied().unwrap_or(Rect::new(0.0, 0.0, w, h));
+            if let Some([x, y]) = lay.said.as_ref().and_then(|s| s.get(&r.edge)) {
+                pick = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+            }
             if let Some(key) = edge_keys.get(r.edge) {
                 if let Some([dx, dy]) = all_ends.get(key).and_then(|end| end.label_offset) {
                     pick.x += dx * k;

@@ -230,7 +230,7 @@ async fn skeleton_routes_end_to_end() {
     assert_eq!(code, 200, "{v}");
     let v = until(&http, url(""), |v| v["threads"].as_array().unwrap().iter().any(|t| t["id"] == "q1" && t["status"] == "done")).await;
     let p3 = para(&v, "p3");
-    assert_eq!(p3["points"], json!([{ "text": "B 和 C 用的資料來源不同", "from": "q1" }]), "{v}");
+    assert_eq!(p3["points"], json!([{ "id": "pt2", "text": "B 和 C 用的資料來源不同", "from": "q1" }]), "{v}");
     assert_eq!((p3["busy"].clone(), p3["state"].clone(), p3["reason"].clone()), (Value::Null, json!("points"), json!("放到討論")), "the move made meanwhile stays");
     assert_eq!(v["sections"][2]["blocks"][0]["paras"][0]["id"], "p3");
     let ids: Vec<&str> = v["threads"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();

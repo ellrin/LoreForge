@@ -17,6 +17,25 @@ const PCTable = (() => {
   const tableBoxMap = new WeakMap(); // <table> element → box
 
   const isTable = (text) => TABLE_RE.test(text);
+
+  // A generated table sets its size again in every column (some classes reset it inside `tabular`), so a
+  // size picked in the menu has to rewrite those too, or the table stays as it was.
+  const SIZE_CMD = /\\(?:fontsize\{[^{}]*\}\{[^{}]*\}\\selectfont|(?:tiny|scriptsize|footnotesize|small|normalsize|large)(?![a-zA-Z]))/g;
+  const DECORATOR = />\{((?:[^{}]|\{[^{}]*\})*)\}/g;
+  const ptOf = (font) => String(font ?? "").match(/^fontsize\{([0-9.]+)pt\}/)?.[1];
+  // Sizes in points, offered beside the named ones: a class may set a named size larger than it sounds.
+  // None under 8, the smallest a table body may be.
+  const EXPLICIT = [8, 9, 10];
+  const sizeOf = (pt) => `fontsize{${pt}pt}{${+(pt * 1.2).toFixed(3)}pt}\\selectfont`;
+  function setFont(t, font) {
+    const swap = (spec) => String(spec).replace(DECORATOR, (all, dec) => {
+      const next = dec.replace(SIZE_CMD, () => (font ? `\\${font}` : ""));
+      return next === dec ? all : next ? `>{${next}}` : "";
+    });
+    t.font = font || null;
+    t.cols = t.cols.map(swap);
+    t.rows.forEach((row) => row.forEach((c) => { if (c.align) c.align = swap(c.align); }));
+  }
   const RESIZED_RE = /\\resizebox\*?\s*\{\s*\\(textwidth|linewidth|columnwidth|hsize)|\\begin\{adjustbox\}\s*\{[^}]*\bwidth\s*=/;
 
   async function parsed(text) {
@@ -225,7 +244,9 @@ const PCTable = (() => {
   function draw(box) {
     const { p, t } = box;
     p.innerHTML = "";
-    const fig = el("figure", `tex-table size-${t.font || "normal"}`);
+    const pt = ptOf(t.font);
+    const sizeClass = pt == null ? t.font || "normal" : +pt >= 10 ? "normal" : +pt >= 9 ? "small" : +pt >= 8 ? "footnotesize" : "scriptsize";
+    const fig = el("figure", `tex-table size-${sizeClass}`);
     if (t.env.startsWith("table*") || t.env.startsWith("sideways")) fig.classList.add("wide");
     const cap = () => {
       if (!t.caption && !t.label) return null;
@@ -303,7 +324,9 @@ const PCTable = (() => {
         if (cell.rowspan > 1) td.rowSpan = cell.rowspan;
         td.dataset.r = r; td.dataset.c = c;
         const rawSpec = String(cell.align ?? t.cols[c] ?? "l");
-        const align = rawSpec.includes("\\raggedleft") ? "r" : rawSpec.includes("\\centering") ? "c" : rawSpec.includes("\\raggedright") ? "l" : rawSpec.replace(/[@{}|]/g, "")[0];
+        // the column letter stands last; decorators before it name sizes and commands
+        const align = rawSpec.includes("\\raggedleft") ? "r" : rawSpec.includes("\\centering") ? "c" : rawSpec.includes("\\raggedright") ? "l"
+          : rawSpec.replace(/@\{\}|\||\s/g, "").match(/[lcr]$/)?.[0] ?? "l";
         td.style.textAlign = align === "c" ? "center" : align === "r" ? "right" : "left";
         td.style.whiteSpace = "normal";
         td.style.overflowWrap = "normal";
@@ -359,7 +382,7 @@ const PCTable = (() => {
       .flatMap((l) => String(l).split("\n"))
       .map((l) => PCTex.stripComments(l).trim())
       .filter((l) => l && !/^\\(begin|end)\{(center|flushleft|flushright|small|footnotesize|scriptsize|adjustbox|threeparttable|minipage|tablenotes)\}(\[[^\]]*\])?$/.test(l))
-      .filter((l) => !/^(\\(vspace\*?|hspace\*?|bigskip|medskip|smallskip|centering|small|footnotesize|scriptsize|tiny|normalsize|setlength|renewcommand|resizebox|scalebox|captionsetup|label|emergencystretch|tolerance)\b[^a-zA-Z]?[^]*|[{}]|\}\s*%?)$/.test(l) || /\\(footnote|tnote|item)/.test(l))
+      .filter((l) => !/^(\\(vspace\*?|hspace\*?|bigskip|medskip|smallskip|centering|small|footnotesize|scriptsize|tiny|normalsize|setlength|par(?![a-z])|fontsize\{[^}]*\}\{[^}]*\}\\selectfont|renewcommand|resizebox|scalebox|captionsetup|label|emergencystretch|tolerance)\b[^a-zA-Z]?[^]*|[{}]|\}\s*%?)$/.test(l) || /\\(footnote|tnote|item)/.test(l))
       .map((l) => l.replace(/^\\(footnotesize|scriptsize|small)\s*/, "").replace(/^\\item\[([^\]]+)\]\s*/, "$1 ").replace(/^\\item\s*/, ""));
     if (notes.length) {
       const n = el("div", "tex-notes");
@@ -452,6 +475,7 @@ const PCTable = (() => {
   }
 
   const SIZE_NAME = { normalsize: "正常", small: "small", footnotesize: "footnotesize", scriptsize: "scriptsize" };
+  const sizeName = (font) => SIZE_NAME[font] ?? (ptOf(font) ? `${ptOf(font)} pt` : font);
   const ENV_NAME = { table: "單欄", "table*": "跨雙欄", sidewaystable: "橫式" };
 
   function showFit(box, r) {
@@ -476,15 +500,15 @@ const PCTable = (() => {
     const a = r.advice;
     const pct = Math.round((a.current.width / a.current.avail) * 100);
     const chip = el("span", `fit ${a.ok ? (pct > 95 ? "tight" : "ok") : "bad"}`, a.ok ? `${pct}%` : a.reason);
-    chip.title = `${a.ok ? "" : `${a.reason}：`}${ENV_NAME[a.current.env.startsWith("sideways") ? "sidewaystable" : a.current.env] ?? a.current.env}可用 ${a.current.avail.toFixed(0)}pt · 表格 ${a.current.width.toFixed(0)}pt（${SIZE_NAME[a.current.font]}）`;
+    chip.title = `${a.ok ? "" : `${a.reason}：`}${ENV_NAME[a.current.env.startsWith("sideways") ? "sidewaystable" : a.current.env] ?? a.current.env}可用 ${a.current.avail.toFixed(0)}pt · 表格 ${a.current.width.toFixed(0)}pt（${sizeName(a.current.font)}）`;
     slot.append(chip);
     if (!a.ok && a.suggest) {
       const s = a.suggest;
-      const label = [s.env !== a.current.env ? ENV_NAME[s.env.startsWith("sideways") ? "sidewaystable" : s.env] : "", s.font !== a.current.font ? SIZE_NAME[s.font] : ""].filter(Boolean).join(" + ");
+      const label = [s.env !== a.current.env ? ENV_NAME[s.env.startsWith("sideways") ? "sidewaystable" : s.env] : "", s.font !== a.current.font ? sizeName(s.font) : ""].filter(Boolean).join(" + ");
       const fix = el("button", "ghost fit-fix", `改成${label}`);
       fix.onclick = async () => {
         await change(box, (t) => {
-          t.font = s.font === "normalsize" ? null : s.font;
+          setFont(t, s.font === "normalsize" ? "" : s.font);
           if (s.env !== t.env) { t.env = s.env; if (s.env !== "table") t.placement = s.env.startsWith("sideways") ? null : "t"; }
         });
         if (s.env.startsWith("sideways")) needPackages(["rotating"]);
@@ -973,8 +997,11 @@ const PCTable = (() => {
     const size = el("select", "size");
     size.setAttribute("aria-label", "字體大小");
     SIZES.forEach(([v, l]) => size.append(new Option(l, v)));
+    const points = EXPLICIT.map((pt) => [sizeOf(pt), `${pt} pt`]);
+    if (ptOf(box.t.font) && !points.some(([v]) => v === box.t.font)) points.push([box.t.font, `${ptOf(box.t.font)} pt`]);
+    points.forEach(([v, l]) => size.append(new Option(l, v)));
     size.value = box.t.font ?? "";
-    size.onchange = () => change(box, (t) => { t.font = size.value || null; });
+    size.onchange = () => change(box, (t) => setFont(t, size.value));
     const sizeWrap = el("span", "grp");
     sizeWrap.append(icon("textSize"), size);
     bar.append(sizeWrap);

@@ -80,6 +80,59 @@ pub(crate) fn schema() -> Value {
     ])
 }
 
+// Taken from the planner's paragraph tags, a keyword named a writing move ("clinical burden").
+const KEYWORD_RULE: &str = "Keywords are taken from the title and the abstract, as readers of this journal would search them, never a phrase naming a paragraph or a writing move.";
+
+/// Sample keywords left in `main.tex` are replaced by ones drawn from the title and the abstract
+/// there. Without an abstract or an engine they stay, and the venue check says so.
+pub(super) async fn fill_keywords(s: &crate::Shared, c: &super::Ctx, venue: &super::topaper::Venue) {
+    let main_path = open::main_file(&c.dir);
+    let Ok(main) = std::fs::read_to_string(&main_path) else { return };
+    let Some(p) = keywords_prompt(&c.dir, &main, venue) else { return };
+    if !crate::has_writing_engine(s, None).await {
+        return;
+    }
+    let Ok((reply, _)) = super::engine::raw(&super::engines(s), "pc-outline", None, &p, None, keywords_schema()).await else { return };
+    let Ok(plan) = dp::json_in::<FrontMatterPlan>(&reply) else { return };
+    let kmax = venue.keywords.1.unwrap_or(6);
+    let words: Vec<String> = plan.keywords.iter().map(|k| escape_plain_tex(k)).filter(|k| !k.is_empty() && !front::is_sample_text(k)).take(kmax).collect();
+    // read again: never over an edit made meanwhile
+    let Ok(fresh) = std::fs::read_to_string(&main_path) else { return };
+    if words.len() >= venue.keywords.0.unwrap_or(4).min(kmax) && keywords_prompt(&c.dir, &fresh, venue).is_some() {
+        if let Ok(updated) = front::set_keywords(&fresh, &words) {
+            let _ = paper::write_atomic(&main_path, &updated);
+        }
+    }
+}
+
+fn keywords_schema() -> Value {
+    compose::json_object(&[("keywords", compose::json_array(compose::json_string()))])
+}
+
+/// None: the keywords are not the sample ones, or there is no title and abstract to take them from.
+fn keywords_prompt(dir: &Path, main: &str, venue: &super::topaper::Venue) -> Option<Prompt> {
+    let fields = front::fields(main);
+    let value = |name: &str| fields.iter().find(|f| f.field == name).map(|f| f.value.trim().to_string()).unwrap_or_default();
+    let kw = value("keywords");
+    if !kw.is_empty() && !front::is_sample_text(&kw) {
+        return None;
+    }
+    let mut abs = value("abstract");
+    if let Some(rel) = front::input_file(&abs) {
+        abs = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+    }
+    let title = value("title");
+    if abs.trim().is_empty() || front::is_sample_text(&abs) {
+        return None;
+    }
+    let (kmin, kmax) = (venue.keywords.0.unwrap_or(4), venue.keywords.1.unwrap_or(6));
+    let journal = venue.profile.as_ref().map(|p| p.venue.clone()).unwrap_or_default();
+    Some(Prompt {
+        system: format!("Give between {kmin} and {kmax} keywords for a research paper in {journal}. {KEYWORD_RULE} Reply with JSON only: {{\"keywords\":[\"...\"]}}."),
+        user: format!("Title: {title}\nAbstract: {}\n", abs.trim()),
+    })
+}
+
 /// Build the LLM prompt that generates title, running short title, keywords,
 /// and Springer Nature / JIIM declarations grounded in the session and real authors.
 pub(crate) fn prompt(
@@ -100,7 +153,7 @@ Return strict JSON with these fields:\n\
 methods and findings below. No hype words, no trailing period, never \"Article Title\".\n\
 2. `short_title`: a clean running-header short title (at most 50 characters, no square brackets `[` or `]`).\n\
 3. `keywords`: between {kmin} and {kmax} field-appropriate keywords (concise noun phrases, \
-no duplicates, never template placeholders like \"keyword1\").\n\
+no duplicates, never template placeholders like \"keyword1\"). {KEYWORD_RULE}\n\
 4. Declarations & Acknowledgements (1–3 formal English sentences each):\n\
    - `acknowledgements`: brief acknowledgement of clinical/technical support (or \"Not applicable.\" if none).\n\
    - `funding`: funding statement; use `999` directly for any missing grant number (e.g., \"Grant No. 999\").\n\
@@ -341,6 +394,7 @@ pub(super) async fn generate_and_apply(
     model: Option<&str>,
     force: bool,
 ) -> Result<FrontMatterPlan, String> {
+    super::card::gate(sess)?;
     let main_path = open::main_file(&c.dir);
     let main_before = std::fs::read_to_string(&main_path).map_err(|e| e.to_string())?;
     let paper_meta = meta::read_meta(&c.dir);
@@ -379,9 +433,22 @@ pub(super) async fn generate_and_apply(
     let kmin = venue.keywords.0.unwrap_or(4).max(1);
     let kmax = venue.keywords.1.unwrap_or(6).max(kmin);
 
-    let p = prompt(sess, &c.key_value, &authors_desc, &journal_name, kmin, kmax);
+    let mut p = prompt(&super::card::prompt_session(sess), &c.key_value, &authors_desc, &journal_name, kmin, kmax);
+    if let Some(block) = super::card::block(&c.draft_dir, sess) {
+        p.user += &block;
+    }
+    let coined = |plan: &FrontMatterPlan| {
+        let text = format!("{}\n{}\n{}", plan.title, plan.short_title, plan.keywords.join("\n"));
+        crate::guard::coined(&c.ws, &c.dir, &text)
+    };
     let (reply, _used) = super::engine::raw(&super::engines(s), "pc-outline", model, &p, None, schema()).await?;
     let mut plan = parse_plan(&reply)?;
+    let words = coined(&plan);
+    if !words.is_empty() {
+        p.user += &pc_core::draft::oddwords::coined_note(&words);
+        let (reply, _used) = super::engine::raw(&super::engines(s), "pc-outline", model, &p, None, schema()).await?;
+        plan = parse_plan(&reply)?;
+    }
     plan.author_contributions = restore_initials(&plan.author_contributions, &initials)?;
     plan.keywords.truncate(kmax);
 
@@ -397,6 +464,16 @@ pub(super) async fn generate_and_apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keywords_come_from_the_title_and_abstract() {
+        let dir = std::env::temp_dir();
+        let main = "\\title{Widget detection}\n\\abstract{We detect widgets.}\n\\keywords{keyword1, Keyword2}\n";
+        let p = keywords_prompt(&dir, main, &Default::default()).unwrap();
+        assert!(p.user.contains("Widget detection") && p.user.contains("We detect widgets.") && p.system.contains("never a phrase naming a paragraph"));
+        assert!(keywords_prompt(&dir, &main.replace("keyword1, Keyword2", "widgets"), &Default::default()).is_none(), "his own stay");
+        assert!(keywords_prompt(&dir, &main.replace("We detect widgets.", ""), &Default::default()).is_none(), "never from the planner");
+    }
 
     #[test]
     fn schema_is_strict_and_contains_all_fields() {

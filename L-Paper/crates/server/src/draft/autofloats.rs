@@ -25,8 +25,8 @@ use super::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
 
+use pc_core::draft::card::RecordCard;
 use pc_core::draft::figures::{self as dfig, PlannedFloat};
 use pc_core::draft::pending::{self as pd, PendingItem};
 use pc_core::draft::session::{ResultTable, Session};
@@ -47,22 +47,6 @@ pub struct MaterializeReport {
 }
 
 // ── LLM bridges (same routing as flow.rs & plot.rs) ─────────────────────────
-
-struct AutoFlowLlm(Arc<crate::llm::Llm>);
-
-#[async_trait::async_trait]
-impl lore_flow::llm::Llm for AutoFlowLlm {
-    async fn complete_json(&self, task: &str, req: lore_llm::LlmRequest) -> Result<(Value, String), String> {
-        let route = self.0.route(task, None).await?;
-        let req = route.apply(req);
-        let v = lore_llm::complete_json(route.provider.as_ref(), &req)
-            .await
-            .map_err(|e| format!("模型沒有回答：{e}"))?;
-        let id = route.provider.id();
-        lore_llm::shared::record_used(task, &id);
-        Ok((v, id))
-    }
-}
 
 struct AutoPlotLlm(Shared);
 
@@ -137,6 +121,10 @@ fn match_result_table<'a>(
     caption: &str,
     evidence: &[String],
 ) -> Option<&'a ResultTable> {
+    // with a 公版紀錄 a table comes from its own card or not at all
+    if record_card(sess).is_some() {
+        return None;
+    }
     let candidates: Vec<&ResultTable> = sess
         .tables
         .iter()
@@ -437,10 +425,11 @@ fn visible_len(cell: &str) -> usize {
 fn configure_columns(table: &mut pc_core::textable::TexTable, dir: &Path) {
     let main_tex = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
     let geom = pc_core::table_layout::DocGeometry::from_main_tex(&main_tex);
-    pc_core::table_layout::apply_layout(table, &geom, None);
+    pc_core::table_layout::apply_layout_with(table, &geom, None, &super::table_loop::paper_policy(dir));
 }
 
-fn wrap_wide_tabular(rendered: String, ncols: usize, total_chars: usize) -> String {
+// in points from the paper's sizes: a named size is larger than the body under some classes
+fn wrap_wide_tabular(rendered: String, ncols: usize, total_chars: usize, policy: &pc_core::table_compliance::TableTypePolicy) -> String {
     if (ncols < 6 && total_chars < 76) || rendered.contains("\\tabcolsep") || rendered.contains("\\resizebox") {
         return rendered;
     }
@@ -451,11 +440,13 @@ fn wrap_wide_tabular(rendered: String, ncols: usize, total_chars: usize) -> Stri
     };
     if let (Some(start), Some(end_idx)) = (rendered.find(open_tag), rendered.rfind(close_tag)) {
         let end = end_idx + close_tag.len();
-        let (size_cmd, pad) = if ncols >= 6 || total_chars >= 92 {
-            ("\\scriptsize", "2.5pt")
+        let steps = pc_core::table_layout::size_ladder(policy.body);
+        let (pt, pad) = if ncols >= 6 || total_chars >= 92 {
+            (policy.body.min_pt, "2.5pt")
         } else {
-            ("\\footnotesize", "3.5pt")
+            (steps.get(1).copied().unwrap_or(policy.body.min_pt), "3.5pt")
         };
+        let size_cmd = format!("\\{}", pc_core::textable::size_command(pt));
         return format!(
             "{}{{{size_cmd}\\setlength{{\\tabcolsep}}{{{pad}}}\n{}\n}}{}",
             &rendered[..start],
@@ -466,7 +457,7 @@ fn wrap_wide_tabular(rendered: String, ncols: usize, total_chars: usize) -> Stri
     rendered
 }
 
-fn choose_table_style(dir: &Path, journal: Option<&str>) -> (&'static str, pc_core::textable::Style) {
+pub(super) fn choose_table_style(dir: &Path, journal: Option<&str>) -> (&'static str, pc_core::textable::Style) {
     let main = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
     let meta_journal = pc_core::meta::read_meta(dir).journal;
     let effective_journal = journal.or(meta_journal.as_deref());
@@ -487,9 +478,20 @@ fn choose_table_style(dir: &Path, journal: Option<&str>) -> (&'static str, pc_co
 #[path = "table_headings.rs"]
 mod table_headings;
 
+/// The session's 公版紀錄, when there is one (being built, or built).
+fn record_card(sess: &Session) -> Option<&RecordCard> {
+    sess.record_card.as_ref().filter(|r| super::card::applies(r))
+}
+
+/// The job's warning when a card's table had to be turned.
+pub(crate) fn rotated_note(label: &str, table: &str) -> Option<String> {
+    table.contains("\\begin{sidewaystable}").then(|| format!("{label} · 直式仍放不下，這張表已轉成橫向"))
+}
+
 /// Deterministically render a planned table from matching structured [`ResultTable`] data in
-/// `sess.tables`. Returns `None` when no matching `ResultTable` exists so the caller can fall back
-/// to [`pc_core::draft::figures::placeholder`].
+/// `sess.tables`. Returns `None` when no matching `ResultTable` exists so the caller can fall back to
+/// [`pc_core::draft::figures::placeholder`], and always with a 公版紀錄: a card's table is set, measured
+/// and written by [`super::table_loop`] only.
 pub(crate) fn render_planned_table(
     dir: &Path,
     journal: Option<&str>,
@@ -498,6 +500,10 @@ pub(crate) fn render_planned_table(
     caption: &str,
     evidence: &[String],
 ) -> Option<String> {
+    // a second printer beside the loop would put an unmeasured table into the paper
+    if record_card(sess).is_some() {
+        return None;
+    }
     let rt = match_result_table(sess, label, caption, evidence)?;
     let tsv = metrics::project(rt, &table_to_tsv_999(rt, &sess.pending));
     let mut grid = pc_core::textable::parse_grid(&tsv);
@@ -516,9 +522,11 @@ pub(crate) fn render_planned_table(
     if let Some(layout) = table_layouts::lookup(rt) {
         layout.terms(&mut grid);
         if style_id == "springer-nature" && !layout.panels.is_empty() {
-            if let Some(rendered) = layout.render(&grid, label, &style) {
+            let main = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
+            let geom = pc_core::table_layout::DocGeometry::from_main_tex(&main);
+            if let Some((rendered, packages)) = layout.render(&grid, label, &style, &geom, &super::table_loop::paper_policy(dir)) {
                 if dir.join("main.tex").is_file() {
-                    let _ = pc_core::paper::ensure_packages(dir, &style.packages);
+                    let _ = pc_core::paper::ensure_packages(dir, &packages);
                 }
                 return Some(rendered);
             }
@@ -594,12 +602,16 @@ pub(crate) fn render_planned_table(
     if has_pending_999 && !note_parts.iter().any(|n| n.contains("999")) {
         note_parts.push("Values marked 999 denote pending unblinded results.".into());
     }
+    let policy = super::table_loop::paper_policy(dir);
     if !note_parts.is_empty() {
         let note_text = note_parts.join(" ");
+        // the note's size, never larger than the table's own
+        let body = table.font.as_deref().and_then(pc_core::textable::explicit_pt).unwrap_or(policy.body.preferred_pt);
+        let size = pc_core::textable::size_command(policy.note.preferred_pt.min(body));
         if style_id == "springer-nature" {
-            table.after.push(format!("\\begin{{tablenotes}}[flushleft]\n\\footnotesize\\item {note_text}\n\\end{{tablenotes}}"));
+            table.after.push(format!("\\begin{{tablenotes}}[flushleft]\n\\{size}\\item {note_text}\n\\end{{tablenotes}}"));
         } else {
-            table.after.push(format!("\\smallskip\\footnotesize\\textit{{Note:}} {note_text}"));
+            table.after.push(format!("\\smallskip\\{size}\\textit{{Note:}} {note_text}"));
         }
     }
 
@@ -626,7 +638,7 @@ pub(crate) fn render_planned_table(
     }
 
     let rendered = pc_core::textable::render(&table).trim_end().to_string();
-    Some(wrap_wide_tabular(rendered, ncols, total_chars))
+    Some(wrap_wide_tabular(rendered, ncols, total_chars, &policy))
 }
 
 // ── Caption Upgrader ────────────────────────────────────────────────────────
@@ -1109,6 +1121,17 @@ pub(super) fn review_plots(sess: &mut Session) {
 
 fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_plot::Table> {
     let mut map = BTreeMap::new();
+    // with a 公版紀錄: that card's grid, never another table
+    if let Some(rc) = record_card(sess) {
+        if let Some((head, rows)) = rc.grids.get(&it.label).and_then(|g| g.split_first()) {
+            let caption = rc.card(&it.label).map(|c| c.caption.clone()).unwrap_or_default();
+            let t = ResultTable { id: it.label.clone(), caption, columns: head.clone(), rows: rows.to_vec(), ..Default::default() };
+            if let Some(pt) = result_table_to_plot_table(&t, &[]) {
+                map.insert(t.id, pt);
+            }
+        }
+        return map;
+    }
     let mut picked_ids: Vec<String> = Vec::new();
 
     // 1. Tables explicitly named in evidence (R1..Rn).
@@ -1339,7 +1362,7 @@ fn included_graphic_exists(dir: &Path, block: &str) -> bool {
     paths.iter().all(|rel| graphic_file_exists(dir, rel))
 }
 
-fn paper_has_real_float(dir: &Path, label: &str) -> bool {
+pub(super) fn paper_has_real_float(dir: &Path, label: &str) -> bool {
     let needle = format!("\\label{{{label}}}");
     let standin_labels: BTreeSet<String> = dfig::stand_ins(dir).into_iter().map(|s| s.label).collect();
     if standin_labels.contains(label) {
@@ -1484,82 +1507,22 @@ fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, p
     size.w = Some(target);
 }
 
-// Only for a newly generated diagram. Keep the same units through the
-// shared renderer and the journal's actual column and height constraints.
-fn flow_height_pt(page: crate::texmeasure::Page) -> f64 {
-    let mm = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
-    mm / crate::texmeasure::PT_MM
-}
-
-fn fit_flow_column(
-    spec: lore_flow::figure::FlowSpec,
-    cat: &lore_flow::figure::Catalogue,
-    notation: Option<&lore_notation::Notation>,
-    page: crate::texmeasure::Page,
-    wide: bool,
-    policy: &lore_flow::fit::Policy,
-) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
-    let mm = crate::texmeasure::PT_MM;
-    let width_mm = if wide && page.text_mm > page.column_mm { page.text_mm } else { page.column_mm };
-    lore_flow::fit::column(spec, cat, notation, width_mm / mm, flow_height_pt(page), policy)
-}
-
-fn flow_notice(info: &Value) -> Option<String> {
-    let mut notes = Vec::new();
-    if let Some(flags) = info["story"]["findings"].as_array().filter(|f| !f.is_empty()) {
-        notes.push(format!("流程圖有 {} 項敘事疑點，請在編輯器核對連線與輸入輸出。", flags.len()));
-    }
-    notes.extend(review_notice(&info["review"]));
-    (!notes.is_empty()).then(|| notes.join(" "))
-}
-
-fn review_notice(review: &Value) -> Option<String> {
-    let issues = review["issues"].as_array()?;
-    let count = issues.len();
-    if let Some(ids) = issues.iter().find(|i| i["kind"] == "fork")
-        .and_then(|i| i["claim"].as_str())
-        .filter(|s| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || " →,_-".contains(c)))
-    {
-        return Some(format!("本機核對有 {count} 項疑點。{ids} 單獨連到多個輸出，請核對其他分支是否也應參與。"));
-    }
-    let missing = review["incomplete"] == true;
-    match (count, missing) {
-        (0, false) => None,
-        (0, true) => Some("本機核對的證據不足，請對照原文。".into()),
-        (n, _) => Some(format!("本機查證模型提出 {n} 項疑點，請核對資料流與量測值。")),
-    }
-}
-
-async fn generate_flow_pdf(
-    s: &Shared,
-    dir: &Path,
-    ws: Option<&Path>,
-    sess: &Session,
-    it: &PlannedFloat,
-    caption: &str,
-    stem: &str,
-) -> Result<(String, Option<String>, bool), String> {
-    let existing = dir.join("figures").join(format!("{stem}.pdf"));
-    if is_valid_pdf(&existing) {
-        return Ok((format!("figures/{stem}.pdf"), None, false));
-    }
-
-    let dir_for_mat = dir.to_path_buf();
-    let method_text = tokio::task::spawn_blocking(move || crate::flow::starting_material(&dir_for_mat))
-        .await
-        .unwrap_or_default();
-
-    let kv = pc_core::meta::read_meta(dir).key_value;
+/// What is known about the study, for the list the figure is drawn from: content only. Shapes,
+/// lines and places are the program's ([`flow_list::FlowList::dsl`]).
+fn flow_description(kv: &str, caption: &str, it: &PlannedFloat, sess: &Session, method_text: &str) -> String {
     let mut desc = String::new();
     if !kv.trim().is_empty() {
         desc += &format!("Paper core key value (the central thesis this figure must highlight): {}\n", kv.trim());
     }
     desc += &format!("Figure caption: {caption}\n");
-    if !it.rendering().is_empty() {
-        desc += &format!("Requested visual layout: {}\n", it.rendering());
-    }
     if !it.supports.trim().is_empty() {
         desc += &format!("Purpose: {}\n", it.supports.trim());
+    }
+    // the card's note informs the content; it is no list of stages to draw
+    if let Some(c) = sess.record_card.as_ref().filter(|r| r.confirmed).and_then(|r| r.card(&it.label))
+        && !c.reading.trim().is_empty()
+    {
+        desc += &format!("Background on the content only, not the list of steps (names in English): {}\n", c.reading.trim());
     }
     if !method_text.trim().is_empty() {
         let clip: String = method_text.chars().take(5000).collect();
@@ -1568,61 +1531,274 @@ async fn generate_flow_pdf(
         let clip: String = sess.record_summary.chars().take(4000).collect();
         desc += &format!("\nStudy summary:\n{clip}\n");
     }
+    // the words a figure may not use, told up front: the record card's odd words, the lab side of
+    // its terms, and each of their words alone
+    if let Some(card) = &sess.record_card {
+        let whole = card.odd.iter().map(|w| &w.word).chain(card.terms.iter().filter(|t| !t.plain).map(|t| &t.lab)).cloned();
+        let forbidden: BTreeSet<String> = whole.filter(|w| !w.trim().is_empty()).chain(flow_list::barred(card)).collect();
+        if !forbidden.is_empty() {
+            desc += &format!("\nPaper wording only. No name may contain: {}.\n", forbidden.into_iter().collect::<Vec<_>>().join(", "));
+        }
+    }
+    desc
+}
 
-    let paper_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-    let ws_owned = ws.map(Path::to_path_buf);
-    let dir_owned = dir.to_path_buf();
-    let flow = crate::flow::build_flow(crate::loreforge_home())
-        .with_llm(Arc::new(AutoFlowLlm(s.llm.clone())))
-        .with_notation(Arc::new(move |_doc: &str| {
-            ws_owned.as_ref().map(|w| crate::notation::load(w, &dir_owned))
-        }));
+/// The methods as the paper's files have them now.
+fn methods_text(dir: &Path) -> String {
+    let named = |t: &str| ["method", "materials", "方法"].iter().any(|w| t.to_lowercase().contains(w));
+    pc_core::open::sections(dir).iter().filter(|s| named(&s.title)).map(|s| s.paragraphs.join("\n")).collect::<Vec<_>>().join("\n")
+}
 
+/// What a list of this paper would be drafted from now, as one hash.
+fn flow_made_from(dir: &Path, draft_dir: &Path, sess: &Session) -> String {
+    let card = super::card::block(draft_dir, sess).unwrap_or_default();
+    flow_list::made_from(&card, &methods_text(dir), &format!("{}\n{}", pc_core::meta::read_meta(dir).key_value, sess.takeaway))
+}
+
+/// The author's preferences and own worked figures, so that the words of a list are theirs.
+/// Block kinds and contracts need no prompt: the program applies them when it draws.
+fn flow_habits(flow: &lore_flow::web::Flow, material: &str) -> String {
+    let mut out = String::new();
+    let prefs = flow.preferences();
+    if !prefs.trim().is_empty() {
+        out += &format!("\nThe author's own preferences for figures (for wording and for what is worth listing):\n{}\n", prefs.trim());
+    }
+    let knowledge = flow.knowledge();
+    let cat = flow.catalogue_arc();
+    let mut examples: Vec<String> = lore_flow::knowledge::pick_examples(material, &knowledge, 2).iter().map(|p| p.item.description.clone()).collect();
+    examples.extend(flow.examples(&cat.library).into_iter().map(|(d, _)| d).take(1));
+    for e in examples {
+        let clip: String = e.chars().take(600).collect();
+        out += &format!("\nOne of the author's own figures, another study (wording habits only, take no content from it):\n{clip}\n");
+    }
+    out
+}
+
+/// Fill the list for one planned figure (one call; a second one for coined words).
+async fn draft_flow_list(
+    s: &Shared,
+    dir: &Path,
+    draft_dir: &Path,
+    ws: Option<&Path>,
+    sess: &Session,
+    it: &PlannedFloat,
+    again: &str,
+    model: Option<&str>,
+) -> Result<flow_list::Stored, String> {
+    let caption = dfig::best_caption(sess, &it.label, &it.title);
+    let dir_for_mat = dir.to_path_buf();
+    let method_text = tokio::task::spawn_blocking(move || crate::flow::starting_material(&dir_for_mat))
+        .await
+        .unwrap_or_default();
+    let kv = pc_core::meta::read_meta(dir).key_value;
+    let mut material = flow_description(&kv, &caption, it, sess, &method_text);
+    if let Some(card) = super::card::block(draft_dir, sess) {
+        material += &card;
+    }
+    let habits = flow_habits(&crate::flow::build_flow(crate::loreforge_home()), &material);
+    let none = Default::default();
+    let card = sess.record_card.as_ref().unwrap_or(&none);
+    let banned: Vec<String> = card.odd.iter().map(|w| w.word.clone()).collect();
+    let barred = flow_list::barred(card);
+    // where an architecture may come from: what is known of the study, and what the author typed
+    let known = format!("{material}\n{}\n{again}", methods_text(dir));
+    let parse = |reply: &str| {
+        let mut list = pc_core::draft::prompts::json_in::<flow_list::FlowList>(reply)?.checked()?;
+        // the words inside a figure are paper wording too
+        let mut lab = pc_core::draft::card::lab_words(&list.text(), card, &banned);
+        lab.extend(list.uses(&barred));
+        if !lab.is_empty() {
+            return Err(format!("lab words may not appear in the figure: {}", lab.join(", ")));
+        }
+        list.only_named_in(&known);
+        Ok(list)
+    };
+    let engines = super::engines(s);
+    let prompt = flow_list::prompt(&material, &habits, again);
+    let (list, _) = super::engine::structured(&engines, flow_list::TASK, &prompt, flow_list::schema(), model, parse)
+        .await
+        .map_err(|e| format!("流程圖清單沒有出成：{e}"))?;
+    if !list.cannot.is_empty() {
+        return Err(format!("這篇畫不成流程圖：{}", list.cannot));
+    }
+    // a coined compound is asked about once; one that is left is shown to the author in the list
+    let coined = ws.map_or_else(|| pc_core::draft::oddwords::coined(&list.text(), ""), |w| crate::guard::coined(w, dir, &list.text()));
+    let mut wrong = if coined.is_empty() { String::new() } else { pc_core::draft::oddwords::coined_note(&coined) };
+    // a list of words only catches the words on it: the reader's judgement is asked on these too
+    let judge = |l: &flow_list::FlowList| {
+        let text = l.text();
+        let engines = super::engines(s);
+        async move { super::card::odd_words(&engines, &[&text], &Default::default(), None).await }
+    };
+    let mut odd = judge(&list).await;
+    if let Ok(found) = &odd {
+        wrong += &pc_core::draft::oddwords::avoid_line(found);
+    }
+    // drawn once before it is asked: long names leave text too small to print, and are asked shorter
     let page = figure_page(dir).await;
-    let can_widen = page.text_mm > page.column_mm * 1.25;
-    let make_req = |width_mm: f64| lore_flow::web::DraftRequest {
-        max_height_pt: Some(flow_height_pt(page)),
-        description: desc.clone(),
-        doc: paper_name.clone(),
-        page: Some(lore_flow::figure::PageSpec {
-            width_pt: width_mm / crate::texmeasure::PT_MM,
-            ratio: [2, 1],
-            arrangement: String::new(),
-        }),
+    let width = page.text_mm / crate::texmeasure::PT_MM;
+    let flow = crate::flow::build_flow(crate::loreforge_home());
+    let notation = ws.map(|w| crate::notation::load(w, dir));
+    let smallest = |l: &flow_list::FlowList| draw_flow(&flow, notation.as_ref(), l, width).map(|x| x.0.2);
+    let pt = smallest(&list)?;
+    if pt < lore_flow::fit::LANDSCAPE_MIN_PT {
+        wrong += &format!("\nPrinted two columns wide the smallest text would be only {pt:.1} pt: make every name and reference one or two words. Keep what is listed.");
+    }
+    let (mut list, mut pt) = (list, pt);
+    if !wrong.is_empty() {
+        let retry = flow_list::prompt(&material, &habits, &format!("{again}\n{wrong}"));
+        if let Ok((next, _)) = super::engine::structured(&engines, flow_list::TASK, &retry, flow_list::schema(), model, parse).await
+            && next.cannot.is_empty()
+            && let Ok(second) = smallest(&next)
+            && second >= pt.min(lore_flow::fit::LANDSCAPE_MIN_PT)
+        {
+            (list, pt) = (next, second);
+            odd = judge(&list).await;
+        }
+    }
+    let mut notes = Vec::new();
+    match &odd {
+        Ok(found) if !found.is_empty() => notes.push(format!("讀者可能覺得怪的詞：{}。", found.iter().map(|w| format!("{}（可改成 {}）", w.word, w.instead)).collect::<Vec<_>>().join("、"))),
+        Err(_) => notes.push("用詞沒有檢查完。".to_string()),
+        _ => {}
+    }
+    if pt < lore_flow::fit::LANDSCAPE_MIN_PT {
+        notes.push(format!("照這份畫，最小字只有 {:.1} pt（低於 7 pt），可以打字要我縮短名稱或少列幾項。", (pt * 10.0).floor() / 10.0));
+    }
+    let from = flow_made_from(dir, draft_dir, sess);
+    Ok(flow_list::Stored { list, confirmed: false, note: notes.join("\n"), from, drawn: false })
+}
+
+/// The author typed something else than 「照這樣畫」: the list drafted again with their words.
+pub(super) async fn redraft_flow_list(s: &Shared, c: &super::Ctx, sess: &Session, label: &str, again: &str, model: Option<&str>) -> Result<flow_list::Stored, String> {
+    let sess = super::card::float_session(&c.draft_dir, sess);
+    let it = collect_planned_floats(&sess).into_iter().find(|i| i.label == label).ok_or("找不到這張圖的規劃")?;
+    let stored = draft_flow_list(s, &c.dir, &c.draft_dir, Some(&c.ws), &sess, &it, again, model).await?;
+    flow_list::store(&c.draft_dir, label, stored.clone())?;
+    Ok(stored)
+}
+
+/// The confirmed list of a figure, else the question asked (the list drafted when there is none)
+/// and nothing: a figure is never drawn from a list its author has not confirmed.
+async fn confirmed_flow_list(
+    s: &Shared,
+    dir: &Path,
+    draft_dir: &Path,
+    ws: Option<&Path>,
+    sess: &Session,
+    it: &PlannedFloat,
+) -> Result<Option<flow_list::FlowList>, String> {
+    let now = flow_made_from(dir, draft_dir, sess);
+    let (stored, drafted) = match flow_list::stored(draft_dir, &it.label).filter(|x| x.from == now) {
+        Some(x) if x.confirmed => return Ok(Some(x.list)),
+        Some(x) => (x, false),
+        None => {
+            let drafted = draft_flow_list(s, dir, draft_dir, ws, sess, it, "", None).await?;
+            flow_list::store(draft_dir, &it.label, drafted.clone())?;
+            (drafted, true)
+        }
+    };
+    super::skeleton::with_sk(draft_dir, |sess| {
+        let k = sess.skeleton.get_or_insert_with(Default::default);
+        if drafted || !flow_list::asking(k, &it.label) {
+            flow_list::ask(k, &it.label, &stored);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "流程圖的確認題沒有存進去".to_string())?;
+    Ok(None)
+}
+
+// Each compared path keeps one of the theme's tints from model to prediction, so the eye follows
+// it; what the paths share stays neutral.
+const PATH_TINTS: [&str; 4] = ["blue", "orange", "green", "purple"];
+
+/// The list drawn by rule, the author's object types and contracts applied: no model call.
+fn draw_flow(
+    flow: &lore_flow::web::Flow,
+    notation: Option<&lore_notation::Notation>,
+    list: &flow_list::FlowList,
+    width: f64,
+) -> Result<((lore_flow::figure::FlowSpec, lore_flow::Figure, f64), Vec<String>), String> {
+    let cat = flow.catalogue_arc();
+    let theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") { "lore-macaron" } else { "" };
+    let rules = lore_flow::contracts::Rules::read(flow.private_dir().as_deref())?;
+    let colours = cat.theme(theme);
+    let paths: Vec<(String, String)> = PATH_TINTS.iter().filter_map(|t| colours.tint(t)).collect();
+    let mut spec = lore_flow::figure::FlowSpec {
+        lore_flow: lore_flow::figure::VERSION,
+        dsl: list.dsl(&paths),
+        theme: theme.into(),
+        // Refitting to a column turned the two-column main figure square: always 16:9 at full width.
+        page: Some(lore_flow::figure::PageSpec { width_pt: width, ratio: [16, 9], arrangement: String::new() }),
+        frame: Some([width, width * 9.0 / 16.0]),
         ..Default::default()
     };
+    // test data left, training above and below its model, one computation (lore-flow `columns`)
+    spec.other.insert("columns_v1".into(), serde_json::Value::Bool(true));
+    let mut g = spec.graph(&cat.library)?;
+    if rules.prepare(&mut g, &cat.library, &colours, &list.text())? {
+        spec.dsl = lore_flow::dsl::to_dsl(&g);
+    }
+    let (fig, graph) = lore_flow::figure::render(&spec, &cat, notation, &lore_flow::NoMath, spec.frame_rect(), 2)?;
+    let pt = lore_flow::fit::measured(&spec, &fig, width).0;
+    let issues = rules.inspect(&graph, &fig, &cat.library, &colours).issues;
+    Ok(((spec, fig, pt), issues))
+}
 
-    let mut wide = false;
-    let drafted = match lore_flow::web::draft_with_sequence(&flow, &make_req(page.column_mm), &it.supports).await {
-        Ok(v) => v,
-        Err((_, msg)) if can_widen => {
-            wide = true;
-            lore_flow::web::draft_with_sequence(&flow, &make_req(page.text_mm), &it.supports)
-                .await
-                .map_err(|(_, msg2)| format!("lore-flow draft 失敗：{msg2}（單欄原錯誤：{msg}）"))?
-        }
-        Err((_, msg)) => return Err(format!("lore-flow draft 失敗：{msg}")),
-    };
-    let spec = lore_flow::figure::FlowSpec::from_value(drafted["spec"].clone())
-        .map_err(|e| format!("FlowSpec 無法解析：{e}"))?;
-
-    let policy = lore_flow::fit::Policy::read(flow.private_dir().as_deref())?;
-    let cat = flow.catalogue_arc();
+async fn generate_flow_pdf(
+    dir: &Path,
+    ws: Option<&Path>,
+    list: flow_list::FlowList,
+    stem: &str,
+) -> Result<(String, Option<String>), String> {
+    let page = figure_page(dir).await;
+    // a paper's workflow is a 16:9 landscape across both columns, never another ratio
+    let full = page.text_mm / crate::texmeasure::PT_MM;
     let dir_save = dir.to_path_buf();
     let ws_save = ws.map(Path::to_path_buf);
     let stem_save = stem.to_string();
-    let saved = tokio::task::spawn_blocking(move || -> Result<crate::flow::Saved, String> {
+    let (saved, small, issues) = tokio::task::spawn_blocking(move || {
+        let flow = crate::flow::build_flow(crate::loreforge_home());
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
-        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, wide, &policy)?;
-        let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
-        crate::flow::save_figure_with_notation(&dir_save, &stem_save, None, &spec, &svg, notation.as_ref())
+        let (best, issues) = draw_flow(&flow, notation.as_ref(), &list, full)?;
+        let (saved, small) = save_landscape(&dir_save, &stem_save, best, notation.as_ref())?;
+        Ok::<_, String>((saved, small, issues))
     })
     .await
     .map_err(|e| e.to_string())??;
-
-    Ok((saved.file, flow_notice(&drafted["info"]), wide))
+    let checks = (!issues.is_empty()).then(|| format!("流程圖的版面檢查：{}", issues.join("；")));
+    let notice = [small, checks].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    Ok((saved.file, (!notice.is_empty()).then_some(notice)))
 }
 
+/// Save a landscape figure. Text below the floor is kept here and only here, with a warning: the
+/// save's size check reads the page width, so it is shown a copy on a page wide enough (the layout
+/// is in cells, the same at any width), and the sidecar is then written with the true page.
+fn save_landscape(
+    dir: &Path,
+    stem: &str,
+    (spec, fig, pt): (lore_flow::figure::FlowSpec, lore_flow::Figure, f64),
+    notation: Option<&lore_notation::Notation>,
+) -> Result<(crate::flow::Saved, Option<String>), String> {
+    let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
+    let floor = lore_flow::fit::LANDSCAPE_MIN_PT;
+    let mut checked = spec.clone();
+    if let Some(p) = checked.page.as_mut().filter(|_| pt > 0.0 && pt < floor) {
+        p.width_pt *= (floor + 0.1) / pt;
+    }
+    let saved = crate::flow::save_figure_with_notation(dir, stem, None, &checked, &svg, notation)?;
+    if pt >= floor {
+        return Ok((saved, None));
+    }
+    let json = serde_json::to_string_pretty(&spec.to_value()).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("figures").join(format!("{}.flow.json", saved.stem)), json).map_err(|e| e.to_string())?;
+    Ok((saved, Some(format!("流程圖最小字只有 {pt:.1} pt（低於 {floor:.0} pt），請縮短標籤或減少方塊。"))))
+}
+
+#[path = "flow_list.rs"]
+pub(super) mod flow_list;
 #[path = "limits.rs"]
 mod limits;
 #[path = "plot_caption.rs"]
@@ -1667,6 +1843,81 @@ fn evidence_fingerprint(tables: &BTreeMap<String, lore_plot::Table>) -> String {
     format!("{h:016x}")
 }
 
+/// Which renderer drew a kept plot; raised whenever a drawing made before would now look different.
+// A cached PDF kept its clipped axis label after the renderer was fixed.
+const PLOT_RENDERER: &str = "2";
+
+/// How a plot came out.
+#[derive(Debug)]
+enum Plot {
+    /// Drawn now, or standing and still right: its path and caption.
+    Ready(String, String),
+    /// Nothing was touched, for this reason.
+    Left(String),
+}
+
+/// Draw `spec` in the paper's style and save it with its sidecar; the PDF's file name.
+type Draw = fn(&lore_plot::Spec, &Value, &Path, &str) -> Result<String, String>;
+
+fn draw_plot(spec: &lore_plot::Spec, styles: &Value, figs: &Path, stem: &str) -> Result<String, String> {
+    let tools = lore_plot::Tools::find();
+    let svg = lore_plot::export::render_paper_spec(&tools, &spec.to_json(), styles).map_err(|e| e.to_string())?;
+    lore_plot::figure::save_paper_figure(&tools, figs, stem, true, spec, &svg).map(|x| x.file).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+thread_local! {
+    static DRAW: std::cell::Cell<Option<Draw>> = const { std::cell::Cell::new(None) };
+}
+
+fn drawer() -> Draw {
+    #[cfg(test)]
+    if let Some(d) = DRAW.with(std::cell::Cell::get) {
+        return d;
+    }
+    draw_plot
+}
+
+/// The drawing runs a browser: never on the server's own threads.
+async fn draw(spec: lore_plot::Spec, styles: Value, figs: std::path::PathBuf, stem: String) -> Result<String, String> {
+    let how = drawer();
+    tokio::task::spawn_blocking(move || how(&spec, &styles, &figs, &stem)).await.map_err(|e| e.to_string())?
+}
+
+/// The paper's own plots that it already shows and an older renderer drew: the stored spec is drawn
+/// again, the author's settings in it, with no model; the text is left as it is. Returns what failed.
+// A placed figure was never drawn again, so it kept its clipped axis label after the renderer was fixed.
+async fn redraw_old_plots(dir: &Path) -> Vec<String> {
+    let figs = dir.join("figures");
+    let Ok(entries) = std::fs::read_dir(&figs) else { return Vec::new() };
+    let mut stems: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".plot.json").map(str::to_string)).collect();
+    stems.sort();
+    let shown = pc_core::open::sections(dir);
+    let mut failed = Vec::new();
+    for stem in stems {
+        let file = format!("figures/{stem}.pdf");
+        if !is_valid_pdf(&dir.join(&file)) || !shown.iter().any(|s| s.paragraphs.iter().any(|p| p.contains(&format!("{{{file}}}")))) {
+            continue;
+        }
+        let Some(mut spec) = std::fs::read_to_string(figs.join(format!("{stem}.plot.json"))).ok().and_then(|raw| lore_plot::Spec::from_json(&raw).ok()) else { continue };
+        // only what the paper drew itself: a plot the author made by hand carries neither mark
+        let own = spec.set.contains_key("_evidence_hash") || spec.set.contains_key("_renderer");
+        if !own || spec.set.get("_renderer").and_then(Value::as_str) == Some(PLOT_RENDERER) {
+            continue;
+        }
+        let again = async {
+            lore_plot::publication::check(&spec)?;
+            spec.set.insert("_renderer".into(), serde_json::json!(PLOT_RENDERER));
+            let styles = lore_plot::style::list(&crate::loreforge_home())["styles"].clone();
+            draw(spec, styles, figs.clone(), stem.clone()).await
+        };
+        if let Err(why) = again.await {
+            failed.push(format!("{stem} · 圖沒有重畫（{why}），保留原檔"));
+        }
+    }
+    failed
+}
+
 async fn generate_plot_pdf(
     s: &Shared,
     sess: &Session,
@@ -1675,15 +1926,16 @@ async fn generate_plot_pdf(
     it: &PlannedFloat,
     caption: &str,
     stem: &str,
-) -> Result<(String, String), String> {
+) -> Result<Plot, String> {
     let fp = evidence_fingerprint(tables);
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
     let mut preserved_style: Option<String> = None;
     let mut preserved_set: BTreeMap<String, Value> = BTreeMap::new();
     if is_valid_pdf(&existing) {
         let side = existing.with_extension("plot.json");
-        let raw = std::fs::read_to_string(&side).map_err(|_| "已有 PDF 缺少可驗證的圖表規格，已保留原檔")?;
-        let spec = lore_plot::Spec::from_json(&raw).map_err(|e| e.to_string())?;
+        // never a new proposal over a figure that stands and cannot be read or drawn again
+        let left = |why: String| Ok(Plot::Left(format!("{} · 圖沒有重畫（{why}），保留原檔", it.label)));
+        let Some(spec) = std::fs::read_to_string(&side).ok().and_then(|raw| lore_plot::Spec::from_json(&raw).ok()) else { return left("缺少可驗證的圖表規格".into()) };
         let same_hash = spec
             .set
             .get("_evidence_hash")
@@ -1691,14 +1943,30 @@ async fn generate_plot_pdf(
             .is_some_and(|h| h == fp);
         let same_data = !spec.data.is_empty() && spec.data == *tables;
         if same_hash || same_data {
-            lore_plot::publication::check(&spec)?;
-            let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
-            return Ok((format!("figures/{stem}.pdf"), bound));
+            if spec.set.get("_renderer").and_then(Value::as_str) == Some(PLOT_RENDERER) {
+                lore_plot::publication::check(&spec)?;
+                let bound = plot_caption::of(&spec, sess, &it.label, caption)?;
+                return Ok(Plot::Ready(format!("figures/{stem}.pdf"), bound));
+            }
+            // only the renderer is older: the stored figure, the author's edits in it, is drawn again
+            let again = async {
+                lore_plot::publication::check(&spec)?;
+                let bound = plot_caption::of(&spec, sess, &it.label, caption)?;
+                let mut spec = spec.clone();
+                spec.set.insert("_renderer".into(), serde_json::json!(PLOT_RENDERER));
+                let styles = lore_plot::style::list(&crate::loreforge_home())["styles"].clone();
+                let file = draw(spec, styles, dir.join("figures"), stem.to_string()).await?;
+                Ok::<_, String>(Plot::Ready(format!("figures/{file}"), bound))
+            };
+            return match again.await {
+                Ok(drawn) => Ok(drawn),
+                Err(why) => left(why),
+            };
         }
         // Underlying numeric data changed: preserve the author's visual style/settings and re-render.
         preserved_style = spec.style.clone();
         for (k, v) in &spec.set {
-            if k != "_evidence_hash" {
+            if k != "_evidence_hash" && k != "_renderer" {
                 preserved_set.insert(k.clone(), v.clone());
             }
         }
@@ -1751,6 +2019,7 @@ async fn generate_plot_pdf(
         spec.set.insert(k, v);
     }
     spec.set.insert("_evidence_hash".into(), serde_json::json!(fp));
+    spec.set.insert("_renderer".into(), serde_json::json!(PLOT_RENDERER));
     if let Some(limit) = styles_val["styles"].as_array().into_iter().flatten()
         .find(|s| s["id"] == active_style).and_then(|s| s["bars"]["max_mm"].as_f64())
         .filter(|x| *x > 0.)
@@ -1772,22 +2041,16 @@ async fn generate_plot_pdf(
     }
 
     limits::bind(&mut spec, sess)?;
+    limits::pair_bounds(&mut spec);
+    if let Some(card) = card::confirmed(sess) {
+        spec = plot_caption::in_paper_names(spec, card)?;
+    }
     lore_plot::publication::check(&spec)?;
-    let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
+    let bound = plot_caption::of(&spec, sess, &it.label, caption)?;
     spec.caption = bound.clone();
-    let figs = dir.join("figures");
-    let stem_save = stem.to_string();
-    let styles_arr = styles_val["styles"].clone();
-    let saved = tokio::task::spawn_blocking(move || -> Result<lore_plot::figure::Saved, String> {
-        let tools = lore_plot::Tools::find();
-        let spec_json = spec.to_json();
-        let svg = lore_plot::export::render_paper_spec(&tools, &spec_json, &styles_arr).map_err(|e| e.to_string())?;
-        lore_plot::figure::save_paper_figure(&tools, &figs, &stem_save, true, &spec, &svg).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let file = draw(spec, styles_val["styles"].clone(), dir.join("figures"), stem.to_string()).await?;
 
-    Ok((format!("figures/{}", saved.file), bound))
+    Ok(Plot::Ready(format!("figures/{file}"), bound))
 }
 
 // ── Main entry points ───────────────────────────────────────────────────────
@@ -1796,6 +2059,10 @@ async fn generate_plot_pdf(
 /// in a single fast LLM batch call so tables compile cleanly in English `pdflatex`.
 async fn translate_cjk_tables(s: &crate::Shared, sess: &Session) -> Session {
     let mut out = sess.clone();
+    // the record's tables are not printed when there is a 公版紀錄
+    if record_card(&out).is_some() {
+        return out;
+    }
     let mut strings: Vec<String> = Vec::new();
     let mut collect = |txt: &str| {
         if has_cjk(txt) && !strings.iter().any(|x| x == txt) {
@@ -2243,18 +2510,19 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
         } else {
             "Baseline / Proxy"
         };
+        // Avoid hardcoded "Proposed ..." boilerplate or injecting "Grad-CAM" into unrelated qualitative figures.
         let prop = if low.contains("grad-cam") || low.contains("gradcam") {
-            "Proposed Grad-CAM"
+            "Grad-CAM"
         } else if low.contains("attention") {
-            "Proposed Attention"
+            "Attention Map"
         } else if low.contains("saliency") {
-            "Proposed Saliency"
+            "Saliency Map"
         } else if low.contains("heatmap") || low.contains("overlay") {
-            "Proposed Heatmap"
+            "Heatmap Overlay"
         } else if low.contains("segmentation") || low.contains("mask") {
-            "Proposed Mask"
+            "Predicted Mask"
         } else {
-            "Proposed / Grad-CAM"
+            "Model Output"
         };
         let target_cols = dim_c.unwrap_or_else(|| if no_ct { 3 } else { 4 }).clamp(2, 4);
         cols = match target_cols {
@@ -2502,12 +2770,13 @@ fn materialize_qualitative_grid(
             let abs = dir.join(&rel);
             if !is_valid_pdf(&abs) {
                 let low_col = col_lbl.to_ascii_lowercase();
+                // Trigger heatmap placeholder styling from visualization cues only, not a hardcoded "proposed" label.
                 let heatmap = low_col.contains("grad-cam")
                     || low_col.contains("gradcam")
                     || low_col.contains("heatmap")
+                    || low_col.contains("overlay")
                     || low_col.contains("attention")
-                    || low_col.contains("saliency")
-                    || low_col.contains("proposed");
+                    || low_col.contains("saliency");
                 let bytes = build_placeholder_panel_pdf(row_lbl, col_lbl, heatmap);
                 std::fs::write(&abs, bytes).map_err(|e| e.to_string())?;
             }
@@ -2542,6 +2811,9 @@ pub(crate) async fn materialize_figures_in(
     dir: &Path,
     ws: Option<&Path>,
     sess: &Session,
+    draft_dir: &Path,
+    only: Option<&str>,
+    decisions: &super::table_loop::TableDecisions,
 ) -> MaterializeReport {
     let mut report = MaterializeReport::default();
     let cjk_table_ids: BTreeSet<String> = sess
@@ -2568,10 +2840,14 @@ pub(crate) async fn materialize_figures_in(
 
     // First upgrade any terse slug captions (e.g. "workflow", "dev comparison", "test").
     let _ = upgrade_existing_captions(dir, sess);
+    if only.is_none() {
+        report.warnings.extend(redraw_old_plots(dir).await);
+    }
 
     let journal = pc_core::meta::read_meta(dir).journal;
     let cap_above = figure_caption_above(ws, dir);
-    let all_items = collect_planned_floats(sess);
+    let mut all_items = collect_planned_floats(sess);
+    all_items.retain(|it| only.is_none_or(|label| it.label == label));
     // Process tables BEFORE figures so materialized table signatures are known when checking
     // candidate plot figures for 1-to-1 numeric duplication.
     let (table_items, figure_items): (Vec<PlannedFloat>, Vec<PlannedFloat>) = all_items
@@ -2593,6 +2869,8 @@ pub(crate) async fn materialize_figures_in(
     };
 
     // ── Pass 1: Tables (also refresh existing tables if their source ResultTable was translated from CJK) ──
+    // a confirmed card's table is printed from its decision only, never from a record table
+    let from_card = super::table_loop::confirmed_card(sess).is_some();
     for it in table_items {
         let standin_exists = dfig::stand_ins(dir).iter().any(|si| si.label == it.label);
         let real_exists = paper_has_real_float(dir, &it.label);
@@ -2619,6 +2897,39 @@ pub(crate) async fn materialize_figures_in(
             missing_float_ref(&mut report, sess, &it.label);
             continue;
         }
+        if from_card {
+            use super::table_loop::{self, Printing};
+            // the card may have changed while TeX or a model worked: read it again under the lock
+            let _g = super::LOCK.lock().await;
+            let live = Session::load_in(draft_dir).unwrap_or_default();
+            let (decision, placed) = match table_loop::printing(dir, ws, &live, decisions, &it.label) {
+                Printing::Ready { latex, decision } => {
+                    let res = if needs_cjk_refresh { replace_existing_float(dir, &it.label, &latex) } else { place_or_replace_float(dir, &it.label, &latex) };
+                    let placed = res.is_ok();
+                    match res {
+                        Ok(_) => {
+                            report.warnings.extend(decision.warnings.iter().cloned());
+                            report.warnings.extend(table_loop::install(dir, &decision));
+                            report.tables_built.push(it.label.clone());
+                        }
+                        Err(e) => report.errors.push(format!("{}: {e}", it.label)),
+                    }
+                    (decision, placed)
+                }
+                Printing::Out { why, decision } => {
+                    report.warnings.push(why);
+                    if !real_exists {
+                        match place_or_replace_float(dir, &it.label, &dfig::placeholder(&enriched)) {
+                            Ok(_) => report.placeholders_kept.push(it.label.clone()),
+                            Err(e) => report.errors.push(format!("{}: {e}", it.label)),
+                        }
+                    }
+                    (decision, false)
+                }
+            };
+            report.warnings.extend(table_loop::keep(dir, &[(*decision, placed)], None));
+            continue;
+        }
         if let Some(table_tex) = render_planned_table(dir, journal.as_deref(), sess, &it.label, &rich_caption, &it.evidence) {
             let res = if needs_cjk_refresh {
                 replace_existing_float(dir, &it.label, &table_tex)
@@ -2627,6 +2938,7 @@ pub(crate) async fn materialize_figures_in(
             };
             match res {
                 Ok(_) => {
+                    report.warnings.extend(rotated_note(&it.label, &table_tex));
                     report.tables_built.push(it.label.clone());
                     if let Some(rt) = matched_rt {
                         record_materialized_table(rt);
@@ -2639,6 +2951,12 @@ pub(crate) async fn materialize_figures_in(
             let _ = place_or_replace_float(dir, &it.label, &ph);
             report.placeholders_kept.push(it.label.clone());
         }
+    }
+
+    // a full rebuild forgets the tables the card no longer has
+    if from_card && only.is_none() {
+        let _g = super::LOCK.lock().await;
+        report.warnings.extend(super::table_loop::keep(dir, &[], super::table_loop::card_labels(sess).as_ref()));
     }
 
     // ── Pass 2: Figures ──
@@ -2684,8 +3002,26 @@ pub(crate) async fn materialize_figures_in(
 
         // ── Case 2: Flowcharts / architecture diagrams (lore-flow) ──
         if it.tool == "flow" {
-            match generate_flow_pdf(s, dir, ws, sess, &enriched, &rich_caption, &stem).await {
-                Ok((rel_pdf, notice, wide)) => {
+            // a figure drawn before is placed as it is; a new one waits for its confirmed list
+            let existing = dir.join("figures").join(format!("{stem}.pdf"));
+            // (a figure no list was made for, or whose list and material are as they were: the
+            // author may have edited it since)
+            let listed = flow_list::stored(draft_dir, &it.label);
+            let kept = is_valid_pdf(&existing) && listed.as_ref().is_none_or(|x| x.confirmed && x.drawn && x.from == flow_made_from(dir, draft_dir, sess));
+            let drawn = if kept {
+                Ok(Some((format!("figures/{stem}.pdf"), None, listed.is_some())))
+            } else {
+                match confirmed_flow_list(s, dir, draft_dir, ws, sess, &enriched).await {
+                    Ok(Some(list)) => generate_flow_pdf(dir, ws, list, &stem).await.and_then(|(file, notice)| {
+                        flow_list::mark_drawn(draft_dir, &it.label)?;
+                        Ok(Some((file, notice, true)))
+                    }),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(e),
+                }
+            };
+            match drawn {
+                Ok(Some((rel_pdf, notice, wide))) => {
                     if let Some(msg) = notice {
                         report.warnings.push(format!("{} · {msg}", it.label));
                     }
@@ -2701,6 +3037,13 @@ pub(crate) async fn materialize_figures_in(
                         Ok(_) => report.figures_built.push(it.label.clone()),
                         Err(e) => report.errors.push(format!("{}: {e}", it.label)),
                     }
+                }
+                Ok(None) => {
+                    report.warnings.push(format!("{} · 流程圖等你在骨架頁確認清單，還沒畫。", it.label));
+                    if !standin_exists {
+                        let _ = place_or_replace_float(dir, &it.label, &dfig::placeholder(&enriched));
+                    }
+                    report.placeholders_kept.push(it.label.clone());
                 }
                 Err(e) => {
                     report.errors.push(format!("{} (flow): {e}", it.label));
@@ -2744,7 +3087,15 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
         match generate_plot_pdf(s, sess, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
-            Ok((rel_pdf, bound)) => {
+            Ok(Plot::Left(why)) => {
+                report.warnings.push(why);
+                // the old file stays; a paper that does not show it yet gets the usual stand-in
+                if !paper_has_real_float(dir, &it.label) {
+                    let _ = place_or_replace_float(dir, &it.label, &dfig::placeholder(&enriched));
+                    report.placeholders_kept.push(it.label.clone());
+                }
+            }
+            Ok(Plot::Ready(rel_pdf, bound)) => {
                 let caption_tex = lore_notation::unicode::prose_to_latex(&bound);
                 let block = lore_plot::figure::figure_block(&rel_pdf, &caption_tex, &it.label, cap_above);
                 let _ = crate::paper::ensure_packages(dir, &["graphicx".to_string()]);
@@ -2769,7 +3120,33 @@ pub(crate) async fn materialize_figures_in(
 
 /// Materialize planned tables and figures for a draft context (`draft.rs` / `topaper.rs`).
 pub(super) async fn materialize_figures(s: &crate::Shared, c: &super::Ctx, sess: &Session) -> MaterializeReport {
-    materialize_figures_in(s, &c.dir, Some(&c.ws), sess).await
+    materialize(s, c, sess, None).await
+}
+
+/// `only`: one float (a flow figure whose list was just confirmed).
+pub(super) async fn materialize(s: &crate::Shared, c: &super::Ctx, sess: &Session, only: Option<&str>) -> MaterializeReport {
+    if let Err(e) = super::card::gate(sess) {
+        return MaterializeReport { errors: vec![e.into()], ..Default::default() };
+    }
+    // one snapshot for laying out and writing; TeX and models run here, outside the write lock
+    let floats = super::card::float_session(&c.draft_dir, sess);
+    let (decisions, failed) = match super::table_loop::prepare_tables(s, c, &floats, &tables_to_print(&c.dir, &floats, only)).await {
+        Ok(d) => (d, None),
+        Err(e) => (Default::default(), Some(format!("表格沒有排版：{e}"))),
+    };
+    let mut report = materialize_figures_in(s, &c.dir, Some(&c.ws), &floats, &c.draft_dir, only, &decisions).await;
+    report.warnings.extend(failed);
+    report
+}
+
+/// The planned tables [`materialize_figures_in`] would write now.
+fn tables_to_print(dir: &Path, sess: &Session, only: Option<&str>) -> Vec<String> {
+    collect_planned_floats(sess)
+        .into_iter()
+        .filter(|it| (it.kind == "table" || it.tool == "table") && only.is_none_or(|label| it.label == label) && !paper_has_real_float(dir, &it.label))
+        .filter(|it| paper_references_label(dir, &it.label) || dfig::stand_ins(dir).iter().any(|si| si.label == it.label))
+        .map(|it| it.label)
+        .collect()
 }
 
 /// Generate a single data plot PDF and return `(rel_pdf_path, latex_figure_block)` for the
@@ -2782,6 +3159,7 @@ pub(crate) async fn generate_plot_block_for_intake(
     it: &PlannedFloat,
     cap_above: bool,
 ) -> Result<(String, String), String> {
+    super::card::gate(sess)?;
     if !it.renderable() {
         return Err("此圖目前為待補或尚未通過繪圖檢查".into());
     }
@@ -2801,7 +3179,10 @@ pub(crate) async fn generate_plot_block_for_intake(
     } else {
         it.label.clone()
     };
-    let (rel_pdf, bound) = generate_plot_pdf(s, sess, dir, &raw_tables, it, &caption, &stem).await?;
+    let (rel_pdf, bound) = match generate_plot_pdf(s, sess, dir, &raw_tables, it, &caption, &stem).await? {
+        Plot::Ready(rel_pdf, bound) => (rel_pdf, bound),
+        Plot::Left(why) => return Err(why),
+    };
     let caption_tex = lore_notation::unicode::prose_to_latex(&bound);
     let block = lore_plot::figure::figure_block(&rel_pdf, &caption_tex, &it.label, cap_above);
     pc_core::paper::ensure_packages(dir, &["graphicx".to_string()])
@@ -2824,15 +3205,20 @@ pub(super) async fn materialize_floats_route(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(e) = super::card::gate(&sess) {
+        return bad(e);
+    }
     let report = materialize_figures(&s, &c, &sess).await;
     Json(report).into_response()
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::draft) mod tests {
     use super::*;
+    use pc_core::draft::card::{Card, Measure};
     use pc_core::draft::figures::{FigurePlan, Status};
     use pc_core::draft::pending::{Hole, PendingStatus};
+    use std::path::PathBuf;
 
     #[test]
     fn matching_first_series_does_not_erase_another_comparison() {
@@ -2915,24 +3301,6 @@ mod tests {
     }
 
     #[test]
-    fn second_reader_does_not_silently_clear_incomplete_checks() {
-        assert!(flow_notice(&Value::Null).is_none());
-        let note = flow_notice(&serde_json::json!({
-            "story":{"findings":[{"code":"isolated","node":"<img>"}]},
-            "review":{"issues":[{"reason":"test"}]}
-        })).unwrap();
-        assert!(note.contains("敘事") && note.contains("本機查證") && !note.contains("img"));
-        assert!(review_notice(&Value::Null).is_none());
-        assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": false})).is_none());
-        assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": true})).is_some());
-        let msg = review_notice(&serde_json::json!({"issues": [{"reason":"sample"}]})).unwrap();
-        assert!(msg.contains('1') && !msg.contains("sample"));
-        let fork = |id: &str| review_notice(&serde_json::json!({"issues": [{"kind":"fork","claim":id}]})).unwrap();
-        assert!(fork("n3 → n7, n8").contains("n3 → n7, n8"));
-        assert!(!fork("<img>").contains("<img>"));
-    }
-
-    #[test]
     fn missing_references_point_to_the_written_paragraph_once() {
         use pc_core::draft::skeleton::{Block, Para, Section};
         let mut sess = Session::default();
@@ -2952,51 +3320,21 @@ mod tests {
     }
 
     #[test]
-    fn flow_fit_keeps_source_content_and_respects_fixed_frames() {
-        use lore_flow::figure::{Catalogue, FlowSpec, PageSpec};
-        let cat = Catalogue::builtin();
-        let page = crate::texmeasure::Page { column_mm: 88.6, text_mm: 181.4, height_mm: 220.0 };
-        let dsl = r#"fig network
-arrange a / b / c
-panel a "First"
-  x: image "Inputs" col=0 lane=0
-  y: box "First set" col=1 lane=0
-  z: box "Second set" col=1 lane=1
-  x -> y
-  x -> z : side
-end
-panel b "Second"
-  encoder: box "Encoder" col=0 lane=0
-  a1: box "Channels" col=1 lane=0
-  b1: box "Spatial" col=1 lane=1
-  encoder -> a1
-  encoder -> b1 : side
-end
-panel c "Third"
-  model: box "Model" col=0 lane=0
-  score: box "Scores" col=1 lane=0
-  model -> score
-end"#.to_string();
-        let mut spec = FlowSpec { lore_flow: 1, dsl, page: Some(PageSpec { width_pt: 252.0, ratio: [2, 1], arrangement: String::new() }), ..Default::default() };
-        let (baseline, _) = lore_flow::figure::render(&spec, &cat, None, &lore_flow::text::NoMath, spec.frame_rect(), 2).unwrap();
-        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page, false, &Default::default()).unwrap();
-        let size = |s: &FlowSpec, fig: &lore_flow::Figure| {
-            let bounds = lore_flow::figure::print_bounds(fig, s.frame.map(|_| s.frame_rect()));
-            lore_flow::look::smallest_text(fig.objects(), bounds.w, page.column_mm / crate::texmeasure::PT_MM)
-        };
-        let before = size(&spec, &baseline);
-        let after = size(&fitted, &printed);
-        assert!(before < 7.0 && after > before, "expected larger labels: {before} -> {after}");
-        assert_eq!(fitted.dsl, spec.dsl);
-        assert_eq!(fitted.theme, spec.theme);
-        if let Some([w, h]) = fitted.frame {
-            assert!((w * crate::texmeasure::PT_MM - page.column_mm).abs() < 0.01);
-            assert!(h * crate::texmeasure::PT_MM <= page.height_mm * 0.8);
+    fn a_landscape_below_the_floor_is_still_saved_and_says_so() {
+        use lore_flow::figure::{Catalogue, FlowSpec};
+        let spec = FlowSpec { lore_flow: 1, dsl: "fig t\nx: box \"Images\"\ny: box \"Scores\"\nx -> y".into(), ..Default::default() };
+        let dir = tmp_paper("landscape");
+        for (width, stem, small) in [(510.0, "wide", false), (40.0, "narrow", true)] {
+            let fitted = lore_flow::fit::landscape(&spec, &Catalogue::builtin(), None, width, &Default::default()).unwrap();
+            assert_eq!(fitted.2 < 7.0, small, "{}", fitted.2);
+            let (saved, warning) = save_landscape(&dir, stem, fitted, None).unwrap();
+            assert!(is_valid_pdf(&dir.join(&saved.file)));
+            assert_eq!(warning.is_some_and(|w| w.contains("低於 7 pt")), small);
+            let sidecar = std::fs::read_to_string(dir.join(format!("figures/{}.flow.json", saved.stem))).unwrap();
+            let kept = FlowSpec::from_value(serde_json::from_str(&sidecar).unwrap()).unwrap();
+            assert_eq!(kept.page.unwrap().width_pt, width, "the true page is kept");
         }
-        spec.frame = Some([400.0, 200.0]);
-        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page, false, &Default::default()).unwrap();
-        assert_eq!(fixed.frame, spec.frame);
-        assert_eq!(fixed.page, spec.page);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn tmp_paper(tag: &str) -> PathBuf {
@@ -3009,6 +3347,74 @@ end"#.to_string();
         )
         .unwrap();
         d
+    }
+
+    /// A 公版紀錄 card with a grid: what is printed and plotted is that grid, never a record table.
+    #[tokio::test]
+    async fn render_planned_table_and_plot_read_only_the_card_grid() {
+        use pc_core::draft::card::{Card, RecordCard};
+        let d = tmp_paper("card-grid");
+        let grid = |rows: &[[&str; 3]]| rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let mut rc = RecordCard {
+            cards: vec![Card { label: "tab:main".into(), kind: "table".into(), caption: "Accuracy and F1 score of the two methods".into(), ..Default::default() }],
+            confirmed: true,
+            ..Default::default()
+        };
+        rc.cards[0].grid = grid(&[["Method", "Accuracy", "F1_score {x}"], ["Method A", "0.91", "0.89"], ["Method B", "0.87", "0.84"]]);
+        rc.grids.insert("tab:main".into(), rc.cards[0].grid.clone());
+        let mut sess = Session {
+            tables: vec![ResultTable { id: "R1".into(), caption: "Main comparison".into(), columns: vec!["Method".into(), "Accuracy".into()], rows: vec![vec!["A".into(), "0.11".into()], vec!["B".into(), "0.12".into()]], ..Default::default() }],
+            record_card: Some(rc),
+            ..Default::default()
+        };
+        let it = PlannedFloat { label: "tab:main".into(), evidence: vec!["R1".into()], ..Default::default() };
+
+        // a card's table comes from the loop only: nothing else prints it
+        assert!(render_planned_table(&d, None, &sess, "tab:main", "Another caption", &it.evidence).is_none());
+        let tex = crate::draft::table_loop::tests::printed(&d, sess.record_card.as_ref().unwrap(), "tab:main").await.unwrap();
+        assert!(tex.contains("0.91") && tex.contains("F1\\_score \\{x\\}") && !tex.contains("0.11") && !tex.contains("Another caption"), "{tex}");
+        let plot = plot_tables_for(&sess, &it);
+        assert_eq!(plot.len(), 1);
+        let json = serde_json::to_string(&plot).unwrap();
+        assert!(json.contains("0.91") && !json.contains("0.11"), "{json}");
+
+        // no card for the label: nothing is borrowed, though a record table is cited
+        let other = PlannedFloat { label: "tab:other".into(), evidence: vec!["R1".into()], ..Default::default() };
+        assert!(render_planned_table(&d, None, &sess, "tab:other", "Main comparison", &other.evidence).is_none());
+        assert!(plot_tables_for(&sess, &other).is_empty());
+        // not confirmed: nothing is printed
+        sess.record_card.as_mut().unwrap().confirmed = false;
+        assert!(render_planned_table(&d, None, &sess, "tab:main", "", &it.evidence).is_none());
+        assert!(crate::draft::table_loop::tests::printed(&d, sess.record_card.as_ref().unwrap(), "tab:main").await.is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A confirmed card with this grid, as the loop takes it.
+    fn confirmed_card(mut card: pc_core::draft::card::Card, grid: &[Vec<String>]) -> pc_core::draft::card::RecordCard {
+        card.kind = "table".into();
+        card.grid = grid.to_vec();
+        let label = card.label.clone();
+        pc_core::draft::card::RecordCard { cards: vec![card], grids: [(label, grid.to_vec())].into(), confirmed: true, ..Default::default() }
+    }
+
+    async fn printed(d: &std::path::Path, card: &pc_core::draft::card::Card, grid: &[Vec<String>]) -> String {
+        crate::draft::table_loop::tests::printed(d, &confirmed_card(card.clone(), grid), &card.label).await.unwrap()
+    }
+
+    // the reader must learn how the intervals were made, and must not be told of intervals that are not there
+    #[tokio::test]
+    async fn the_printed_table_says_the_interval_method_once_or_not_at_all() {
+        let d = tmp_paper("card-sentence");
+        for (value, own, said) in [("0.91 [0.88, 0.94]", "", 1), ("0.91", "", 0), ("0.91 [0.88, 0.94]", "Scores on the test set.", 1), ("0.91 [0.88, 0.94]", "Intervals are 95 percent percentile bootstrap.", 1)] {
+            let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let grid = vec![words(&["Method", "F1 score"]), words(&["Method A", value]), words(&["Method B", value])];
+            let measure = Measure { interval: "95 percent percentile bootstrap".into(), ..Default::default() };
+            let notes = if own.is_empty() { vec![] } else { vec![own.to_string()] };
+            let card = pc_core::draft::card::Card { label: "tab:main".into(), caption: "Zorp models on wugs.".into(), measure, notes, ..Default::default() };
+            let tex = printed(&d, &card, &grid).await;
+            assert_eq!(tex.matches("percentile bootstrap").count(), said, "{value} {own}\n{tex}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -3057,7 +3463,7 @@ end"#.to_string();
         assert!(tex.is_ascii(), "must be pure ASCII for pdflatex:\n{tex}");
         assert!(tex.contains("\\toprule") && tex.contains("\\midrule") && tex.contains("\\botrule"), "{tex}");
         assert!(!tex.contains("\\resizebox"), "never resizebox on sn-jnl:\n{tex}");
-        assert!(tex.contains("\\setlength{\\tabcolsep}{3pt}"), "wide 6-col table compact tabcolsep:\n{tex}");
+        assert!(tex.contains("\\setlength{\\tabcolsep}{5pt}") && !tex.contains("sidewaystable"), "six columns that fit stay upright at 8pt:\n{tex}");
         assert!(tex.find("\\caption{").unwrap() < tex.find("\\begin{tabular").unwrap(), "caption above tabular:\n{tex}");
         assert!(tex.contains("\\label{tab:dev-perf}"), "{tex}");
         assert!(!tex.contains("[12]"), "dangling numeric ref stripped:\n{tex}");
@@ -3552,5 +3958,610 @@ end"#.to_string();
         // Author-requested plot is never dropped
         let req = PlannedFloat { author_requested: true, ..plain };
         assert_eq!(filter_non_duplicate_plot_tables_for(&req, raw, &mat).len(), 1);
+    }
+
+    #[test]
+    fn the_card_note_is_background_and_no_shape_is_told() {
+        use pc_core::draft::card::{Card, OddWord, RecordCard};
+        let it = PlannedFloat { label: "fig:flow".into(), ..Default::default() };
+        let card = Card { label: "fig:flow".into(), reading: "zorp stages".into(), ..Default::default() };
+        let odd = vec![OddWord { word: "wug".into(), instead: "model".into(), why: String::new() }];
+        let sess = Session { record_card: Some(RecordCard { cards: vec![card], odd, confirmed: true, ..Default::default() }), ..Default::default() };
+        let d = flow_description("Two starts are compared.", "Study design.", &it, &sess, "Methods.");
+        assert!(d.contains("may contain: wug"), "{d}");
+        assert!(d.contains("Background on the content only") && d.contains("zorp stages"), "{d}");
+        assert!(!d.contains("this section alone decides") && !d.contains("lane="), "{d}");
+    }
+
+    #[test]
+    fn a_confirmed_list_is_drawn_landscape_without_a_model() {
+        use flow_list::tests::{one_method, three_methods, two_starts};
+        // two starting points, each from its own data, then one set both learn from
+        let mut both = two_starts();
+        both.training.push(flow_list::Training { images: "Street photos".into(), count: String::new(), into: vec![flow_list::Step { model: "b".into(), action: "pretraining".into() }] });
+        for (name, list) in [("both", both), ("two", two_starts()), ("one", one_method()), ("three", three_methods())] {
+            let ((spec, fig, pt), issues) = draw_flow(&lore_flow::web::Flow::bare(), None, &list, 500.0).unwrap();
+            assert_eq!(spec.page.as_ref().unwrap().ratio, [16, 9]);
+            assert_eq!(spec.frame, Some([500.0, 500.0 * 9.0 / 16.0]));
+            println!("{name}: {pt:.2} pt\n{}", spec.dsl);
+            assert!(pt >= lore_flow::fit::LANDSCAPE_MIN_PT, "{name}: {pt} {}", list.dsl(&[]));
+            // the object contracts hold as drawn, so the save does not refuse it
+            assert!(issues.is_empty(), "{name}: {issues:?}");
+            drawn_by_the_rules(name, &spec, &fig);
+        }
+    }
+
+    /// The placing rules, read off the drawing itself.
+    fn drawn_by_the_rules(name: &str, spec: &lore_flow::figure::FlowSpec, fig: &lore_flow::Figure) {
+        let g = lore_flow::dsl::parse_with(&spec.dsl, &[]).unwrap();
+        let (at, routes) = (&fig.layout.nodes, &fig.routes);
+        let col = |i: usize| g.nodes[i].num("col").unwrap() as usize;
+        let ix = |id: &str| g.node_index(id).unwrap();
+        // left to right is inference: the test column holds test data only, and it is the first
+        let first = (0..at.len()).filter(|&i| col(i) == 0).map(|i| at[i].art.right()).fold(0.0, f64::max);
+        assert!((0..at.len()).filter(|&i| col(i) > 0).all(|i| at[i].art.x > first), "{name}");
+        // no block lies on another
+        for i in 0..at.len() {
+            assert!((i + 1..at.len()).all(|j| !at[i].rect.overlaps(&at[j].rect)), "{name}: {}", g.nodes[i].id);
+        }
+        let mut shared_trunks = 0;
+        for r in routes {
+            let e = &g.edges[r.edge];
+            let (a, b) = (ix(&e.from), ix(&e.to));
+            // up and down is training: a straight dashed line to the neighbour
+            if e.dash.is_some() && at[a].art.cy() != at[b].art.cy() && (at[a].art.cx() - at[b].art.cx()).abs() < at[b].art.w / 2.0 {
+                // (three models and one shared set: the farthest is reached round the side)
+                assert!(r.points.len() == 2 || name == "three", "{name}: {} -> {}", e.from, e.to);
+                assert!(r.points.len() > 2 || r.points[0].0 == r.points[1].0);
+            }
+            assert!(!(e.dash.is_some() && r.to_side == lore_flow::route::Side::Left), "{name}: training never enters from the left");
+            // the arrowhead reaches its block (a model's slanting side included)
+            let end = r.points.last().unwrap();
+            let near = at[b].art.inflate(1.0);
+            assert!(end.0 >= near.x && end.0 <= near.right() && end.1 >= near.y && end.1 <= near.bottom(), "{name}: {} -> {}", e.from, e.to);
+            shared_trunks += usize::from(e.label == "comparing");
+            // no line runs through a block that is not one of its ends
+            for (i, n) in at.iter().enumerate().filter(|(i, _)| *i != a && *i != b) {
+                let b = n.art.inflate(-0.5);
+                for w in r.points.windows(2) {
+                    let (x0, x1, y0, y1) = (w[0].0.min(w[1].0), w[0].0.max(w[1].0), w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+                    assert!(x1 < b.x || x0 > b.right() || y1 < b.y || y0 > b.bottom(), "{name}: {} -> {} through {}", e.from, e.to, g.nodes[i].id);
+                }
+            }
+        }
+        // each action is written once on the shared part, and no word touches a block, a line or the edge
+        let said: Vec<(&String, &[f64; 4])> = fig.layout.edge_labels.iter().collect();
+        let once = |word: &str| routes.iter().filter(|r| g.edges[r.edge].label == word).filter(|r| fig.layout.said.as_ref().unwrap().contains_key(&r.edge)).count();
+        assert_eq!(once("inference"), g.nodes.iter().filter(|n| n.id.starts_with('e')).count(), "{name}");
+        assert_eq!(once("comparing"), g.nodes.iter().filter(|n| n.id.starts_with('r')).count().min(shared_trunks), "{name}");
+        let frame = spec.frame_rect();
+        for (key, [x, y, w, h]) in &said {
+            assert!(*x >= 0.0 && *y >= 0.0 && x + w <= frame.w && y + h <= frame.h, "{name}: {key} leaves the page");
+            let clear = |x0: f64, x1: f64, y0: f64, y1: f64| x1 < *x + 0.6 || x0 > x + w - 0.6 || y1 < *y + 0.6 || y0 > y + h - 0.6;
+            for (other, [ox, oy, ow, oh]) in said.iter().filter(|o| o.0 != *key) {
+                assert!(clear(*ox, ox + ow, *oy, oy + oh), "{name}: {key} on the words of {other}");
+            }
+            for (i, n) in at.iter().enumerate() {
+                assert!(clear(n.art.x, n.art.right(), n.art.y, n.art.bottom()), "{name}: {key} on {}", g.nodes[i].id);
+            }
+            for r in routes {
+                for s in r.points.windows(2) {
+                    assert!(clear(s[0].0.min(s[1].0), s[0].0.max(s[1].0), s[0].1.min(s[1].1), s[0].1.max(s[1].1)), "{name}: {key} on a line of {}", g.edges[r.edge].from);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_authors_preferences_and_figures_reach_the_list_call() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("examples")).unwrap();
+        std::fs::write(d.path().join("assist.md"), "Keep sample sizes.").unwrap();
+        std::fs::write(d.path().join("examples/a.json"), r#"{"description":"A blorp study.","dsl":"fig a\nx: box \"X\""}"#).unwrap();
+        let habits = flow_habits(&lore_flow::web::Flow::bare().with_dir(d.path().into()), "material");
+        assert!(habits.contains("Keep sample sizes.") && habits.contains("A blorp study.") && habits.contains("take no content"), "{habits}");
+    }
+
+    // ── v17 17.3: behaviour that must survive the table loop ────
+
+    // ── a plot drawn by an older renderer ────────────────
+
+    fn pdf(word: &str) -> Vec<u8> {
+        format!("%PDF-1.4 {word}{}", " ".repeat(300)).into_bytes()
+    }
+
+    fn draws(spec: &lore_plot::Spec, _: &Value, figs: &Path, stem: &str) -> Result<String, String> {
+        // it runs off the test's thread: what it drew is noted beside the figure
+        let mut drawn = std::fs::read_to_string(figs.join("drawn.log")).unwrap_or_default();
+        drawn.push_str(&format!("{}\n", spec.to_json().replace('\n', " ")));
+        std::fs::write(figs.join("drawn.log"), drawn).unwrap();
+        std::fs::write(figs.join(format!("{stem}.pdf")), pdf("new")).unwrap();
+        std::fs::write(figs.join(format!("{stem}.plot.json")), spec.to_json()).unwrap();
+        Ok(format!("{stem}.pdf"))
+    }
+
+    fn fails(_: &lore_plot::Spec, _: &Value, _: &Path, _: &str) -> Result<String, String> {
+        Err("Chrome 沒有畫出圖".into())
+    }
+
+    /// A figure drawn earlier, with the author's own bar width, and no renderer on record.
+    fn kept_plot() -> (tempfile::TempDir, BTreeMap<String, lore_plot::Table>, PlannedFloat) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("figures")).unwrap();
+        let spec = serde_json::json!({"lore_plot": 1, "style": "clean", "set": {"bars.max_mm": 7},
+            "data": {"R1": {"columns": ["model", "score"], "rows": [["Zorp", 0.5], ["Wug", 0.6], ["Blicket", 0.7], ["Dax", 0.8]]}},
+            "panels": [{"type": "bar", "data": "R1", "x": "model", "series": [{"y": "score"}]}]});
+        let spec = lore_plot::Spec::from_value(spec).unwrap();
+        std::fs::write(d.path().join("figures/zorp.pdf"), pdf("old")).unwrap();
+        std::fs::write(d.path().join("figures/zorp.plot.json"), spec.to_json()).unwrap();
+        (d, spec.data.clone(), PlannedFloat { label: "fig:zorp".into(), ..Default::default() })
+    }
+
+    #[tokio::test]
+    async fn renderer_upgrade_redraws_without_model() {
+        DRAW.set(Some(draws));
+        let (d, tables, it) = kept_plot();
+        let s = shared("{}");
+        for _ in 0..2 {
+            let out = generate_plot_pdf(&s, &Default::default(), d.path(), &tables, &it, "Scores.", "zorp").await;
+            assert!(matches!(&out, Ok(Plot::Ready(file, _)) if file == "figures/zorp.pdf"), "{out:?}");
+        }
+        // drawn once, then it is the current renderer's
+        let drawn: Vec<String> = std::fs::read_to_string(d.path().join("figures/drawn.log")).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+        let spec = lore_plot::Spec::from_json(&drawn[0]).unwrap();
+        assert_eq!((spec.set["bars.max_mm"].as_i64(), spec.set["_renderer"].as_str()), (Some(7), Some(PLOT_RENDERER)), "{:?}", spec.set);
+        assert!(s.llm.mock.as_ref().unwrap().asked.lock().unwrap().is_empty(), "no model");
+    }
+
+    #[tokio::test]
+    async fn a_plot_that_cannot_be_redrawn_keeps_its_file() {
+        DRAW.set(Some(fails));
+        let (d, tables, it) = kept_plot();
+        // the data is the same, the renderer is not on record
+        let s = shared("{}");
+        let left = |out: Result<Plot, String>| match out {
+            Ok(Plot::Left(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        let why = left(generate_plot_pdf(&s, &Default::default(), d.path(), &tables, &it, "Scores.", "zorp").await);
+        assert!(why.starts_with("fig:zorp") && why.contains("Chrome"), "{why}");
+        std::fs::remove_file(d.path().join("figures/zorp.plot.json")).unwrap();
+        left(generate_plot_pdf(&s, &Default::default(), d.path(), &tables, &it, "Scores.", "zorp").await);
+        assert_eq!(std::fs::read(d.path().join("figures/zorp.pdf")).unwrap(), pdf("old"));
+        assert!(s.llm.mock.as_ref().unwrap().asked.lock().unwrap().is_empty(), "never a new proposal");
+    }
+
+    #[tokio::test]
+    async fn a_placed_figure_of_an_old_renderer_is_redrawn() {
+        DRAW.set(Some(draws));
+        let (d, _, _) = kept_plot();
+        // drawn by the paper (its evidence is on record), and one the author drew by hand
+        let own = d.path().join("figures/zorp.plot.json");
+        let mut spec = lore_plot::Spec::from_json(&std::fs::read_to_string(&own).unwrap()).unwrap();
+        spec.set.insert("_evidence_hash".into(), serde_json::json!("earlier"));
+        std::fs::write(&own, spec.to_json()).unwrap();
+        spec.set.remove("_evidence_hash");
+        std::fs::write(d.path().join("figures/wug.plot.json"), spec.to_json()).unwrap();
+        std::fs::write(d.path().join("figures/wug.pdf"), pdf("old")).unwrap();
+        std::fs::write(d.path().join("main.tex"), "\\documentclass{article}\n\\begin{document}\n\\input{sections/results}\n\\end{document}\n").unwrap();
+        std::fs::create_dir_all(d.path().join("sections")).unwrap();
+        let text = format!(
+            "\\section{{Results}}\n\n{}\n\n{}\n",
+            lore_plot::figure::figure_block("figures/zorp.pdf", "The caption the author rewrote.", "fig:zorp", false),
+            lore_plot::figure::figure_block("figures/wug.pdf", "By hand.", "fig:wug", false),
+        );
+        std::fs::write(d.path().join("sections/results.tex"), &text).unwrap();
+        let s = shared("{}");
+        for _ in 0..2 {
+            let report = materialize_figures_in(&s, d.path(), None, &Default::default(), &d.path().join("draft"), None, &Default::default()).await;
+            assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
+        }
+        let drawn: Vec<String> = std::fs::read_to_string(d.path().join("figures/drawn.log")).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(drawn.len(), 1, "only the paper's own, and once: {drawn:?}");
+        let spec = lore_plot::Spec::from_json(&drawn[0]).unwrap();
+        assert_eq!((spec.set["bars.max_mm"].as_i64(), spec.set["_renderer"].as_str()), (Some(7), Some(PLOT_RENDERER)), "{:?}", spec.set);
+        assert_eq!(std::fs::read(d.path().join("figures/zorp.pdf")).unwrap(), pdf("new"));
+        assert_eq!(std::fs::read(d.path().join("figures/wug.pdf")).unwrap(), pdf("old"));
+        assert_eq!(std::fs::read_to_string(d.path().join("sections/results.tex")).unwrap(), text, "the text is not touched");
+        assert!(s.llm.mock.as_ref().unwrap().asked.lock().unwrap().is_empty(), "no model");
+
+        DRAW.set(Some(fails));
+        let mut spec = lore_plot::Spec::from_json(&std::fs::read_to_string(&own).unwrap()).unwrap();
+        spec.set.remove("_renderer");
+        std::fs::write(&own, spec.to_json()).unwrap();
+        let report = materialize_figures_in(&s, d.path(), None, &Default::default(), &d.path().join("draft"), None, &Default::default()).await;
+        assert!(report.warnings.iter().any(|w| w.starts_with("zorp") && w.contains("Chrome")), "{report:?}");
+        assert_eq!(std::fs::read(d.path().join("figures/zorp.pdf")).unwrap(), pdf("new"));
+    }
+
+    /// Server state whose model calls are answered by `mock`: no config, profile, key or network.
+    pub(in crate::draft) fn shared(mock: &str) -> Shared {
+        let mut llm = crate::llm::Llm::new(crate::models::catalog(), crate::llm::Llm::task_table(None).unwrap(), None, crate::models::layout(), Default::default(), None);
+        llm.mock = Some(std::sync::Arc::new(crate::llm::Scripted::parse(mock).unwrap()));
+        std::sync::Arc::new(crate::AppState {
+            loaded: tokio::sync::RwLock::new(crate::Loaded { profile: None, issues: vec![], error: None, path: PathBuf::new(), workspace: None, demo: false }),
+            llm: std::sync::Arc::new(llm),
+            models: std::sync::Arc::new(crate::models::Manager::with_runtime(None)),
+            paths: crate::Paths::from_repo(),
+            soft_cache: Default::default(),
+            template_cache: Default::default(),
+            venue_summary_cache: Default::default(),
+            cancel_tokens: Default::default(),
+        })
+    }
+
+    pub(in crate::draft) fn asked(s: &Shared, task: &str) -> Vec<String> {
+        let mock = s.llm.mock.as_ref().unwrap();
+        mock.asked.lock().unwrap().iter().filter(|x| x.0 == task).map(|x| x.1.clone()).collect()
+    }
+
+    /// A paper whose Methods cite every planned flow figure; the session is saved in its draft folder.
+    fn flow_paper(labels: &[&str]) -> (tempfile::TempDir, PathBuf, Session) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("sections")).unwrap();
+        std::fs::write(d.path().join("main.tex"), "\\documentclass{article}\n\\begin{document}\n\\input{sections/methods}\n\\end{document}\n").unwrap();
+        let cites: String = labels.iter().map(|l| format!(" The design is in Fig.~\\ref{{{l}}}.")).collect();
+        std::fs::write(d.path().join("sections/methods.tex"), format!("\\section{{Methods}}\nTwo starts are compared.{cites}\n")).unwrap();
+        let items = labels.iter().map(|l| PlannedFloat { id: l.to_string(), kind: "figure".into(), label: l.to_string(), tool: "flow".into(), caption: "Study design of the two compared starts.".into(), status: Status::Kept, ..Default::default() }).collect();
+        let sess = Session { figures: Some(FigurePlan { items, ..Default::default() }), ..Default::default() };
+        let draft_dir = d.path().join("draft");
+        sess.save_in(&draft_dir).unwrap();
+        (d, draft_dir, sess)
+    }
+
+    fn listed(dir: &Path, draft_dir: &Path, sess: &Session, label: &str, list: flow_list::FlowList, confirmed: bool) {
+        let from = flow_made_from(dir, draft_dir, sess);
+        flow_list::store(draft_dir, label, flow_list::Stored { list, confirmed, from, ..Default::default() }).unwrap();
+    }
+
+    fn methods_of(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("sections/methods.tex")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn preserves_unconfirmed_flow_placeholder() {
+        let (d, draft_dir, sess) = flow_paper(&["fig:flow"]);
+        listed(d.path(), &draft_dir, &sess, "fig:flow", flow_list::tests::two_starts(), false);
+        let s = shared("{}");
+        let report = materialize_figures_in(&s, d.path(), None, &sess, &draft_dir, None, &Default::default()).await;
+        assert!(report.figures_built.is_empty() && report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.placeholders_kept, ["fig:flow"]);
+        assert!(report.warnings.iter().any(|w| w.contains("fig:flow") && w.contains("確認清單")), "{report:?}");
+        assert!(!d.path().join("figures/flow.pdf").exists());
+        assert_eq!(methods_of(d.path()).matches("\\label{fig:flow}").count(), 1);
+        let kept = Session::load_in(&draft_dir).unwrap();
+        assert!(flow_list::asking(kept.skeleton.as_ref().unwrap(), "fig:flow"), "the question is asked");
+        assert!(!flow_list::stored(&draft_dir, "fig:flow").unwrap().confirmed);
+        assert!(s.llm.mock.as_ref().unwrap().asked.lock().unwrap().is_empty(), "a stored list is not drafted again");
+    }
+
+    #[tokio::test]
+    async fn preserves_existing_author_flow_pdf() {
+        let authored = format!("%PDF-1.4\n% drawn by hand\n{}\n", "x".repeat(400));
+        // no list was made for it, or the list it was drawn from is as it was
+        for list_made in [false, true] {
+            let (d, draft_dir, sess) = flow_paper(&["fig:flow"]);
+            std::fs::create_dir_all(d.path().join("figures")).unwrap();
+            std::fs::write(d.path().join("figures/flow.pdf"), &authored).unwrap();
+            if list_made {
+                listed(d.path(), &draft_dir, &sess, "fig:flow", flow_list::tests::two_starts(), true);
+                flow_list::mark_drawn(&draft_dir, "fig:flow").unwrap();
+            }
+            let s = shared("{}");
+            let report = materialize_figures_in(&s, d.path(), None, &sess, &draft_dir, None, &Default::default()).await;
+            assert_eq!(report.figures_built, ["fig:flow"], "{report:?}");
+            assert_eq!(std::fs::read_to_string(d.path().join("figures/flow.pdf")).unwrap(), authored);
+            assert!(!d.path().join("figures/flow.flow.json").exists());
+            let m = methods_of(d.path());
+            assert!(m.contains("figures/flow.pdf") && m.contains("\\label{fig:flow}"), "{m}");
+            assert_eq!(m.contains("\\begin{figure*}"), list_made, "only a listed workflow spans both columns: {m}");
+        }
+    }
+
+    #[tokio::test]
+    async fn preserves_flow_only_materialization() {
+        let (d, draft_dir, mut sess) = flow_paper(&["fig:flow", "fig:other"]);
+        sess.figures.as_mut().unwrap().items.push(PlannedFloat { id: "T1".into(), kind: "table".into(), label: "tab:x".into(), tool: "table".into(), status: Status::Kept, ..Default::default() });
+        let mut text = methods_of(d.path());
+        text.push_str("\nTable~\\ref{tab:x} lists them.\n");
+        std::fs::write(d.path().join("sections/methods.tex"), text).unwrap();
+        for label in ["fig:flow", "fig:other"] {
+            listed(d.path(), &draft_dir, &sess, label, flow_list::tests::two_starts(), true);
+        }
+        let s = shared("{}");
+        let report = materialize_figures_in(&s, d.path(), None, &sess, &draft_dir, Some("fig:flow"), &Default::default()).await;
+        assert_eq!((report.figures_built.clone(), report.tables_built.len(), report.placeholders_kept.len()), (vec!["fig:flow".to_string()], 0, 0), "{report:?}");
+        assert!(d.path().join("figures/flow.pdf").is_file() && !d.path().join("figures/other.pdf").exists());
+        let m = methods_of(d.path());
+        assert!(m.contains("\\label{fig:flow}") && !m.contains("\\label{fig:other}") && !m.contains("\\label{tab:x}"), "{m}");
+        assert!(flow_list::stored(&draft_dir, "fig:flow").unwrap().drawn && !flow_list::stored(&draft_dir, "fig:other").unwrap().drawn);
+    }
+
+    /// Long names: the figure still draws, with its smallest text under the floor.
+    fn crowded() -> flow_list::FlowList {
+        let mut list = flow_list::tests::three_methods();
+        for (i, m) in list.models.iter_mut().enumerate() {
+            m.prediction = format!("Extraordinarily Uncharacteristically Overcomplicated{i}");
+        }
+        for t in &mut list.training {
+            t.images = format!("Internationalization Counterrevolutionary {}", t.images);
+        }
+        list.metrics[0].reference = "incomprehensibilities counterrevolutionaries disproportionately".into();
+        list
+    }
+
+    #[tokio::test]
+    async fn preserves_flow_layout_warnings() {
+        let (d, draft_dir, sess) = flow_paper(&["fig:flow"]);
+        listed(d.path(), &draft_dir, &sess, "fig:flow", crowded(), true);
+        let report = materialize_figures_in(&shared("{}"), d.path(), None, &sess, &draft_dir, None, &Default::default()).await;
+        assert_eq!(report.figures_built, ["fig:flow"], "{report:?}");
+        assert!(report.warnings.iter().any(|w| w.starts_with("fig:flow · ") && w.contains("流程圖最小字只有")), "{report:?}");
+    }
+
+    fn list_json(list: &flow_list::FlowList) -> Value {
+        serde_json::to_value(list).unwrap()
+    }
+
+    /// The list of `two_starts` with every architecture named in the Methods, `extra` on its images.
+    fn replied(extra: &str) -> flow_list::FlowList {
+        let mut list = flow_list::tests::two_starts();
+        if !extra.is_empty() {
+            list.training.iter_mut().for_each(|t| t.images = format!("{extra} {}", t.images));
+        }
+        list
+    }
+
+    async fn drafted(mock: Value) -> (Shared, flow_list::Stored, tempfile::TempDir) {
+        let (d, draft_dir, mut sess) = flow_paper(&["fig:flow"]);
+        sess.takeaway = "Zorp and Wug are compared.".into();
+        let s = shared(&mock.to_string());
+        let it = collect_planned_floats(&sess).remove(0);
+        let stored = draft_flow_list(&s, d.path(), &draft_dir, None, &sess, &it, "Zorp Wug Fep", None).await.unwrap();
+        assert!(!d.path().join("figures").exists(), "a trial drawing writes nothing");
+        assert!(!stored.confirmed && !stored.drawn);
+        (s, stored, d)
+    }
+
+    #[tokio::test]
+    async fn preserves_preconfirmation_trial_render() {
+        let fine = serde_json::json!({ "odd": [] });
+        let (s, stored, _d) = drafted(serde_json::json!({ "pc-draft-flow-list": [list_json(&replied(""))], "pc-odd-words": [fine.clone()] })).await;
+        assert!(stored.note.is_empty(), "{}", stored.note);
+        assert_eq!(asked(&s, flow_list::TASK).len(), 1);
+        let (s, stored, _d) = drafted(serde_json::json!({ "pc-draft-flow-list": [list_json(&crowded_reply())], "pc-odd-words": [fine] })).await;
+        assert!(stored.note.contains("最小字只有") && stored.note.contains("低於 7 pt"), "{}", stored.note);
+        let prompts = asked(&s, flow_list::TASK);
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("Printed two columns wide"), "{}", prompts[1]);
+    }
+
+    /// A reply the rules accept (three words a name) that is too small to print.
+    fn crowded_reply() -> flow_list::FlowList {
+        let mut list = crowded();
+        for t in &mut list.training {
+            t.images = t.images.split(' ').take(3).collect::<Vec<_>>().join(" ");
+        }
+        list
+    }
+
+    #[tokio::test]
+    async fn preserves_nonworsening_flow_retry() {
+        let fine = serde_json::json!({ "odd": [] });
+        let big = crowded_reply();
+        let mut worse = big.clone();
+        worse.models.iter_mut().for_each(|m| m.prediction = format!("{}incomprehensibilities{}", m.prediction, m.id));
+        worse.tests.iter_mut().for_each(|t| t.images = format!("Disproportionately Incomprehensibilities {}", t.id));
+        let smallest = |l: &flow_list::FlowList| draw_flow(&lore_flow::web::Flow::bare(), None, l, 345.0).unwrap().0.2;
+        assert!(smallest(&worse) < smallest(&big) && smallest(&big) < lore_flow::fit::LANDSCAPE_MIN_PT, "{} {}", smallest(&worse), smallest(&big));
+        let two = |a: &flow_list::FlowList, b: &flow_list::FlowList| serde_json::json!({ "pc-draft-flow-list": [list_json(a), list_json(b)], "pc-odd-words": [fine.clone()] });
+        let (_, stored, _d) = drafted(two(&big, &worse)).await;
+        assert_eq!(stored.list, big, "a retry that prints smaller is dropped");
+        let better = replied("");
+        let (_, stored, _d) = drafted(two(&big, &better)).await;
+        assert_eq!(stored.list, better);
+    }
+
+    #[test]
+    fn preserves_selected_flow_context() {
+        use pc_core::draft::card::{Card, RecordCard};
+        let card = |label: &str, reading: &str| Card { label: label.into(), reading: reading.into(), ..Default::default() };
+        let cards = vec![card("fig:flow", "zorp first"), card("fig:other", "blorp second")];
+        let sess = Session { record_card: Some(RecordCard { cards, confirmed: true, ..Default::default() }), record_summary: "Whole study summary.".into(), ..Default::default() };
+        let it = PlannedFloat { label: "fig:flow".into(), supports: "Shows the two starts.".into(), ..Default::default() };
+        let d = flow_description("Starts differ.", "Study design.", &it, &sess, "Methods text.");
+        assert!(d.contains("Figure caption: Study design.") && d.contains("Purpose: Shows the two starts."), "{d}");
+        assert!(d.contains("zorp first") && !d.contains("blorp second"), "{d}");
+        // the summary stands in only when the paper has no methods
+        assert!(!d.contains("Whole study summary."), "{d}");
+        assert!(flow_description("", "Study design.", &it, &sess, "").contains("Whole study summary."));
+    }
+
+    #[test]
+    fn preserves_macaron_theme_fallback() {
+        let list = flow_list::tests::two_starts();
+        let ((spec, ..), _) = draw_flow(&lore_flow::web::Flow::bare(), None, &list, 500.0).unwrap();
+        assert_eq!(spec.theme, "");
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("themes")).unwrap();
+        let theme = lore_flow::theme::CLASSIC_BW.replacen("id = \"classic-bw\"", "id = \"lore-macaron\"", 1);
+        std::fs::write(d.path().join("themes/lore-macaron.toml"), theme).unwrap();
+        let ((spec, ..), _) = draw_flow(&lore_flow::web::Flow::bare().with_dir(d.path().into()), None, &list, 500.0).unwrap();
+        assert_eq!(spec.theme, "lore-macaron");
+    }
+
+    #[test]
+    fn preserves_flow_hash_inputs() {
+        use pc_core::draft::card::{Card, Entry, RecordCard};
+        let (d, draft_dir, mut sess) = flow_paper(&["fig:flow"]);
+        sess.record_card = Some(RecordCard {
+            entries: vec![Entry { kind: "method".into(), text: "Two starts were compared.".into(), ..Default::default() }],
+            cards: vec![Card { label: "fig:flow".into(), kind: "figure".into(), ..Default::default() }],
+            confirmed: true,
+            ..Default::default()
+        });
+        sess.takeaway = "Start matters.".into();
+        let meta = |kv: &str| pc_core::meta::write_meta(d.path(), &pc_core::meta::PaperMeta { key_value: kv.into(), ..Default::default() }).unwrap();
+        meta("Starts differ.");
+        let base = flow_made_from(d.path(), &draft_dir, &sess);
+        let methods = methods_of(d.path());
+        let write = |t: &str| std::fs::write(d.path().join("sections/methods.tex"), t).unwrap();
+        // placing a float in the methods asks nothing again
+        write(&format!("{methods}\n\\begin{{figure}}[t]\n\\caption{{Study design.}}\\label{{fig:flow}}\n\\end{{figure}}\n"));
+        assert_eq!(flow_made_from(d.path(), &draft_dir, &sess), base);
+        write(&format!("{methods}\nA third start was added.\n"));
+        assert_ne!(flow_made_from(d.path(), &draft_dir, &sess), base, "methods");
+        write(&methods);
+        meta("Starts agree.");
+        assert_ne!(flow_made_from(d.path(), &draft_dir, &sess), base, "key value");
+        meta("Starts differ.");
+        let mut other = sess.clone();
+        other.takeaway = "Start does not matter.".into();
+        assert_ne!(flow_made_from(d.path(), &draft_dir, &other), base, "take home");
+        let mut other = sess.clone();
+        other.record_card.as_mut().unwrap().entries[0].text = "Three starts were compared.".into();
+        assert_ne!(flow_made_from(d.path(), &draft_dir, &other), base, "card");
+        assert_eq!(flow_made_from(d.path(), &draft_dir, &sess), base);
+    }
+
+    #[test]
+    fn preserves_sparse_plot_data_rejection() {
+        let plot = |rows: &[[&str; 2]]| {
+            let t = ResultTable { id: "R1".into(), columns: vec!["Group".into(), "Value".into()], rows: rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect(), ..Default::default() };
+            let item = PlannedFloat { label: "fig:result".into(), kind: "figure".into(), tool: "plot".into(), evidence: vec!["R1".into()], ..Default::default() };
+            let mut sess = Session { tables: vec![t], figures: Some(FigurePlan { items: vec![item], ..Default::default() }), ..Default::default() };
+            review_plots(&mut sess);
+            sess.figures.unwrap().items.remove(0).plot_review
+        };
+        assert!(plot(&[["A", "1"], ["B", "—"]]).is_some(), "one observation");
+        assert!(plot(&[["A", "1"], ["B", "2"]]).is_some(), "a single short series");
+        assert!(plot(&[["A", "1"], ["B", "2"], ["C", "3"], ["D", "4"]]).is_none());
+    }
+
+    /// Too many wide columns for an upright page.
+    fn wide_grid() -> Vec<Vec<String>> {
+        let row = |cell: &dyn Fn(usize) -> String| (0..12).map(cell).collect::<Vec<_>>();
+        vec![row(&|c| format!("Unabbreviatedmeasurement{c}")), row(&|c| format!("123456.789{c}")), row(&|c| format!("987654.321{c}"))]
+    }
+
+    #[tokio::test]
+    async fn preserves_rotation_detection() {
+        use pc_core::draft::card::{Card, RecordCard};
+        assert!(rotated_note("tab:a", "\\begin{sidewaystable}x\\end{sidewaystable}").is_some_and(|w| w.starts_with("tab:a · ") && w.contains("橫向")));
+        assert!(rotated_note("tab:a", "\\begin{table}x\\end{table}").is_none());
+        let d = tmp_paper("rotation");
+        std::fs::write(d.join("sections/results.tex"), "\\section{Results}\nTable~\\ref{tab:wide} shows it.\n").unwrap();
+        let mut rc = RecordCard { cards: vec![Card { label: "tab:wide".into(), kind: "table".into(), caption: "Twelve measurements".into(), grid: wide_grid(), ..Default::default() }], confirmed: true, ..Default::default() };
+        rc.grids.insert("tab:wide".into(), wide_grid());
+        let item = PlannedFloat { id: "T1".into(), kind: "table".into(), label: "tab:wide".into(), tool: "table".into(), status: Status::Kept, ..Default::default() };
+        let sess = Session { record_card: Some(rc), figures: Some(FigurePlan { items: vec![item], ..Default::default() }), ..Default::default() };
+        // the background job says so too, from the decision its own layouts gave
+        crate::draft::table_loop::tests::stand_ins(|_| (500.0, 100.0));
+        std::fs::create_dir_all(d.join("draft")).unwrap();
+        sess.save_in(&d.join("draft")).unwrap();
+        let c = crate::draft::Ctx { dir: d.clone(), draft_dir: d.join("draft"), scope: pc_core::draft::session::DraftScope::Paper, ws: d.clone(), key_value: String::new() };
+        let decisions = crate::draft::table_loop::prepare_tables(&shared("{}"), &c, &sess, &["tab:wide".to_string()]).await.unwrap();
+        let report = materialize_figures_in(&shared("{}"), &d, None, &sess, &d.join("draft"), None, &decisions).await;
+        assert_eq!(report.tables_built, ["tab:wide"], "{report:?}");
+        assert!(report.warnings.iter().any(|w| w.contains("tab:wide") && w.contains("橫向")), "{report:?}");
+        let tex = std::fs::read_to_string(d.join("sections/results.tex")).unwrap();
+        assert!(tex.contains("\\begin{sidewaystable}"), "{tex}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Letters follow the order of the notes a heading points to, whatever numbers the card gave them.
+    #[tokio::test]
+    async fn preserves_note_relettering() {
+        let d = tmp_paper("note-letters");
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let grid = vec![words(&["Method", "Accuracy^3", "Recall^1", "Score^9"]), words(&["Method A", "91.0% [88.0, 93.0]", "0.89", "0.70"])];
+        let mut card = Card {
+            label: "tab:main".into(),
+            caption: "Two measures of one method".into(),
+            notes: words(&["Recall at one threshold.", "Pointed at by no heading.", "Accuracy over all cases."]),
+            ..Default::default()
+        };
+        let tex = printed(&d, &card, &grid).await;
+        // letters follow the printed reading order; a note of the whole table has none and stands once
+        for want in ["Accuracy (\\%)\\textsuperscript{a}", "Recall\\textsuperscript{b}", "\\item Pointed at by no heading.", "\\item[a] Accuracy over all cases.", "\\item[b] Recall at one threshold."] {
+            assert!(tex.contains(want), "missing {want}\n{tex}");
+        }
+        assert!(tex.matches("Pointed at by no heading.").count() == 1, "{tex}");
+        // a number with no note leaves no mark
+        assert!(!tex.contains("Score\\textsuperscript") && !tex.contains("\\textsuperscript{c}"), "{tex}");
+
+        // the level of the intervals goes over their values, never in front of an unrelated note
+        card.measure = Measure { interval: "95% CI".into(), ..Default::default() };
+        let tex = printed(&d, &card, &grid).await;
+        for want in ["91.0 (88.0--93.0)", "Accuracy (\\%, 95\\% CI)\\textsuperscript{a}", "\\item Pointed at by no heading.", "\\item[a] Accuracy over all cases.", "Recall\\textsuperscript{b}"] {
+            assert!(tex.contains(want), "missing {want}\n{tex}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A note that says the values are percentages lets the signs go, with nothing added.
+    #[tokio::test]
+    async fn preserves_percent_statement_drops_signs() {
+        let d = tmp_paper("percent-said");
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let grid = vec![words(&["Method", "Sensitivity^1"]), words(&["Method A", "91.0% [88.0, 93.0]"])];
+        for note in ["Sensitivity, %.", "Percentage (95% CI), patient level bootstrap."] {
+            let card = Card { label: "tab:main".into(), caption: "One measure".into(), measure: Measure { interval: "95% CI".into(), ..Default::default() }, notes: words(&[note]), ..Default::default() };
+            let tex = printed(&d, &card, &grid).await;
+            assert!(tex.contains("91.0 (88.0--93.0)") && !tex.contains("Values are percentages."), "{note}\n{tex}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `95% CI` names the interval, not the unit: a column that loses its signs still says its unit.
+    #[tokio::test]
+    async fn confidence_level_does_not_imply_percentage_values() {
+        let d = tmp_paper("percent-unsaid");
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let grid = vec![words(&["Method", "Sensitivity^1"]), words(&["Method A", "91.0% [88.0, 93.0]"])];
+        for note in ["Intervals are 95% CI.", "Thresholds give 90 % sensitivity.", "Patient level bootstrap."] {
+            let card = Card { label: "tab:main".into(), caption: "One measure".into(), measure: Measure { interval: "95% CI".into(), ..Default::default() }, notes: words(&[note]), ..Default::default() };
+            let tex = printed(&d, &card, &grid).await;
+            assert!(tex.contains("91.0 (88.0--93.0)") && !tex.contains("Values are percentages"), "{note}\n{tex}");
+            assert!(tex.contains("Sensitivity (\\%)\\textsuperscript{a"), "{note}\n{tex}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn preserves_printed_table_notation_gate() {
+        use pc_core::draft::card::{Card, RecordCard};
+        let d = tmp_paper("notation-gate");
+        let mut rc = RecordCard { cards: vec![Card { label: "tab:main".into(), kind: "table".into(), caption: "Accuracy, extending Table 1".into(), ..Default::default() }], confirmed: true, ..Default::default() };
+        let grid = vec![vec!["Method".to_string(), "Accuracy".to_string()], vec!["A".to_string(), "0.91".to_string()]];
+        rc.cards[0].grid = grid.clone();
+        rc.grids.insert("tab:main".into(), grid);
+        let why = crate::draft::table_loop::tests::printed(&d, &rc, "tab:main").await.unwrap_err();
+        assert!(why.starts_with("tab:main · 表格沒有通過 LaTeX 檢查"), "{why}");
+        rc.cards[0].caption = "Accuracy of the two methods".into();
+        assert!(crate::draft::table_loop::tests::printed(&d, &rc, "tab:main").await.is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn qualitative_grid_columns_avoid_hardcoded_proposed_gradcam_boilerplate() {
+        let gradcam = PlannedFloat {
+            label: "fig:cam".into(),
+            title: "Qualitative Grad-CAM examples".into(),
+            ..Default::default()
+        };
+        let (_, cols) = parse_qualitative_grid(&gradcam, "Representative Grad-CAM visualizations.");
+        assert!(cols.iter().any(|c| c.ends_with("Grad-CAM")), "{cols:?}");
+        assert!(cols.iter().all(|c| !c.contains("Proposed")), "{cols:?}");
+
+        let generic = PlannedFloat {
+            label: "fig:qual".into(),
+            title: "Qualitative comparison".into(),
+            ..Default::default()
+        };
+        let (_, cols) = parse_qualitative_grid(&generic, "Representative qualitative examples.");
+        assert!(cols.iter().any(|c| c.ends_with("Model Output")), "{cols:?}");
+        assert!(cols.iter().all(|c| !c.contains("Proposed") && !c.contains("Grad-CAM")), "{cols:?}");
     }
 }

@@ -63,7 +63,8 @@ Field names are snake_case. Ids are stable for the life of the skeleton and neve
   "busy": null,                                // or "fill|write|refine|repair"
   "problems": ["…"],                           // checks on `text`
   "reason": "",                                // the author's reason for adding / moving it, until the next 暫存
-  "touched": false }                           // edited since the last 暫存
+  "touched": false,                            // edited since the last 暫存
+  "hand": true }                               // only when the text is the author's (typed or accepted)
 
 // Thread — one entry in the margin, anchored to a paragraph or a block
 { "id": "q7", "anchor": "p9",
@@ -101,11 +102,17 @@ paragraph's open threads are dropped; its finished ones move to its block.
 | POST | `/note` | `{ "anchor", "text" }` | the author says something about a paragraph or block unasked: a `note` thread (or routed to `verify` when asking to check a citation) |
 | POST | `/verify` | `{ "anchor", "ref_key", "claim" }` | verify whether `ref_key` supports the paragraph/claim using local PDF, L-Reader notes, online abstract, and library notes (`para.busy = "verify"`) |
 | POST | `/write` | `{ "id" }` | a paragraph id: (re)write that paragraph. A block, a section or `"all"`: write only the paragraphs whose `text` is empty; text that is there is never replaced (background, `para.busy = "write"`) |
+| POST | `/why` | `{ "model"? }` | `choice` threads "why did it come out so?" on the main results worth asking about (at most 3), once per skeleton; `/plan` does this by itself |
+| POST | `/pregen` | `{ "model"? }` | writes in the background the paragraphs with no open question, and redoes a text older than an answer it uses unless it is the author's, done, or has a proposed change |
 | POST | `/refine` | `{ "para", "preset": "wording|style|check" }` | a `refine` thread with proposed changes |
 | POST | `/change` | `{ "thread", "change", "accept": true }` | take or drop one change (`edit`: false = revert) |
 | GET | `/style` | | `StyleReport` |
 | POST | `/convert` | `{}` | an old session → a skeleton (archive copy first) |
-| POST | `/place` | `{ "section": "s3" }` or `{}` | 放進論文 (all sections when empty); an error when nothing could be placed |
+| POST | `/place` | `{ "section": "s3" }` or `{}` | 放進論文 (all sections when empty); an error when nothing could be placed. The reply is the `View`, with `warnings: [string]` added only when something went wrong on the way (a table left out, a layout note) |
+
+`/place` keeps what its `warnings` say, so they can be looked up after the reply is gone: what the card's findings
+do not already hold becomes a closed `missing` thread, and what was decided for each table is in the paper's
+`table-decisions.json`. `warnings` is no field of the `View`: a GET never carries it.
 
 ```jsonc
 // Op
@@ -129,6 +136,32 @@ The page polls GET every 800 ms while `job` is set or any paragraph is `busy` or
 ```
 
 ## As built (differences worth knowing)
+
+- 結果段 (with a confirmed card) is written from the rule leaves (`L-Paper/rules/`, replaced file by file by the
+  workspace's `rules/`): the root leaf, `results/main|secondary` and the inputs that leaf names. `/write` takes
+  `"results": "each"` (default) or `"section"` (one call for the section); the page sends neither.
+- Conclusion first: `/plan` on a confirmed card with no take-home message stored (research paper) does not plan.
+  A job `takeaway` asks one `choice` thread on the anchor `takeaway` (no paragraph; the page shows it on top,
+  alone before a plan): its first line says which study, then three options, `sentence（建議）\n根據：…\n風險：…`. Answering or skipping it starts the plan.
+  The sentence is stored in the session (`takeaway`, never `key_value`), and goes to the planner, the why
+  questions and the Discussion, Conclusion and Abstract writers; Results writers get it as unstated context.
+  While it is open, `/plan` changes nothing.
+- Only a result that carries the take-home message, or surprises, is asked about; an empty list is fine. Open why
+  questions come before the planner's in `next`. A `data` mark needs a comparison in the record that tests that
+  very reason, or it becomes a conjecture. A changed answer marks (`problems`) the result paragraph and the
+  Discussion, Conclusion and Abstract paragraphs sharing a record, table or figure with it, or naming none
+  (limitations aside); those are redone after the last open why question.
+- A plan's `left_out` (record facts given no paragraph) become closed `missing` threads. A Discussion
+  paragraph's `explains` (ids of the Results paragraphs it interprets; absent when empty) picks its claims and reasons.
+- A why question states its premise in lines (主要比較／次要分析／探索性分析, 資料, 模型, 結果, the question). A second
+  call (`pc-draft-why-check`) takes out options that contradict the take-home message or another main finding, or
+  call the study worthless, reasons that could not move the number, and weaknesses of the study; under 2 left,
+  one redraft. A real weakness stays as a closed `missing` thread on its paragraph (可考慮寫成限制). The first option is marked 建議.
+- A why thread's options end with their mark (數據撐得住／推測) and 只描述，不解釋. Picking one sets
+  `para.result_reason` `{ "text", "basis": "data|conjecture|none" }` at once, without a model call.
+- Words typed on either kind (`/answer` `text`): `pc-draft-reply` says whether they answer. An answer is stored as
+  typed; anything else (an objection, a question back, pasted material) redrafts the question with them and leaves
+  it open. They stay in the thread's messages.
 
 - A `job` that failed stays in the view with `error` set until the next action clears it; the page stops polling on it.
 - `/convert` of a session that has no outline yet is a background job (`job.kind = "convert"`, `exists` still false

@@ -16,10 +16,10 @@ use serde_json::{json, Value};
 fn json_int_or_null() -> Value {
     json!({ "anyOf": [{ "type": "integer" }, { "type": "null" }] })
 }
-fn json_bool() -> Value {
+pub(crate) fn json_bool() -> Value {
     json!({ "type": "boolean" })
 }
-fn json_int() -> Value {
+pub(crate) fn json_int() -> Value {
     json!({ "type": "integer" })
 }
 fn strings() -> Value {
@@ -168,6 +168,7 @@ pub fn record_schema() -> Value {
     ])
 }
 
+// Seed rule: without it per-seed columns and lab "seed" wording reach the paper's tables.
 pub fn record_prompt(key_value: &str, lens: &Lens, records: &str, material: &str) -> Prompt {
     let modes: Vec<String> = lens.modes.iter().map(|m| format!("{} ({})", m.id, m.means)).collect();
     let system = format!(
@@ -187,7 +188,7 @@ suspected, what surprised them, what they planned next. Keep it close to their w
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
 5. `tables`: the results tables a paper would need, built from the record: a cohort or dataset table when splits or sample counts are recorded, plus comparison and ablation tables with real published metrics (thresholds belong once in Methods, not in a header). \
-NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`) or `3-seed` / `random seed` jargon in paper tables: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods or the table footnote. \
+NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`) or `3-seed` / `single-seed` / `multi-seed` / `random seed` jargon in paper tables or their footnotes: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods. Never use coined compound shorthand in table headers, row labels, or footnotes — use plain descriptive academic English. \
 Use sentence case for column headings. Name the quantity and unit, distinguish comparison groups, and label intervals with their estimand. Prefer standard abbreviations to clipped words. Do not infer a confidence level. Copy reported values, units and uncertainty exactly. Never calculate missing results. `columns` = academic English headings, `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon (use each method's published name), and NEVER unexplained internal script slugs like `run_adj`, `E2`, `E4`, or `A3`. \
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
@@ -200,7 +201,25 @@ Keep each explicitly labelled experiment separate. For a single measurement star
 Do not invent experiments, numbers or reasons. {TW} Reply with JSON only.",
         modes.join("; ")
     );
-    let user = format!("Key value: {}\n\nExperiment record:\n{}\n{}", key_value.trim(), records, material);
+    // Forward the author's explicit precedence notes and programmatic cross-file conflicts up front so the model resolves them on the first pass instead of mixing superseded values into experiments/tables.
+    let precedence = super::intake::extract_precedence_notes(records);
+    let cross_conflicts = super::intake::detect_cross_file_conflicts(records);
+    let mut precheck_block = String::new();
+    if !precedence.is_empty() {
+        let lines: Vec<String> = precedence.iter().map(|(f, l)| format!("- [{f}] {l}")).collect();
+        precheck_block.push_str(&format!(
+            "\n\nAuthor's explicit precedence instructions (follow verbatim; never guess which file is authoritative from filenames or dates):\n{}",
+            lines.join("\n")
+        ));
+    }
+    if !cross_conflicts.is_empty() {
+        let lines: Vec<String> = cross_conflicts.iter().map(|c| format!("- {c}")).collect();
+        precheck_block.push_str(&format!(
+            "\n\nCross-file conflicts detected before generation (follow the author's precedence rule above when choosing values/methods for `experiments` and `tables`; if no precedence rule applies, keep them clearly distinguished and list them in `conflicts`):\n{}",
+            lines.join("\n")
+        ));
+    }
+    let user = format!("Key value: {}{}\n\nExperiment record:\n{}\n{}", key_value.trim(), precheck_block, records, material);
     Prompt { system, user }
 }
 
@@ -934,6 +953,7 @@ pub fn replace_section(outline: &mut Vec<OutlineSection>, section: &str, new: Ve
 /// Extra instructions appended to the phrase-bank compose prompt for one
 /// outline paragraph: its unit plan, the claims it may state in full, and the
 /// author's style notes.
+// Without these rules a paragraph invents results, cites unmentioned figures or asks what the record already has.
 pub fn compose_extra(para: &OutlinePara, s: &Session, section: &str, style: &str, earlier: &[String], refs: &[super::material::RefInfo], facts: &str) -> String {
     let mut x = format!(
         "\nThis paragraph is part of a draft built from an interview with the author.\nParagraph type: {}\nUnit plan, in order: {}\nWhat it must say (author's words): {}\n\

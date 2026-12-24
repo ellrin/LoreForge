@@ -772,10 +772,24 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return out;
   }
 
+  // texts written before an answer they use, which the pre-writing may redo (the server decides again)
+  function redoable(v = S.view) {
+    const proposed = new Set((v?.threads ?? []).flatMap((t) => (t.changes ?? []).filter((c) => c.state === "proposed").map((c) => c.target)));
+    return (v?.sections ?? []).flatMap((s) => s.blocks ?? []).flatMap((b) => b.paras ?? [])
+      .filter((p) => (p.problems ?? []).includes(STALE) && !p.hand && !p.touched && p.state !== "done" && !p.busy && (p.text ?? "").trim() && !proposed.has(p.id));
+  }
+
+  // Speed: paragraphs with no open question are written while the author answers the rest.
   function maybePregen(v = S.view) {
-    if (!v?.exists || S.pregenTriggeredForPlan || S.cancelled || S.inflight || working()) return;
-    if (!(v.threads ?? []).some(isOpenQ)) return;
-    if (!readyForPregen(v).length) return;
+    if (!v?.exists || S.cancelled || S.inflight || working()) return;
+    const first = !S.pregenTriggeredForPlan && (v.threads ?? []).some(isOpenQ) && readyForPregen(v).length;
+    // the same marked set is not asked for twice (a rewrite that failed stays for the button)
+    // (with the open questions counted: the server holds some back until the last one is answered)
+    const marked = redoable(v).map((p) => p.id).join();
+    const stale = marked && `${marked}|${(v.threads ?? []).filter(isOpenQ).length}`;
+    if (!stale) S.redone = "";
+    if (!first && (!stale || stale === S.redone)) return;
+    S.redone = stale;
     S.pregenTriggeredForPlan = true;
     S.inflight++;
     S.seq++;
@@ -2589,14 +2603,15 @@ const PCSkeleton = window.PCSkeleton = (() => {
     S.view.next = null;
     draw();
     reveal(nextThread());
-    post("/answer", { thread: tid, text, picked, skip: !!skip, ...modelOf("fill") }, "回答");
+    post("/answer", { thread: tid, text, picked, skip: !!skip, ...modelOf(t.anchor === "takeaway" ? "skeleton" : "fill") }, "回答");
   }
 
   function threadNode(t) {
     const id = t.id;
     const act = nextThread() === id;
     const openQ = isOpenQ(t);
-    const full = act || S.openThreads.has(id) || ((t.kind === "refine" || t.kind === "verify" || t.kind === "note") && t.changes.some((c) => c.state === "proposed"));
+    // (a figure waits on its list: the list stands open, not folded to its first line)
+    const full = act || (openQ && t.anchor.startsWith("flow:")) || S.openThreads.has(id) || ((t.kind === "refine" || t.kind === "verify" || t.kind === "note") && t.changes.some((c) => c.state === "proposed"));
     const d = leaf(h("div", "sk-thread"), `t:${id}`, [t, act, full, S.refsTick, S.citeMode]);
     d.dataset.thread = id;
     d.dataset.anchor = t.anchor;
@@ -3107,7 +3122,17 @@ const PCSkeleton = window.PCSkeleton = (() => {
     top.append(head());
     const idx = buildCiteIndex(v);
     const body = group(h("div", "sk-body"), `body:${v.exists ? S.tab : "launch"}`);
-    if (!v.exists) body.append(launchView());
+    // the take-home question hangs on no paragraph: alone before the plan, on top of one
+    // so does the list a workflow figure waits on (`flow:<label>`)
+    const take = v.threads.find((t) => (t.anchor === "takeaway" || t.anchor.startsWith("flow:")) && (t.status === "open" || t.status === "answered"));
+    const takeCard = () => { const box = group(h("div", "sk-takeaway"), "takeaway"); box.append(threadNode(take)); return box; };
+    if (!v.exists && take) {
+      const scroll = group(h("div", "sk-scroll"), "take-scroll");
+      const page = group(h("div", "sk-page"), "take-page");
+      page.append(takeCard());
+      scroll.append(page);
+      body.append(scroll);
+    } else if (!v.exists) body.append(launchView());
     else if (S.tab === "refs") body.append(refsView(idx));
     else if (S.tab === "style") body.append(styleView());
     else {
@@ -3117,6 +3142,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
       body.append(hudBar(idx, dmaps));
       const scroll = group(h("div", "sk-scroll"), "scroll");
       const page = group(h("div", "sk-page"), "page");
+      if (take) page.append(takeCard());
       const db = distillBarNode();
       if (db) page.append(db);
       const dbar = dmaps ? deltaBarNode(dmaps) : null;

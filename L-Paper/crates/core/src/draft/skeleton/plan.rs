@@ -34,6 +34,32 @@ fn strings() -> Value {
 
 // ── the planner ──────────────────────────────────────────
 
+/// What a Results paragraph is for, and where everything else goes.
+const OUTLINE_RULES: &str = concat!(
+    // Planned per table or record entry, the outline gave layout tours and lists of unrelated facts.
+    "8. Results paragraphs follow claims, never record entries, tables or figures. A Results paragraph exists only for a claim that supports the take-home message or its second layer (the further thing it asks the reader to do or check), or for the prespecified primary comparison and what a reader needs to trust it (the population, robustness, calibration, use at an operating point). One claim per paragraph, `say` states it, and every point of the paragraph bears on that claim: unrelated facts are never gathered into one paragraph. Test each before you return it: when the take-home message, its second layer and the primary comparison stand as well without it, it is not a Results paragraph.\n",
+    // A paragraph about how a figure is laid out proves nothing to the reader.
+    "9. A table or figure is cited to prove a claim. No paragraph and no point describes its layout, rows, columns, panels or how its examples were picked; how they were picked belongs to Methods. A figure of examples (sample images, saliency maps) proves no claim by itself and never has a Results paragraph: cite it in the Methods paragraph that says how the examples were picked, or beside the claim it illustrates.\n",
+    // Seed spread and development runs filled a whole paragraph the author would not write.
+    "10. Seeds, repeated runs and single development runs never get a paragraph of their own: at most one point, one sentence, inside the paragraph whose claim they bear on; bearing on none, in the Methods paragraph that describes them. A post-hoc or exploratory analysis run once or on development data only is such a run, also when it has its own table: that table is cited in the one sentence.\n",
+    // Without a named place the leftovers were either dropped or piled into one paragraph.
+    "11. A fact with no Results claim is not dropped. A limitation, or a check of how reliable the reference standard or the data are, goes to the points of the Limitation paragraph, a method choice to Methods, what explains or bounds a result to the points of a Discussion paragraph. What fits none of these goes to `left_out`, one short line each in the author's language (else []).\n",
+    // The Discussion writer is given only the results its block points at, and picks its rules by kind.
+    "12. Every Discussion block that explains a result sets `of` to the key of that Results block or paragraph, and each Discussion paragraph gives in `explains` the keys of the Results paragraphs it interprets (else [], as in every other section). A Discussion paragraph whose job is to set a result against published work has `kind` \"Discussion comparison\"; one about a weakness of the method has `kind` \"Limitation\".\n",
+    // A check that passed and a registration note were added as points, and one paragraph told three matters.
+    "13. The points of a paragraph all serve its one `say`. A check that passed, a registration or praise of the method is never a further point of a Discussion paragraph about something else.\n",
+    // Out of this order the reader meets a model before the data and the reference standard it is judged by.
+    "14. Methods paragraphs go in the order data, reference standard, models, training, evaluation, statistics. The last Introduction paragraph ends on the thesis: its points name no result number.\n",
+    // The titles are copied by every chapter: one that said a cause as fact made four chapters say it.
+    "15. `say` and `points` stay within what each result allows, when those lines are given. A cause or a mechanism nobody measured is worded 可能, an undetermined direction 無法判定. A value before and after a change names which is which.\n",
+    // The same power figures stood in four paragraphs, the unblinding story in three.
+    "16. Every fact has one home, the other places call it back in words. The numbers of a power calculation: the Results paragraph of the primary comparison; Methods says how it was computed, Limitation says what it means. A weakness: one Limitation paragraph. Registration, unblinding and the checks before it: one point of one Methods paragraph; a deviation from the protocol: one point of one Limitation paragraph.\n",
+    // A comparison with no cited work retold the Results; works without a finding became empty sentences.
+    "17. A \"Discussion comparison\" paragraph needs a cited work whose note states a finding to set beside the result; with none, there is no such paragraph. A work goes to a paragraph only for the statement its note supports, and at most 4 works of the literature go to one Introduction paragraph (data sets and methods this study used are not counted). A work with no use is named in `left_out`.\n",
+    // The training size and the primary models' own values were nowhere in the text.
+    "18. Methods gives the size of every data set, the one used for training too. The Results paragraph of the primary comparison gives each model's own value beside the difference.\n",
+);
+
 pub fn schema() -> Value {
     let para = json_object(&[
         ("key", json_string()),
@@ -53,11 +79,13 @@ pub fn schema() -> Value {
         ("pending", strings()),
         ("answers", strings()),
         ("keywords", strings()),
+        ("explains", strings()),
     ]);
     let block = json_object(&[("key", json_string()), ("title", json_string()), ("heading", json_string()), ("purpose", json_string()), ("of", json_string()), ("paras", json_array(para))]);
     let section = json_object(&[("title", json_string()), ("role", json_string()), ("blocks", json_array(block))]);
     let q = json_object(&[("para", json_string()), ("kind", json_string()), ("question", json_string()), ("options", strings())]);
-    json_object(&[("sections", json_array(section)), ("questions", json_array(q))])
+    // A fact given no paragraph is named here, or it vanishes without the author knowing.
+    json_object(&[("sections", json_array(section)), ("questions", json_array(q)), ("left_out", strings())])
 }
 
 /// Narrow a research planner's choices to the current session. Keep the
@@ -193,10 +221,10 @@ Chapter goal: {chapter_goal}\n"
 
     let system = format!(
         "You lay out a whole research paper as a skeleton before any text is written: sections → blocks → paragraphs.\n\
-A block is a frame around a few paragraphs that serve one purpose (\"explain Table 1\", \"why the external result differs\"). \
+A block is a frame around a few paragraphs that serve one purpose (\"is the main comparison robust\", \"why the external result differs\"). \
 Each paragraph says ONE thing, in one line.\n\
-Plan in this order, because each part depends on the one before: first Results (one block per table or figure, read its \
-numbers, the key comparisons), then Discussion (what the results mean, what differs, limits of the method itself), then \
+Plan in this order, because each part depends on the one before: first Results (the claims of rule 8, each with the numbers \
+and the table or figure that prove it; a block groups the claims that serve one purpose), then Discussion (what the results mean, what differs, limits of the method itself), then \
 Methods (what the results need explained), then Introduction, Related work (only when the author's style or the journal has \
 one) and Conclusion. Return the sections in PAPER order (Introduction first).\n\
 Rules:\n\
@@ -208,8 +236,8 @@ the block or paragraph it expands (a Discussion block that explains a Results bl
 fits, else \"\"; `say` = ultra-concise paragraph headline (6–14 Chinese characters, max 16, stating topic + claim/intent, e.g. \"缺漏讓誤報變多\" or \"方法整體流程\"); \
 `points` = 2–5 numbered action steps for this paragraph, each 8–18 Chinese characters (max 24), verb-first naming concrete objects (e.g. \"指出感測常中斷的瓶頸\", \"帶出公開資料集 A\", \"畫流程圖，描述主要方法\", \"比較不同資料規模下的表現差距\"), NEVER vague filler like \"介紹背景\"; ONLY include facts and numbers already supported by the record (copy numbers verbatim; NEVER fabricate results or pre-write unverified conclusions for awaiting/pending floats — for pending paragraphs, write framing/procedural steps only and leave `sources` empty or list `P…`); each item in `points` is `{{\"text\":\"…\",\"detail\":\"…\",\"floats\":[\"fig:…\"],\"sources\":[\"E1\"]}}` (use empty `\"\"` / `[]` when no extra detail, float, or record source applies to that step); \
 `link_prev` / `link_next` = in a few words how it follows the paragraph before and what it hands to the next (\"\" at the \
-ends of the paper; kept in the detail layer); `floats` = labels of the author's list below that it presents (each label presented once, where its \
-result is read; a workflow figure in Methods; a comparison figure in Related Work when planned); `cites` = keys of the paper's references it cites (only keys listed, \
+ends of the paper; kept in the detail layer); `floats` = labels of the author's list below that it cites (each label cited once, in the paragraph whose \
+claim it proves; one that proves no Results claim goes to the Methods or Discussion paragraph it serves; a workflow figure in Methods; a comparison figure in Related Work when planned); `cites` = keys of the paper's references it cites (only keys listed, \
 within the author's note on each reference); `sources` = record ids it draws on (E…, T…, H…, R…, P…; only ids listed); \
 `pending` = pending result ids (P…) whose value it states or concludes from; `answers` = ids of the interview groups whose \
 answers it uses (only when interview answers are listed, else []); `keywords` = 2 to 4 concise English retrieval keywords \
@@ -224,6 +252,7 @@ Never ask what the record or the given answers already say. Never name internal 
 wording; address the author as 「你」; do not restate their earlier answers. Each question is one complete sentence that \
 asks one thing and ends with a question mark, never a noun phrase or a heading.\n\
 7. Do not invent results, numbers or citations.\n\
+{OUTLINE_RULES}\
 {TW} `say`, `points`, `link_*`, titles, purposes and questions are for the author. {PLAIN} Reply with JSON only."
     );
     let mut user = i.context.to_string();
@@ -246,6 +275,8 @@ struct Reply {
     sections: Vec<RawSection>,
     #[serde(default)]
     questions: Vec<RawQuestion>,
+    #[serde(default)]
+    left_out: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 struct RawSection {
@@ -311,6 +342,8 @@ struct RawPara {
     answers: Vec<String>,
     #[serde(default)]
     keywords: Vec<String>,
+    #[serde(default)]
+    explains: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 struct RawQuestion {
@@ -342,6 +375,11 @@ pub struct Planned {
     pub sections: Vec<Section>,
     pub questions: Vec<Thread>,
     pub uses: BTreeMap<String, Vec<String>>,
+    /// Facts of the record the planner gave no paragraph.
+    pub left_out: Vec<String>,
+    /// Unknown cite/source/float/pending/answer ids filtered out during parsing.
+    // Without tracking dropped ids, hallucinated citations or evidence ids disappear silently.
+    pub dropped_ids: Vec<String>,
 }
 
 /// Internal ids a question must not show the author (turn numbers, record and plan ids).
@@ -410,11 +448,20 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
     let mut of_keys: Vec<(String, String)> = vec![]; // (block id, its `of` key)
     let mut uses: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut sections: Vec<Section> = vec![];
-    let keep = |v: Vec<String>, set: &BTreeSet<String>| -> Vec<String> {
+    let mut dropped_ids: Vec<String> = vec![];
+    let mut keep = |v: Vec<String>, set: &BTreeSet<String>| -> Vec<String> {
         let mut out: Vec<String> = vec![];
         for x in v.into_iter().map(|x| x.trim().to_string()) {
-            if set.contains(&x) && !out.contains(&x) {
-                out.push(x);
+            if x.is_empty() {
+                continue;
+            }
+            if set.contains(&x) {
+                if !out.contains(&x) {
+                    out.push(x);
+                }
+            } else if !dropped_ids.contains(&x) {
+                // Record unknown ids so the caller can warn the author instead of dropping silently.
+                dropped_ids.push(x);
             }
         }
         out
@@ -493,6 +540,8 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
                     sources: para_sources,
                     pending: keep(rp.pending, &known.pending),
                     keywords,
+                    // the planner's keys until every paragraph has its id
+                    explains: rp.explains,
                     ..Default::default()
                 };
                 p.evidence_ids = collect_evidence_ids(&p);
@@ -530,6 +579,9 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
     // paper order by role (the model was asked for it; a misplaced section is moved, never dropped)
     let rank = |r: &str| ["introduction", "related", "methods", "results", "discussion", "conclusion"].iter().position(|x| *x == r).unwrap_or(5);
     sections.sort_by_key(|s| rank(&s.role));
+    for p in sections.iter_mut().flat_map(|s| s.blocks.iter_mut()).flat_map(|b| b.paras.iter_mut()) {
+        p.explains = p.explains.iter().filter_map(|k| key_to_id.get(k.trim()).filter(|id| **id != p.id && id.starts_with('p')).cloned()).collect();
+    }
     for (bid, key) in of_keys {
         let target = key_to_id.get(&key).cloned().filter(|t| t != &bid);
         for b in sections.iter_mut().flat_map(|s| s.blocks.iter_mut()) {
@@ -557,7 +609,8 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
             break;
         }
     }
-    Ok(Planned { sections, questions, uses })
+    let left_out = r.left_out.iter().map(|x| scrub(x, &ids)).filter(|x| !x.is_empty()).collect();
+    Ok(Planned { sections, questions, uses, left_out, dropped_ids })
 }
 
 /// A checked plan becomes the skeleton (the inventory and the counters stay; questions get ids).
@@ -609,14 +662,23 @@ pub fn install(sk: &mut Skeleton, p: Planned) {
             }
         }
     }
-    sk.threads.clear();
+    // the take-home question and its answer are not about any planned paragraph
+    sk.threads.retain(|t| t.anchor == crate::draft::ask::TAKEAWAY_ANCHOR);
     sk.undo.clear();
     sk.seams.clear();
     sk.touched_blocks.clear();
     sk.follow_of.clear();
+    sk.why.clear();
     sk.edits = 0;
     for q in p.questions {
         sk.add_thread(q);
+    }
+    // Nothing is dropped silently.
+    let first = sk.sections.iter().filter(|s| s.role == "results").chain(sk.sections.iter()).flat_map(|s| &s.blocks).flat_map(|b| &b.paras).map(|p| p.id.clone()).next();
+    if let Some(anchor) = first {
+        for x in p.left_out {
+            sk.add_thread(Thread { id: String::new(), anchor: anchor.clone(), kind: "missing".into(), status: "done".into(), question: String::new(), options: vec![], messages: vec![], conclusion: format!("紀錄裡這件事沒有排進任何段落：{x}"), changes: vec![], verify: None });
+        }
     }
 }
 
@@ -1239,6 +1301,18 @@ pub fn outline_para(p: &Para) -> crate::draft::session::OutlinePara {
     }
 }
 
+/// Numbers are not punctuation: without saying so, "only periods and commas" turns a sign into
+/// "minus" and % into "percent".
+pub const NUMBER_RULE: &str = "Numbers: signs, percent signs and intervals are numbers, not punctuation, also under the punctuation rule. \
+Write $-0.100$, 5.5\\%, 0.900 (95\\% CI 0.800 to 0.950). Every range and interval is written \"X to Y\", never with a dash. Never write \"minus\" or \"percent\" after or before a number. \
+Fell, rose, dropped and lowered join two values of one model only, before and after, under the same condition; two models are compared with versus. \
+A value the inputs give at two conditions (image resolution, threshold, data) is never written without its condition, and is compared with another value at the condition they share. \
+Never add, pool or average counts the inputs give apart: samples may overlap. \
+An undetermined result reads \"the direction of the difference between A and B could not be determined\", never \"difference direction\" or \"direction between\".\n\
+Never delete the hyphen of an established compound (held-out, fine-tuned) to leave two words: keep it or say it another way.\n";
+// Without it a Results paragraph opens with setup, recites numbers without analytical reading, and stacks nouns before the finding.
+const RESULTS_RULE: &str = "In this Results paragraph: open with the finding and deciding numbers (1 to 2 sentences), then spend roughly half the paragraph on analytical reading (what the contrast and interval establish, qualify, or leave undetermined; give a cause ONLY when a reason is provided in the inputs). Never stack three or more nouns before a head noun.\n";
+
 /// What the paragraph prompt adds for a skeleton paragraph: its block's purpose, its one line,
 /// and the links to the paragraphs around it, so the transitions are written.
 pub fn write_more(sk: &Skeleton, id: &str) -> String {
@@ -1261,7 +1335,7 @@ pub fn write_more(sk: &Skeleton, id: &str) -> String {
         }
     }
     if !p.link_prev.trim().is_empty() {
-        x += &format!("How it follows the paragraph before (make the transition visible in its first sentence, without restating that paragraph): {}\n", p.link_prev);
+        x += &format!("How it follows the paragraph before (link through what this paragraph says, in its first sentence; never a sentence that only announces, sums up or points ahead): {}\n", p.link_prev);
     }
     if !p.link_next.trim().is_empty() {
         x += &format!("What it hands to the next paragraph (vary transition phrasing naturally across consecutive paragraphs): {}\n", p.link_next);
@@ -1299,6 +1373,10 @@ pub fn write_more(sk: &Skeleton, id: &str) -> String {
         && (pts_low.contains("loss") || pts_low.contains("objective") || pts_low.contains("equation") || pts_low.contains("formula") || pts_low.contains("數學") || pts_low.contains("損失") || pts_low.contains("公式"))
     {
         x += "Mathematical equations: when defining a loss, objective, or core mathematical formulation documented in the notes, write the exact LaTeX equation (inline $...$ or display \\begin{equation}...\\end{equation}) using the exact symbols from the notes; never claim equations are presented without writing them.\n";
+    }
+    x += NUMBER_RULE;
+    if sk.section_of(id).is_some_and(|s| s.role == "results") {
+        x += RESULTS_RULE;
     }
     x
 }
@@ -1371,4 +1449,58 @@ pub fn to_write(sk: &Skeleton, id: &str) -> Result<Vec<String>, String> {
         return Err("沒有這一段、框或章".into());
     };
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_planning_prompt_carries_every_rule() {
+        let p = prompt(&Input::default());
+        for rule in [
+            "Plan in this order", "first Results (the claims of rule 8", "then Discussion (what the results mean, what differs, limits of the method itself)", "Return the sections in PAPER order",
+            "Each claim is said in full once, in its home section", "Never repeat the same baseline numbers across multiple Results paragraphs", "lead with the finding and plan concise analytical points", "NEVER dump every row/cell",
+            "include the core mathematical equations", "NEVER put draft meta-notes", "Questions: only where the skeleton needs the author", "Do not invent results, numbers or citations",
+            "each label cited once", "a workflow figure in Methods", "a comparison figure in Related Work when planned",
+            "Results paragraphs follow claims", "One claim per paragraph", "describes its layout", "never has a Results paragraph", "stand as well without it", "never get a paragraph of their own", "also when it has its own table", "`left_out`", "sets `of`", "in `explains`", "all serve its one `say`", "data, reference standard, models, training, evaluation, statistics",
+        ] {
+            assert!(p.system.contains(rule), "{rule}");
+        }
+        assert!(!p.system.contains("one block per table or figure"));
+        assert_eq!(schema()["properties"]["left_out"]["type"], "array");
+    }
+
+    #[test]
+    fn what_the_planner_left_out_is_listed_for_the_author() {
+        let mut sk = Skeleton::default();
+        let reply = r#"{"sections":[{"title":"Results","role":"results","blocks":[{"paras":[{"say":"A 較準"}]}]}],"questions":[],"left_out":["種子間差異"]}"#;
+        let planned = parse(reply, &Known::default(), &mut sk).unwrap();
+        install(&mut sk, planned);
+        assert!(sk.threads.iter().any(|t| t.status == "done" && t.conclusion.contains("種子間差異")));
+    }
+
+    #[test]
+    fn unknown_ids_are_recorded_instead_of_silently_dropped() {
+        let mut sk = Skeleton::default();
+        let mut known = Known::default();
+        known.sources.insert("E1".into());
+        known.cites.insert("smith2020".into());
+        known.labels.insert("fig:arch".into());
+        let reply = r#"{"sections":[{"title":"Methods","role":"methods","blocks":[{"paras":[{
+            "say":"模型架構",
+            "sources":["E1","E99"],
+            "cites":["smith2020","ghost2025"],
+            "floats":["fig:arch","tab:missing"],
+            "points":[{"text":"說明網路層數","sources":["E1","E404"],"floats":["fig:nope"]}]
+        }]}]}],"questions":[],"left_out":[]}"#;
+        let planned = parse(reply, &known, &mut sk).unwrap();
+        let p = &planned.sections[0].blocks[0].paras[0];
+        assert_eq!(p.sources, vec!["E1"]);
+        assert_eq!(p.cites, vec!["smith2020"]);
+        assert_eq!(p.floats, vec!["fig:arch"]);
+        for bad in ["E99", "ghost2025", "tab:missing", "E404", "fig:nope"] {
+            assert!(planned.dropped_ids.contains(&bad.to_string()), "expected {bad} in {:?}", planned.dropped_ids);
+        }
+    }
 }

@@ -28,7 +28,9 @@ use lore_llm::local::Layout;
 use lore_llm::shared_runtime::{LocalStatus, Priority, SharedRuntime};
 use lore_llm::router::{ApiAccess, CLAUDE_SELECTED, ExternalServer, LOCAL_CURRENT, LocalAccess, ProviderFactory, StandardFactory, SubscriptionAccess};
 use lore_llm::secrets::{Account, KeySource, SharedKeys};
-use lore_llm::{LlmRequest, Route, RouteOptions, Router, TaskTable};
+use lore_llm::image::{ImageRequest, ImageResult};
+use lore_llm::{Capabilities, LlmError, LlmProvider, LlmRequest, LlmResponse, OnEvent, Route, RouteOptions, Router, TaskTable};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TASKS: &str = include_str!("../tasks.toml");
 /// Keychain service: the name the first versions stored the key under.
@@ -106,6 +108,168 @@ pub struct ClaudeStatus {
     pub models: Vec<String>,
 }
 
+/// The most real model calls one run of the program may make (`PAPERCOMPOSER_CALL_LIMIT`;
+/// no variable = no ceiling). Retries and checks count; scripted replies are no real calls.
+// Without a ceiling one looping check can spend the whole quota of a real run before anyone looks.
+pub struct CallLimit {
+    max: Option<usize>,
+    used: AtomicUsize,
+    /// The tasks of the calls that were not made, one entry each.
+    refused: std::sync::Mutex<Vec<String>>,
+    shares: std::sync::Mutex<Shares>,
+}
+
+/// What a run with a ceiling keeps for particular work. Without a ceiling nothing here counts.
+// amend11: hand-overs used a ceiling up and two tables stood sideways with no call left to rescue them.
+#[derive(Default)]
+struct Shares {
+    /// Rescue calls made, by table.
+    rescue: std::collections::BTreeMap<String, usize>,
+    rewrites: usize,
+    questions: usize,
+    tables_settled: bool,
+}
+
+/// Calls that may go into rescuing tables, and into one table.
+const RESCUE_CALLS: usize = 4;
+const RESCUE_PER_TABLE: usize = 2;
+/// Paragraphs that may be written again to take over a table's notes.
+const REWRITES: usize = 3;
+/// Questions about what a paragraph states of the tables' notes.
+const QUESTIONS: usize = 4;
+
+/// In the error of every refused call.
+pub(crate) const CALL_LIMIT_SAID: &str = "模型呼叫已達上限";
+
+impl CallLimit {
+    pub fn new(max: Option<usize>) -> CallLimit {
+        CallLimit { max, used: AtomicUsize::new(0), refused: Default::default(), shares: Default::default() }
+    }
+
+    fn refuse(&self, what: &str) {
+        self.refused.lock().unwrap_or_else(|e| e.into_inner()).push(what.to_string());
+    }
+
+    /// Whether `table` may be asked about once more; the call itself still counts towards the ceiling.
+    pub(crate) fn take_rescue(&self, table: &str) -> Result<(), String> {
+        if self.max.is_none() {
+            return Ok(());
+        }
+        let mut shares = self.shares.lock().unwrap_or_else(|e| e.into_inner());
+        let all: usize = shares.rescue.values().sum();
+        let own = shares.rescue.entry(table.to_string()).or_default();
+        if all < RESCUE_CALLS && *own < RESCUE_PER_TABLE {
+            *own += 1;
+            return Ok(());
+        }
+        drop(shares);
+        self.refuse(&format!("表格救援 {table}"));
+        Err(format!("{CALL_LIMIT_SAID}（表格救援最多 {RESCUE_CALLS} 次，每張 {RESCUE_PER_TABLE} 次）"))
+    }
+
+    /// Whether one more paragraph may be written again. Until the tables are settled, what their
+    /// rescue may still need is left alone.
+    pub(crate) fn take_rewrite(&self) -> bool {
+        let Some(max) = self.max else { return true };
+        let mut shares = self.shares.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = if shares.tables_settled { 0 } else { RESCUE_CALLS.saturating_sub(shares.rescue.values().sum()) };
+        if shares.rewrites < REWRITES && self.used.load(Ordering::SeqCst) + kept < max {
+            shares.rewrites += 1;
+            return true;
+        }
+        drop(shares);
+        self.refuse("表註補寫");
+        false
+    }
+
+    /// Whether one more question about a table note may be asked. A note that stays is no unfinished
+    /// check: a refusal here is not listed with the calls that were left.
+    pub(crate) fn take_question(&self) -> bool {
+        let Some(max) = self.max else { return true };
+        let mut shares = self.shares.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = if shares.tables_settled { 0 } else { RESCUE_CALLS.saturating_sub(shares.rescue.values().sum()) };
+        let may = shares.questions < QUESTIONS && self.used.load(Ordering::SeqCst) + kept < max;
+        shares.questions += usize::from(may);
+        may
+    }
+
+    /// Every table has had its rescue: what is left of its share goes back to the prose.
+    pub(crate) fn tables_settled(&self) {
+        self.shares.lock().unwrap_or_else(|e| e.into_inner()).tables_settled = true;
+    }
+
+    // A ceiling that cannot be read is none left: a typing slip must not lift it.
+    fn from_value(v: Option<&str>) -> CallLimit {
+        CallLimit::new(v.map(str::trim).filter(|v| !v.is_empty()).map(|v| v.parse().unwrap_or(0)))
+    }
+
+    /// The one ceiling of this process.
+    fn process() -> Arc<CallLimit> {
+        static ALL: std::sync::OnceLock<Arc<CallLimit>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| Arc::new(CallLimit::from_value(std::env::var("PAPERCOMPOSER_CALL_LIMIT").ok().as_deref()))).clone()
+    }
+
+    fn take(&self, task: &str) -> Result<(), LlmError> {
+        let Some(max) = self.max else { return Ok(()) };
+        if self.used.fetch_add(1, Ordering::SeqCst) < max {
+            return Ok(());
+        }
+        self.refuse(task);
+        Err(LlmError::Refused(format!("{CALL_LIMIT_SAID}（PAPERCOMPOSER_CALL_LIMIT={max}）"), "這次沒有呼叫模型".into()))
+    }
+
+    /// How many calls were refused so far.
+    pub(crate) fn refused(&self) -> usize {
+        self.refused.lock().map_or(0, |r| r.len())
+    }
+
+    /// What was not asked since `before`, for a job's warnings: a check that never ran is not a pass.
+    pub(crate) fn left_since(&self, before: usize) -> Option<String> {
+        let refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tasks = std::collections::BTreeMap::new();
+        for t in refused.iter().skip(before) {
+            *tasks.entry(t.as_str()).or_insert(0) += 1;
+        }
+        if tasks.is_empty() {
+            return None;
+        }
+        let tasks: Vec<String> = tasks.iter().map(|(t, n)| format!("{t} ×{n}")).collect();
+        Some(format!("{CALL_LIMIT_SAID}，沒有做完、不算通過：{}", tasks.join("、")))
+    }
+}
+
+/// A real engine behind the ceiling.
+struct Limited {
+    task: String,
+    limit: Arc<CallLimit>,
+    inner: Arc<dyn LlmProvider>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for Limited {
+    fn id(&self) -> String {
+        self.inner.id()
+    }
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+    fn managed_local(&self) -> bool {
+        self.inner.managed_local()
+    }
+    async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
+        self.limit.take(&self.task)?;
+        self.inner.send(req).await
+    }
+    async fn stream(&self, req: &LlmRequest, on: OnEvent<'_>) -> Result<LlmResponse, LlmError> {
+        self.limit.take(&self.task)?;
+        self.inner.stream(req, on).await
+    }
+    async fn generate_image(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
+        self.limit.take(&self.task)?;
+        self.inner.generate_image(req).await
+    }
+}
+
 const LOCAL_LOCK: &str = "目前只允許受管理的本機模型，請選擇本機模型或自動";
 
 pub struct Llm {
@@ -132,6 +296,8 @@ pub struct Llm {
     /// `PAPERCOMPOSER_LLM_MOCK` (the isolated example's `--mock`, the skeleton tests): every
     /// call answered from a file of scripted replies; never the network, the CLI or a local model.
     pub mock: Option<Arc<Scripted>>,
+    /// The process's ceiling on real calls; every provider made here goes through it.
+    pub(crate) limit: Arc<CallLimit>,
 }
 
 /// Scripted replies per task id, in order; the last one repeats. The file is JSON:
@@ -142,6 +308,9 @@ pub struct Scripted {
     pub asked: std::sync::Mutex<Vec<(String, String)>>,
     /// `"_delay_ms": { "pc-draft-fill": 300 }`: a reply that takes time (to test edits made meanwhile).
     delays: std::collections::BTreeMap<String, u64>,
+    /// `"_when": { task: [{ "has": "…" or ["…"], "reply": …, "fail": "…", "ms": 300 }] }`: answered by what
+    /// the prompt holds, for calls that run side by side (the first that matches).
+    when: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 impl Scripted {
@@ -150,6 +319,7 @@ impl Scripted {
         let obj = v.as_object().ok_or("mock 檔要是物件：{ 任務: [回覆…] }")?;
         let mut replies = std::collections::BTreeMap::new();
         let delays = obj.get("_delay_ms").and_then(|d| d.as_object()).map(|d| d.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_default();
+        let when = obj.get("_when").and_then(|d| d.as_object()).map(|d| d.iter().filter_map(|(k, v)| Some((k.clone(), v.as_array()?.clone()))).collect()).unwrap_or_default();
         for (task, list) in obj.iter().filter(|(k, _)| !k.starts_with('_')) {
             let list = match list {
                 serde_json::Value::Array(a) => a.clone(),
@@ -161,7 +331,7 @@ impl Scripted {
             }).collect();
             replies.insert(task.clone(), q);
         }
-        Ok(Scripted { replies: std::sync::Mutex::new(replies), asked: std::sync::Mutex::new(vec![]), delays })
+        Ok(Scripted { replies: std::sync::Mutex::new(replies), asked: std::sync::Mutex::new(vec![]), delays, when })
     }
 
     pub fn load(path: &std::path::Path) -> Result<Scripted, String> {
@@ -170,6 +340,21 @@ impl Scripted {
 
     /// The reply for `task` after its scripted delay.
     pub async fn answer(&self, task: &str, prompt: &Prompt) -> Result<String, String> {
+        if let Some(x) = self.when.get(task).into_iter().flatten().find(|x| {
+            // one string, or several that must all be there
+            let all = x["has"].as_array().cloned().unwrap_or_else(|| vec![x["has"].clone()]);
+            all.iter().all(|h| h.as_str().is_some_and(|h| prompt.user.contains(h)))
+        }) {
+            if let Ok(mut a) = self.asked.lock() {
+                a.push((task.to_string(), prompt.user.clone()));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(x["ms"].as_u64().unwrap_or(0))).await;
+            return match (x["fail"].as_str(), &x["reply"]) {
+                (Some(e), _) => Err(e.to_string()),
+                (None, serde_json::Value::String(s)) => Ok(s.clone()),
+                (None, v) => Ok(v.to_string()),
+            };
+        }
         if let Some(ms) = self.delays.get(task) {
             tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
         }
@@ -208,6 +393,7 @@ impl Llm {
             model: RwLock::new(model),
             base_url: std::env::var("PAPERCOMPOSER_CLAUDE_BASE_URL").unwrap_or_else(|_| lore_llm::claude_api::DEFAULT_BASE_URL.into()),
             mock: std::env::var_os("PAPERCOMPOSER_LLM_MOCK").map(|p| Arc::new(Scripted::load(std::path::Path::new(&p)).unwrap_or_else(|e| panic!("{e}")))),
+            limit: CallLimit::process(),
         }
     }
 
@@ -356,7 +542,7 @@ impl Llm {
         let route = Router::new(self.tasks.clone(), f).provider_for_with(task, &opts).await
             .map_err(|_| "這個任務沒有可用的受管理本機模型，請檢查本機設定".to_owned())?;
         if !route.provider.managed_local() { return Err(LOCAL_LOCK.into()); }
-        Ok(route)
+        Ok(self.limited(route))
     }
 
     /// The engine for a task. A choice from the engine switch is that
@@ -374,7 +560,13 @@ impl Llm {
         }
         let opts = choice.map(|c| RouteOptions::only(c.model_ref())).unwrap_or_default().with_priority(Priority::Interactive);
         let router = Router::new(self.tasks.clone(), self.factory());
-        router.provider_for_with(task, &opts).await.map_err(|e| route_error(&e, choice.is_some()))
+        router.provider_for_with(task, &opts).await.map(|r| self.limited(r)).map_err(|e| route_error(&e, choice.is_some()))
+    }
+
+    /// Every engine this server calls comes out of here, so no path walks around the ceiling.
+    fn limited(&self, mut route: Route) -> Route {
+        route.provider = Arc::new(Limited { task: route.task.clone(), limit: self.limit.clone(), inner: route.provider });
+        route
     }
 
     /// The engine for a task from a request's `engine` word (`local`, `subscription`, `api` /
@@ -398,7 +590,7 @@ impl Llm {
             (None, None) => RouteOptions::default(),
         }
         .with_priority(Priority::Interactive);
-        Router::new(self.tasks.clone(), factory).provider_for_with(task, &opts).await.map_err(|e| route_error(&e, named.is_some() || choice.is_some()))
+        Router::new(self.tasks.clone(), factory).provider_for_with(task, &opts).await.map(|r| self.limited(r)).map_err(|e| route_error(&e, named.is_some() || choice.is_some()))
     }
 
     fn task_request(&self, route: &Route, prompt: &Prompt, extra: Option<&str>, schema: Option<serde_json::Value>) -> Result<LlmRequest, String> {
@@ -416,13 +608,13 @@ impl Llm {
     /// no fallback: the draft window's model picker.
     pub async fn complete_on(&self, task: &str, model_ref: &str, prompt: &Prompt, extra: Option<&str>, schema: Option<serde_json::Value>) -> Result<String, String> {
         if let Some(m) = &self.mock {
-            return m.answer(task, prompt).await;
+            return m.answer(task, &as_sent(prompt, extra)).await;
         }
         let route = if self.local_only || model_ref == "local:managed" {
             self.managed_route(task, model_ref).await?
         } else {
             let router = Router::new(self.tasks.clone(), self.factory());
-            router.provider_for_with(task, &RouteOptions::only(model_ref).with_priority(Priority::Interactive)).await.map_err(|e| route_error(&e, true))?
+            router.provider_for_with(task, &RouteOptions::only(model_ref).with_priority(Priority::Interactive)).await.map(|r| self.limited(r)).map_err(|e| route_error(&e, true))?
         };
         let req = self.task_request(&route, prompt, extra, schema)?;
         route.provider.complete(&req).await.map_err(|e| e.to_string())
@@ -432,7 +624,7 @@ impl Llm {
     /// retry feedback); `schema` asks for JSON of that shape.
     pub async fn complete(&self, task: &str, choice: Option<EngineChoice>, prompt: &Prompt, extra: Option<&str>, schema: Option<serde_json::Value>) -> Result<String, String> {
         if let Some(m) = &self.mock {
-            return m.answer(task, prompt).await;
+            return m.answer(task, &as_sent(prompt, extra)).await;
         }
         let route = self.route(task, choice).await?;
         let req = self.task_request(&route, prompt, extra, schema)?;
@@ -440,7 +632,16 @@ impl Llm {
     }
 }
 
+/// The prompt as a real call reads it (`extra` is appended to the user part), for the mock's log.
+fn as_sent(prompt: &Prompt, extra: Option<&str>) -> Prompt {
+    match extra {
+        Some(x) => Prompt { system: prompt.system.clone(), user: format!("{}\n{x}", prompt.user) },
+        None => prompt.clone(),
+    }
+}
+
 /// Never attach a local rule to a reusable prompt. Each attempt gets its own request.
+// Cloud engines never read these files, so a rule moved here vanishes for them.
 fn local_rules(dir: &std::path::Path, task: &str, req: &mut LlmRequest) -> Result<(), String> {
     if !task.starts_with("pc-") || !task.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Ok(());
@@ -488,6 +689,88 @@ pub fn request(route: &Route, prompt: &Prompt, extra: Option<&str>, schema: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_call_is_made_over_the_limit() {
+        use lore_llm::MockProvider;
+        use lore_llm::router::MockFactory;
+        let mock = |name: &str| -> Arc<dyn lore_llm::LlmProvider> { Arc::new(MockProvider::new(vec![]).named(name)) };
+        let mut l = llm(None);
+        let ceiling = Arc::new(CallLimit::new(Some(2)));
+        Arc::get_mut(&mut l).unwrap().limit = ceiling.clone();
+        let engine = Arc::new(MockProvider::new(["not json", "{}", "third"].map(String::from).to_vec()).named("demo"));
+        let f = MockFactory::default().with("claude:haiku", engine.clone() as Arc<dyn lore_llm::LlmProvider>).with("local:current", mock("other"));
+        let route = l.route_engine_with(&f, lore_polish::TASK, Some("claude:haiku")).await.unwrap();
+        let req = LlmRequest::prompt("generic", "Zorp").json(serde_json::json!({"type": "object"}));
+        // the retry of a bad reply is a call like any other
+        lore_llm::complete_json(route.provider.as_ref(), &req).await.unwrap();
+        assert_eq!(ceiling.refused(), 0);
+        let err = route.provider.complete(&req).await.unwrap_err().to_string();
+        assert!(err.contains(CALL_LIMIT_SAID) && err.contains("PAPERCOMPOSER_CALL_LIMIT=2"), "{err}");
+        let again = l.route_engine_with(&f, lore_polish::TASK, Some("claude:haiku")).await.unwrap();
+        assert!(again.provider.stream(&req, &|_| {}).await.is_err(), "a new route has no new allowance");
+        assert_eq!(engine.seen.lock().unwrap().len(), 2);
+        let left = ceiling.left_since(0).unwrap();
+        assert!(left.contains("不算通過") && left.contains(&format!("{} ×2", lore_polish::TASK)), "{left}");
+        assert!(ceiling.left_since(2).is_none());
+    }
+
+    // a ceiling used up on rewriting left a table sideways that one call would have set upright
+    #[test]
+    fn handover_cannot_starve_table_rescue() {
+        let run = CallLimit::new(Some(16));
+        // nine paragraphs written and checked, and three more calls since
+        for _ in 0..12 {
+            run.take("pc-compose-paragraph").unwrap();
+        }
+        assert!(!run.take_rewrite(), "the last four calls are the tables'");
+        for table in ["tab:zorp", "tab:wug"] {
+            assert!(run.take_rescue(table).is_ok() && run.take_rescue(table).is_ok());
+        }
+        assert!(run.take_rescue("tab:blicket").is_err(), "four rescue calls in all");
+        assert!(run.take_rewrite() && run.take_rewrite() && run.take_rewrite(), "nothing is owed to the tables any more");
+        assert!(!run.take_rewrite(), "three rewrites in all");
+
+        let run = CallLimit::new(Some(16));
+        assert!(run.take_rescue("tab:zorp").is_ok() && run.take_rescue("tab:zorp").is_ok() && run.take_rescue("tab:zorp").is_err(), "two a table");
+        for _ in 0..14 {
+            run.take("pc-compose-paragraph").unwrap();
+        }
+        assert!(!run.take_rewrite());
+        // tables that needed less give the rest back
+        run.tables_settled();
+        assert!(run.take_rewrite());
+        assert!(run.left_since(0).unwrap().contains("表格救援 tab:zorp ×1"), "{:?}", run.left_since(0));
+
+        let free = CallLimit::new(None);
+        assert!((0..20).all(|_| free.take_rewrite() && free.take_rescue("tab:zorp").is_ok()));
+    }
+
+    #[test]
+    fn questions_never_take_the_rescue_share() {
+        let run = CallLimit::new(Some(5));
+        run.take("pc-compose-paragraph").unwrap();
+        assert!(!run.take_question(), "the four calls left are the tables'");
+        run.tables_settled();
+        assert!((0..4).all(|_| run.take_question()) && !run.take_question(), "four a run");
+        assert_eq!(run.refused(), 0, "a note that stays is no unfinished job");
+        let spent = CallLimit::new(Some(1));
+        spent.tables_settled();
+        spent.take("pc-compose-paragraph").unwrap();
+        assert!(!spent.take_question());
+        assert!((0..9).all(|_| CallLimit::new(None).take_question()));
+    }
+
+    #[test]
+    fn no_variable_means_no_limit_and_a_bad_one_allows_nothing() {
+        for unset in [None, Some(""), Some("  ")] {
+            let free = CallLimit::from_value(unset);
+            assert!((0..1000).all(|_| free.take("pc-draft-fill").is_ok()));
+        }
+        assert!(CallLimit::from_value(Some("many")).take("pc-draft-fill").is_err());
+        let one = CallLimit::from_value(Some(" 1 "));
+        assert!(one.take("pc-draft-fill").is_ok() && one.take("pc-draft-fill").is_err());
+    }
 
     #[test]
     fn local_rule_is_per_request_and_task() {
@@ -545,7 +828,7 @@ mod tests {
     /// 排骨架 lays out the whole paper: cloud only (no class: the local model is never a candidate).
     #[test]
     fn skeleton_plan_never_routes_to_the_local_model() {
-        assert_eq!(first_candidates("pc-draft-skeleton"), vec!["agy:gemini-4-hydrogen-high".to_string(), "claude:sonnet".to_string()]);
+        assert_eq!(first_candidates("pc-draft-skeleton"), vec!["agy:gemini-4-neon-medium".to_string(), "claude:opus".to_string()]);
     }
 
     /// 暫存's repair: fast cloud first, the local model after it.

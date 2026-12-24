@@ -1,0 +1,29 @@
+/* 公版紀錄（recordcard.js）。顏色一律用共用主題。 */
+.rc { display: flex; flex-direction: column; gap: 8px; }
+.rc-head { gap: 12px; }
+.rc-head .df-h, .rc-head .df-note { margin: 0; }
+.rc-card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.rc-card > summary { display: flex; align-items: center; gap: 12px; padding: 9px 12px; cursor: pointer; list-style: none; }
+.rc-card > summary::-webkit-details-marker { display: none; }
+.rc-card[open] > summary { border-bottom: 1px solid var(--line); }
+.rc-card > :not(summary) { margin-left: 12px; margin-right: 12px; }
+.rc-card > .df-row { margin-bottom: 10px; }
+.rc-name { flex: none; width: 3.4em; font-weight: 600; }
+.rc-claim { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.rc-card[open] .rc-claim { visibility: hidden; }
+.rc-warns { flex: none; min-width: 18px; padding: 0 5px; border: 1px solid var(--warn); border-radius: 9px; color: var(--warn); font-size: 11.5px; line-height: 16px; text-align: center; }
+.rc-fields { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); gap: 10px 12px; margin-top: 10px; margin-bottom: 10px; font-size: 13px; }
+.rc-fields dt { color: var(--muted); }
+.rc-fields dd { margin: 0; min-width: 0; }
+.rc-sub { color: var(--muted); font-size: 12px; }
+.rc-edit { width: 100%; resize: vertical; font: inherit; }
+.rc-scroll { overflow-x: auto; }
+.rc-table { border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.rc-table th, .rc-table td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.rc-table th { border-bottom-color: var(--line-strong); font-weight: 600; white-space: normal; }
+.rc-why { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.rc-why li { display: flex; gap: 10px; }
+.rc-why b { flex: none; font-weight: 600; }
+.rc-why span { color: var(--muted); }
+.rc-entry { margin: 0 0 6px; line-height: 1.5; }
+.rc-fold > summary .rc-warns { display: inline-block; margin-left: 8px; font-weight: 400; }

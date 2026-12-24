@@ -1,0 +1,7 @@
+{
+  "order": "The prior work or observation that raised the idea, what readers accept, the twist, the proposal in one sentence.",
+  "inputs": ["cites", "neighbours", "takeaway"],
+  "move": "Say of each cited work only what its note supports, then turn on the twist that leaves the question open.",
+  "check": "A patient count is written only with what was found in them. A note with no finding earns no sentence, add its key to another. The paragraph adds to the one before.",
+  "avoid": "Any result of this study. A list of works with no point. A claim a note does not support. A caution of a note written as text."
+}

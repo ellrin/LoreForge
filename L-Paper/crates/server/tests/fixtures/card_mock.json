@@ -1,0 +1,116 @@
+{
+  "_delay_ms": { "pc-record-card": 400 },
+  "pc-draft-record": { "summary": "Method A vs Method B", "experiments": [], "timeline": [], "thoughts": [], "tables": [], "conflicts": [] },
+  "pc-record-card": [
+    {
+      "entries": [
+        { "kind": "population", "text": "The test set had 200 cases.", "sources": ["log.md#Study log", "log.md#Setup"] },
+        { "kind": "finding", "text": "Method A was more accurate than Method B on the test set.", "sources": ["log.md#Results"] },
+        { "kind": "limit", "text": "The comparison was made on a single test set.", "sources": ["log.md#Setup"] }
+      ],
+      "terms": [{ "lab": "big machine", "paper": "workstation" }],
+      "cards": [
+        {
+          "label": "tab:main",
+          "kind": "table",
+          "replaces": [],
+          "caption": "Accuracy and F1 score of the two methods on the test set",
+          "question": "哪一個方法在測試資料上比較準？論文的主張需要這張表。",
+          "measure": {
+            "name": "Accuracy",
+            "meaning": "分類正確的病例比例。",
+            "better": "higher",
+            "interval": "95 percent percentile bootstrap",
+            "delta": ""
+          },
+          "claim": "Accuracy was higher for Method A than for Method B on the test set.",
+          "exceptions": "無",
+          "reading": "列是方法，欄是指標，數字越大越好。",
+          "grid": [
+            ["Method", "Accuracy", "F1 score"],
+            ["Method A", "S1.r1.c2", "S1.r1.c3%1"],
+            ["Method B", "S1.r2.c2", "S1.r2.c3%1"]
+          ],
+          "row_why": ["本研究提出的方法。", "比較基準。"],
+          "col_why": ["主要指標。", "兼顧精確率與召回率。"]
+        }
+      ],
+      "set_aside": []
+    }
+  ],
+  "pc-record-card-review": [
+    { "findings": [{ "card": "tab:main", "question": "exception", "detail": "只有一組測試資料，例外裡沒有提到。" }] }
+  ],
+  "pc-odd-words": [
+    { "odd": [
+      { "word": "workstation", "instead": "computer", "why": "工程用語" },
+      { "word": "shown", "instead": "seen", "why": "測試" },
+      { "word": "nowhere", "instead": "x", "why": "不在文章裡" }
+    ] }
+  ],
+  "polish": [
+    { "rewrite": "Accuracy was higher for Method A than for Method B on the test set, as seen in Table~⟦1⟧." },
+    { "rewrite": "Accuracy was higher for Method A than for Method B on all 7 test sets, as seen in Table~⟦1⟧." }
+  ],
+  "pc-draft-takeaway": [{ "study": "200 例，方法 A 對 B", "options": [
+    { "text": "先考慮方法 A", "support": "準確率 0.91 對 0.87", "risk": "只有一組測試資料" },
+    { "text": "比較時要固定測試資料", "support": "兩法同一組 200 例", "risk": "主張較窄" },
+    { "text": "兩個指標要一起看", "support": "準確率與 F1 都有", "risk": "重點分散" }
+  ] }],
+  "pc-draft-why": [{ "questions": [{ "id": "p2", "role": "primary", "data": "測試資料 200 例", "models": "方法 A 與 B", "result": "準確率 0.91 對 0.87", "why": "為什麼 A 較高？",
+    "options": [{ "text": "資料較合適", "basis": "data", "test": "0.91 對 0.87" }, { "text": "設定不同", "basis": "conjecture" }] }] }],
+  "pc-draft-why-check": [{ "verdicts": [{ "id": "p2.1", "offer": true, "produces": true, "tested": true, "limit": false, "supported": true, "reason": "" }, { "id": "p2.2", "offer": true, "produces": true, "tested": false, "limit": false, "supported": false, "reason": "" }] }],
+  "pc-draft-reply": [{ "answer": true, "pick": 0 }],
+  "pc-draft-skeleton": [
+    {
+      "sections": [
+        {
+          "title": "Methods",
+          "role": "methods",
+          "blocks": [
+            {
+              "key": "k1",
+              "title": "資料與方法",
+              "purpose": "讀者知道比了什麼",
+              "of": "",
+              "paras": [
+                { "key": "x1", "kind": "Methods data", "say": "測試資料", "points": ["200 個病例"], "link_prev": "", "link_next": "", "floats": [], "cites": [], "sources": [], "pending": [], "answers": [] }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Results",
+          "role": "results",
+          "blocks": [
+            {
+              "key": "k2",
+              "title": "解釋表 1",
+              "purpose": "A 較準",
+              "of": "",
+              "paras": [
+                { "key": "x2", "kind": "Results key result", "say": "A 對 B", "points": ["A 比 B 準"], "link_prev": "", "link_next": "", "floats": ["tab:main"], "cites": [], "sources": [], "pending": [], "answers": [] }
+              ]
+            }
+          ]
+        }
+      ],
+      "questions": [{ "para": "x2", "kind": "missing", "question": "測試資料怎麼選的？", "options": ["連續收案", "隨機抽樣"] }]
+    }
+  ],
+  "pc-draft-skeleton-repair": [{ "paras": [], "blocks": [], "jumps": [] }],
+  "pc-draft-fill": [{ "points": ["病例是連續收案"], "conclusion": "連續收案", "gap": false, "follow_up": null, "writing_notes": [] }],
+  "pc-compose-paragraph": [
+    { "sentences": [{ "text": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "phrase_id": null }] }
+  ],
+  "pc-draft-claims": [
+    { "claims": [{ "zh": "A 較準", "en": "Method A was more accurate than Method B.", "depth": null, "evidence": "", "reader_accepts": "", "twist": "", "home": "Results", "items": [], "refs": [] }] }
+  ],
+  "pc-draft-outline": [
+    { "paragraphs": [{ "section": "Results", "kind": "Results key result", "plan": "compare", "zh": "比較兩個方法", "en": ["Method A was more accurate."], "sources": [], "cites": [], "pending": [], "floats": [], "keywords": [] }] }
+  ],
+  "pc-draft-revise": [{ "summary": "補一句限制", "changes": [] }],
+  "pc-outline": [{ "title": "Method A and Method B on a test set", "keywords": ["accuracy", "comparison"] }],
+  "pc-claim-lines": [{"results": [{"label": "tab:main", "kind": "descriptive, direction undetermined", "may": "A scored higher", "may_not": "the methods differ", "limits": []}]}],
+  "pc-claim-check": [{"flags": [{"para": "p1", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p2", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p3", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p4", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p5", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p6", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p7", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p8", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}, {"para": "p9", "sentence": "Accuracy was higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}.", "why": "沒有檢定", "fix": "Accuracy was numerically higher for Method A than for Method B on the test set, as shown in Table~\\ref{tab:main}."}]}]
+}

@@ -13,6 +13,7 @@ pub(crate) mod autofloats;
 mod deferred;
 pub(crate) mod metrics;
 mod table_layouts;
+pub(crate) mod table_loop;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
 pub(crate) mod topaper;
@@ -35,9 +36,20 @@ use pc_core::draft::venue;
 pub(crate) static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 
+/// The scripted mock's log, for tests: debug builds only, and only with `PAPERCOMPOSER_LLM_MOCK`.
+#[cfg(debug_assertions)]
+async fn mock_asked(State(s): State<Shared>) -> Resp {
+    match &s.llm.mock {
+        Some(m) => Json(m.asked.lock().map(|a| a.clone()).unwrap_or_default()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub fn routes() -> Router<Shared> {
-    Router::new()
-        .route("/api/draft/record-schema", get(|| async { Json(dp::record_schema()) }))
+    let r = Router::new();
+    #[cfg(debug_assertions)]
+    let r = r.route("/api/draft/mock-asked", get(mock_asked));
+    r.route("/api/draft/record-schema", get(|| async { Json(dp::record_schema()) }))
         .route("/api/papers/{name}/draft", get(get_draft))
         .route("/api/papers/{name}/draft/topic", put(put_topic))
         // the framework's 2 MB default turned away a record with figures in it: the same ceiling as a record read from a path
@@ -91,6 +103,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/pending", get(pending_list).put(put_pending))
         .route("/api/papers/{name}/draft/pending/{id}/fill", post(fill_pending))
         .merge(skeleton::routes())
+        .merge(card::routes())
 }
 
 type Resp = axum::response::Response;
@@ -150,6 +163,10 @@ pub(crate) async fn cancel_draft(State(s): State<Shared>, AxPath(name): AxPath<S
         let mut changed = false;
         if let Some(f) = sess.figures.as_mut().filter(|f| f.running) {
             f.running = false;
+            changed = true;
+        }
+        if let Some(r) = sess.record_card.as_mut().filter(|r| r.running) {
+            r.running = false;
             changed = true;
         }
         for g in &mut sess.groups {
@@ -348,6 +365,7 @@ fn load(draft_dir: &Path) -> Result<Session, Resp> {
             f.failed = "上次沒有做完（App 關掉了）".into();
         }
     }
+    card::settle(draft_dir, &mut s);
     autofloats::review_plots(&mut s);
     Ok(s)
 }
@@ -372,9 +390,14 @@ fn lens_for(ws: &Path, sess: &Session) -> Result<Lens, Resp> {
 
 /// Everything the window shows.
 fn view(c: &Ctx, sess: &Session) -> Result<Resp, Resp> {
+    view_with(c, sess, vec![])
+}
+
+/// [`view`] with what went wrong on the way (`warnings`, only when there is something to say).
+fn view_with(c: &Ctx, sess: &Session, warnings: Vec<String>) -> Result<Resp, Resp> {
     let lens = lens_for(&c.ws, sess)?;
     let states: Vec<_> = sess.groups.iter().map(|g| sess.group_state(&lens, &g.id)).collect();
-    Ok(Json(serde_json::json!({
+    let mut shown = serde_json::json!({
         "key_value": c.key_value,
         "local_models_only": std::env::var_os("PAPERCOMPOSER_LOCAL_MODELS_ONLY").is_some(),
         "chapter": c.scope.chapter_id(),
@@ -403,8 +426,11 @@ fn view(c: &Ctx, sess: &Session) -> Result<Resp, Resp> {
         "material": material::load(&c.ws, &c.dir),
         // 圖表規劃's stand-ins already in the paper (the plan offers 用流程圖做／用繪圖做 on them)
         "stand_ins": pc_core::draft::figures::stand_ins(&c.dir),
-    }))
-    .into_response())
+    });
+    if !warnings.is_empty() {
+        shown["warnings"] = serde_json::json!(warnings);
+    }
+    Ok(Json(shown).into_response())
 }
 
 fn pending_report(c: &Ctx, sess: &Session) -> Vec<pd::ReportEntry> {
@@ -499,6 +525,7 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
                 let res = engine::candidates(&engines(s_r), kv_r, sess_r, lens_r, &items, rec_r, mt_r).await;
                 (piece, res)
             }))
+            // Speed: options are prepared before the author reaches the item, three pieces at once, first batch first.
             .buffered(3);
             while let Some((piece, res)) = tokio::select! {
                 _ = wait_cancel(&mut cancel) => {
@@ -563,6 +590,8 @@ macro_rules! tri {
         }
     };
 }
+
+pub(crate) mod card;
 
 async fn get_draft(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
@@ -748,6 +777,8 @@ async fn store_records(c: &Ctx, files: Vec<(String, Vec<u8>)>) -> Resp {
     if sess.phase < Phase::Record {
         sess.phase = Phase::Record;
     }
+    // a new or changed record file: the card is to be confirmed again
+    card::settle(&c.draft_dir, &mut sess);
     tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
@@ -871,6 +902,7 @@ async fn delete_record(State(s): State<Shared>, AxPath((name, file)): AxPath<(St
     let mut sess = tri!(load(&c.draft_dir));
     sess.records.retain(|r| r.file != file);
     let _ = std::fs::remove_file(c.draft_dir.join(ds::RECORDS_DIR).join(&file));
+    card::settle(&c.draft_dir, &mut sess);
     tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
@@ -911,22 +943,8 @@ async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         return bad("已有同名表格插入文章，請先核對並更換匯入表格的標題");
     }
     sess.engines.insert("record".into(), used);
-    sess.record_summary = r.summary;
-    sess.experiments = r.experiments;
-    sess.timeline = r.timeline;
-    sess.thoughts = r.thoughts;
-    // Tables already put into the paper stay marked; new ones replace the rest.
-    let kept: Vec<ds::ResultTable> = sess.tables.iter().filter(|t| t.inserted).cloned().collect();
-    let mut tables = kept;
-    for mut t in r.tables {
-        if tables.iter().any(|k| k.caption == t.caption) {
-            continue;
-        }
-        t.id = format!("R{}", tables.len() + 1);
-        tables.push(t);
-    }
-    sess.tables = tables;
-    sess.conflicts = r.conflicts;
+    // Use incremental merge on re-runs so user edits and inserted tables are not wiped.
+    pc_core::draft::intake::apply_record_rerun(&mut sess, r, "重新整理");
     // 待補: items follow their tables; `?` in the record becomes a pending item
     let tables = sess.tables.clone();
     pd::rebind_tables(&mut sess.pending, &tables);
@@ -968,6 +986,8 @@ async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         if sess_figures_idle(&c) {
             spawn_figures(&s, &c);
         }
+        // the task marks it only once it has the lock: say it runs now, or the window never looks again
+        sess.figures.get_or_insert_with(Default::default).running = true;
     }
     tri!(view(&c, &sess))
 }
@@ -1260,8 +1280,10 @@ type TurnResult = Result<(dp::TurnReply, ds::EngineUsed), String>;
 type SpecCell = std::sync::Arc<(tokio::sync::OnceCell<TurnResult>, std::time::Instant, std::sync::Mutex<Option<f32>>)>;
 /// Replies asked ahead, by paper and prompt (the prompt holds the session state it was made from:
 /// an edit in between changes it, and the real turn then asks again).
+// Speed: the next question is asked ahead for each likely answer.
 static SPEC: std::sync::Mutex<Vec<(PathBuf, u64, SpecCell)>> = std::sync::Mutex::new(Vec::new());
 /// At most this many speculative calls at once (the options' Opus pieces run beside them).
+// Speed: several of those run at once, a few so the option pieces beside them are not starved.
 static SPEC_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// The model picker's last choice per paper (what a speculative turn runs on).
 static LAST_MODEL: std::sync::Mutex<Vec<(PathBuf, Option<String>)>> = std::sync::Mutex::new(Vec::new());
@@ -1570,6 +1592,7 @@ async fn round_check(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
 /// Check a group's latest answer behind the author's back: grade it into the ledger, and keep the
 /// one follow-up it still needs for the next round (none: the group is done).
 /// At most this many checks at once.
+// Speed: an answer is graded behind the author's back, never while they wait.
 static CHECK_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
 
 fn spawn_check(s: &Shared, c: &Ctx, group: String, mref: Option<String>) {
@@ -2011,7 +2034,10 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
             Ok((mut items, used)) => {
                 for it in items.iter_mut() {
                     if let Some(o) = old.items.iter().find(|o| o.label == it.label) {
-                        it.status = o.status;
+                        // left out for want of data, not by the author: this plan decides again
+                        if !o.warnings.iter().any(|w| w.starts_with(pc_core::draft::figures::NOT_PLANNED)) {
+                            it.status = o.status;
+                        }
                         it.own = o.own.clone();
                         it.chosen = o.chosen.filter(|k| *k < it.options.len());
                         it.author_requested = o.author_requested;
@@ -2027,6 +2053,7 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
         }
         now.figures = Some(plan);
         autofloats::review_plots(&mut now);
+        card::follow_plan(&mut now);
         if !now.claims.is_empty() {
             pc_core::draft::figures::reconcile(&mut now);
         }
@@ -2195,6 +2222,7 @@ async fn discuss_open(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
         let refs = pc_core::draft::material::refs(&c.ws, &c.dir);
         let ref_ptrs: Vec<&pc_core::draft::material::RefInfo> = refs.iter().collect();
         record += &pc_core::draft::material::format_refs_for_prompt(&[], &ref_ptrs);
+        // Speed: the record goes into the prompt cache while the author types.
         let warm = dz::warm_prompt(&c.key_value, &record);
         let s2 = s.clone();
         tokio::spawn(async move {
@@ -2308,9 +2336,12 @@ async fn run_claims(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Re
     let c = tri!(ctx(&s, &name).await);
     // 骨架: the skeleton read in the shapes this step takes
     let sess = reading(tri!(load(&c.draft_dir)));
+    tri!(card::gate(&sess).map_err(bad));
     let lens = tri!(lens_for(&c.ws, &sess));
     let (mat, mtext) = material_of(&c);
-    let (mut claims, used) = tri!(engine::claims(&engines(&s), &c.key_value, &sess, &lens, &mtext).await.map_err(|e| bad(&e)));
+    // the card goes first: a small model's cut takes the end
+    let mtext = card::block(&c.draft_dir, &sess).unwrap_or_default() + &mtext;
+    let (mut claims, used) = tri!(engine::claims(&engines(&s), &c.key_value, &card::prompt_session(&sess), &lens, &mtext).await.map_err(|e| bad(&e)));
     let known = ref_keys(&mat);
     for c in &mut claims {
         c.refs.retain(|k| known.contains(k));
@@ -2540,6 +2571,7 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let c = tri!(ctx(&s, &name).await);
     let sess = tri!(load(&c.draft_dir));
+    tri!(card::gate(&sess).map_err(bad));
     let lens = tri!(lens_for(&c.ws, &sess));
     let only = match (&b.section, &b.comment) {
         (Some(sec), comment) => {
@@ -2559,8 +2591,9 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
         return bad("無法檢查骨架容量，請確認期刊章節字數與個人段落範圍已設定。");
     }
     // Small models retain more of the style context at the head.
-    let style = capacity::guidance(&budgets) + &style_text(&c.ws) + &venue.outline() + &crate::guard::outline_sizes(&ranges) + &metrics::guidance(&c, &sess);
-    let (mut new, used) = tri!(engine::outline(&engines(&s), &c.key_value, &sess, &lens, &style, only, &mtext).await.map_err(|e| bad(&e)));
+    let style = capacity::guidance(&budgets) + &style_text(&c.ws) + &venue.outline() + &crate::guard::outline_sizes(&ranges) + &metrics::guidance(&c, &card::prompt_session(&sess));
+    let mtext = card::block(&c.draft_dir, &sess).unwrap_or_default() + &mtext;
+    let (mut new, used) = tri!(engine::outline(&engines(&s), &c.key_value, &card::prompt_session(&sess), &lens, &style, only, &mtext).await.map_err(|e| bad(&e)));
     if b.strict_capacity {
         tri!(capacity::validate(&budgets, &new).map_err(|e| bad(&e)));
     }
@@ -2655,6 +2688,19 @@ struct ComposeEnv {
     guide: Vec<pc_core::patterns::Pattern>,
     pub engine: Option<EngineChoice>,
     pub model: Option<String>,
+    /// A Results paragraph written from its rule leaves ([`pc_core::draft::rules`]): this prompt
+    /// replaces the usual one (phrases, style notes, the whole record).
+    rules: Option<compose::Prompt>,
+    /// The first answer, already there (the whole section written in one call).
+    first_reply: Option<String>,
+}
+
+impl ComposeEnv {
+    /// Words asked of Results paragraph `k`, by its rules prompt and by the check alike.
+    // One range: the prompt asked one and the check another, and half the replies were rewritten.
+    fn results_length(&self, k: usize) -> (usize, usize) {
+        self.range.map(|r| r.aim(k)).unwrap_or(pc_core::draft::rules::LENGTH)
+    }
 }
 
 /// Load the [`ComposeEnv`] of `section` for `sess`.
@@ -2679,13 +2725,14 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     // used to ask the author with [Author to confirm …] although the record had it
     let is_local_pick = matches!(engine, Some(EngineChoice::Local)) || model.as_deref().is_some_and(|m| m.starts_with("local:"));
     let facts_budget = if is_local_pick { FACTS_CHARS_LOCAL } else { FACTS_CHARS_CLOUD };
-    let facts = dp::record_facts(sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), facts_budget) + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
+    let facts = card::block(&c.draft_dir, sess).unwrap_or_else(|| dp::record_facts(sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), facts_budget))
+        + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
     // the values the record already has: a sentence of only these never waits for a pending result
     let known_values = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX) + &sess.tables.iter().map(|t| t.tsv()).collect::<Vec<_>>().join("\n");
     // Other sections already drafted count as context for the notation checks.
     let other_drafts: Vec<String> = sess.drafts.iter().filter(|d| d.section != section && !stale(d)).map(|d| d.paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
     let (guide, _) = pc_core::patterns::load(&c.ws);
-    ComposeEnv { section: section.to_string(), is_abstract, words, range, guard, venue_extra, notation, check_opt, style, mat, facts, known_values, other_drafts, guide, engine, model }
+    ComposeEnv { section: section.to_string(), is_abstract, words, range, guard, venue_extra, notation, check_opt, style, mat, facts, known_values, other_drafts, guide, engine, model, rules: None, first_reply: None }
 }
 
 /// Runs of words a draft repeats: (the words, true = from a sentence the author published,
@@ -2814,6 +2861,7 @@ impl<T> BoundedBest<T> {
 
 /// LP-4: compact cross-section ledger of factual/numeric claims already stated in earlier sections
 /// so `compose_one` references them concisely instead of repeating full parameter/metric descriptions.
+// Without it a section repeats numbers that another section already stated.
 pub(crate) fn stated_facts_ledger(other_drafts: &[String], current_section: &str) -> String {
     if other_drafts.is_empty() || current_section.eq_ignore_ascii_case("Abstract") {
         return String::new();
@@ -2858,22 +2906,43 @@ pub(crate) fn stated_facts_ledger(other_drafts: &[String], current_section: &str
 /// `earlier` = this section's paragraphs before it; `more` = extra instructions (骨架: the
 /// block's purpose, the links to the paragraphs around it). Returns the paragraph and the
 /// symbols the registry does not have.
-async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &ds::OutlinePara, k: usize, count: usize, earlier: &[String], more: &str) -> Result<(ds::DraftPara, Vec<String>), String> {
-    let section = env.section.as_str();
-    let is_abstract = env.is_abstract;
-    let (min_words, max_words) = env.words;
-    // the guide's sentence structures that fit this paragraph (not the author's voice)
-    let guide_block = pc_core::patterns::block(&pc_core::patterns::select(&env.guide, &pc_core::patterns::Situation { section, function: &p.kind, index: k, count }));
-    let points = if p.en.is_empty() { p.zh.clone() } else { p.en.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n") };
-    // within the section's range, a different slice for each paragraph (no three alike)
-    let (min_words, max_words) = env.range.map(|r| r.aim(k)).unwrap_or((min_words, max_words));
-    // the sentences this section has already said (its other paragraphs, and this one's last draft)
-    let paper = c.dir.to_string_lossy().to_string();
-    let para_key = match c.scope.chapter_id() {
-        Some(cid) => format!("{cid}/{section}/{}", p.id),
-        None => format!("{section}/{}", p.id),
+/// The English the card and the 骨架 hold, for the marks.
+pub(crate) async fn drafted_texts(s: &Shared, name: &str) -> String {
+    let Ok(c) = ctx_scoped(s, name, None).await else { return String::new() };
+    let Ok(sess) = load(&c.draft_dir) else { return String::new() };
+    let mut out: Vec<String> = sess.record_card.iter().flat_map(|r| pc_core::draft::oddwords::card_texts(r)).map(|x| x.1.to_string()).collect();
+    out.extend(sess.skeleton.iter().flat_map(|k| &k.sections).flat_map(|x| &x.blocks).flat_map(|b| &b.paras).map(|p| p.text.clone()));
+    out.join("\n")
+}
+
+/// The name sheet's plain names the author has not confirmed yet, as they may stand in the text:
+/// marked like a coined word, so he keeps or changes each once.
+pub(crate) async fn proposed_names(s: &Shared, name: &str) -> Vec<String> {
+    let Ok(c) = ctx_scoped(s, name, None).await else { return vec![] };
+    let Ok(sess) = load(&c.draft_dir) else { return vec![] };
+    let kept = crate::guard::coined_kept(&c.dir);
+    let names = sess.record_card.iter().flat_map(|r| &r.terms).filter(|t| t.plain && !kept.iter().any(|k| k.eq_ignore_ascii_case(&t.paper)));
+    let capital = |x: &str| {
+        let mut c = x.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     };
-    let seen = pc_core::usage::Usage::load(&c.ws).seen(&paper, &para_key);
+    names.flat_map(|t| [t.paper.clone(), t.many.clone()]).filter(|x| !x.is_empty()).flat_map(|x| [capital(&x), x]).collect()
+}
+
+async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &ds::OutlinePara, k: usize, count: usize, earlier: &[String], more: &str) -> Result<(ds::DraftPara, Vec<String>), String> {
+    let first = compose_once(s, c, sess, env, p, k, count, earlier, more).await?;
+    let words = crate::guard::coined(&c.ws, &c.dir, &first.0.text);
+    if words.is_empty() {
+        return Ok(first);
+    }
+    // returned once with the words named; what is left is kept and marked for the author
+    let more = format!("{more}{}", pc_core::draft::oddwords::coined_note(&words));
+    Ok(compose_once(s, c, sess, env, p, k, count, earlier, &more).await.unwrap_or(first))
+}
+
+/// The points, kind and length one paragraph asks the phrase bank with.
+fn phrase_request(p: &ds::OutlinePara, section: &str, k: usize, count: usize, key_value: &str, turn: u64) -> ComposeRequest {
+    let points = if p.en.is_empty() { p.zh.clone() } else { p.en.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n") };
     let (mapped_fn, kind_hints) = pc_core::retrieve::map_kind(&p.kind);
     let mut tag_hints: Vec<String> = kind_hints.iter().map(|s| s.to_string()).collect();
     for kw in &p.keywords {
@@ -2882,36 +2951,124 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
             tag_hints.push(kw.to_string());
         }
     }
-    let req = ComposeRequest {
+    ComposeRequest {
         points,
         section: bank_section(section).into(),
         function: mapped_fn.map(str::to_string),
-        min_words,
-        max_words,
+        min_words: 0,
+        max_words: 0,
         language: "en".into(),
-        before: earlier.last().cloned(),
+        before: None,
         after: None,
-        key_value: Some(c.key_value.clone()).filter(|k| !k.is_empty()),
+        key_value: Some(key_value.to_string()).filter(|k| !k.is_empty()),
         index: Some(k),
         count: Some(count),
-        // among equally used wordings the paper and the paragraph decide, not "the first one"
-        turn: pc_core::usage::seed(&[&paper, &para_key]),
+        turn,
         tag_hints,
+    }
+}
+
+fn para_key(c: &Ctx, section: &str, id: &str) -> String {
+    match c.scope.chapter_id() {
+        Some(cid) => format!("{cid}/{section}/{id}"),
+        None => format!("{section}/{id}"),
+    }
+}
+
+/// Every paragraph the phrase bank will serve, in paper order (with a confirmed card, Results and
+/// Discussion are written from their rules instead), then the one being written if it is not there.
+fn bank_paragraphs(c: &Ctx, sess: &Session, section: &str, p: &ds::OutlinePara, k: usize, count: usize) -> Vec<(String, ComposeRequest)> {
+    let paper = c.dir.to_string_lossy();
+    let request = |p: &ds::OutlinePara, section: &str, k: usize, count: usize| {
+        let key = para_key(c, section, &p.id);
+        let req = phrase_request(p, section, k, count, &c.key_value, pc_core::usage::seed(&[&paper, &key]));
+        (key, req)
     };
+    let carded = card::confirmed(sess).is_some();
+    let ruled = |section: &str, pending: &[String]| carded && matches!(section, "Results" | "Discussion") && pending.is_empty();
+    let mut out: Vec<(String, ComposeRequest)> = vec![];
+    match sess.skeleton.as_ref().filter(|x| x.exists()) {
+        Some(sk) => {
+            for s in &sk.sections {
+                let name = pc_core::draft::skeleton::old_section(s);
+                let paras: Vec<_> = s.blocks.iter().flat_map(|b| &b.paras).collect();
+                for (i, x) in paras.iter().enumerate().filter(|(_, x)| !ruled(name, &x.pending)) {
+                    out.push(request(&pc_core::draft::skeleton::plan::outline_para(x), name, i, paras.len()));
+                }
+            }
+        }
+        None => {
+            for name in ds::SECTIONS {
+                let paras: Vec<_> = sess.outline.iter().filter(|o| o.section == name).flat_map(|o| &o.paras).collect();
+                for (i, x) in paras.iter().enumerate().filter(|(_, x)| !ruled(name, &x.pending)) {
+                    out.push(request(x, name, i, paras.len()));
+                }
+            }
+        }
+    }
+    let mine = request(p, section, k, count);
+    if !out.iter().any(|x| x.0 == mine.0) {
+        out.push(mine);
+    }
+    out
+}
+
+/// Only retry when paragraph length is severely outside `checks.toml` bounds (>25% over max or
+/// <50% of min). Minor drift outside bounds is recorded in `problems` without spending another LLM call.
+// Without this threshold, a 1-word drift wastes a full rewrite call, while a runaway or stub paragraph slips through.
+fn length_needs_retry(range: Option<lore_notation::punct::ParagraphRange>, n_words: usize) -> bool {
+    let Some(r) = range else { return false };
+    let severe_high = r.bounds.1 + (r.bounds.1 / 4).max(1);
+    let severe_low = r.bounds.0 / 2;
+    n_words > severe_high || (r.bounds.0 > 0 && n_words < severe_low)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn compose_once(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &ds::OutlinePara, k: usize, count: usize, earlier: &[String], more: &str) -> Result<(ds::DraftPara, Vec<String>), String> {
+    // every paragraph, from every route and background job, passes here
+    card::gate(sess)?;
+    let section = env.section.as_str();
+    let is_abstract = env.is_abstract;
+    let (min_words, max_words) = env.words;
+    // the guide's sentence structures that fit this paragraph (not the author's voice)
+    let guide_block = pc_core::patterns::block(&pc_core::patterns::select(&env.guide, &pc_core::patterns::Situation { section, function: &p.kind, index: k, count }));
+    // within the section's range, a different slice for each paragraph (no three alike)
+    let (min_words, max_words) = match &env.rules {
+        // the range the leaf prompt asked for
+        Some(_) => env.range.filter(|_| !is_abstract).map(|r| r.aim(k)).unwrap_or(env.words),
+        None => env.range.map(|r| r.aim(k)).unwrap_or((min_words, max_words)),
+    };
+    // what this section and the other papers have already said (and this paragraph's last draft)
+    let paper = c.dir.to_string_lossy().to_string();
+    let para_key = para_key(c, section, &p.id);
+    let usage = pc_core::usage::Usage::load(&c.ws);
+    let seen = usage.seen(&paper, &para_key);
+    // among equally used wordings the paper and the paragraph decide, not "the first one"
+    let mut req = phrase_request(p, section, k, count, &c.key_value, pc_core::usage::seed(&[&paper, &para_key]));
+    (req.min_words, req.max_words, req.before) = (min_words, max_words, earlier.last().cloned());
+    let plan = bank_paragraphs(c, sess, section, p, k, count);
+    // Speed: worked out from the outline by every call alike, so none waits for another to take its patterns.
+    let taken = usage.taken(&paper, &para_key);
+    let shared = pc_core::usage::Seen { elsewhere: seen.elsewhere.clone(), ..Default::default() };
     let (pts, refs, mut prompt, offered, published) = {
         let l = s.loaded.read().await;
         let Some(prof) = &l.profile else { return Err("profile not loaded".into()) };
         let pts = compose::parse_points(&req.points);
-        let refs = compose::reference_phrases_seen(prof, &req, &pts, &seen);
+        let mut refs = compose::reserve(prof, &plan, &shared).remove(&para_key).unwrap_or_default();
+        refs.retain(|h| !taken.contains(&h.phrase.id));
         // the style notes go in through compose_extra below, not twice
-        let prompt = compose::with_patterns(compose::build_prompt_seen(prof, &req, &pts, &refs, "", &seen), &guide_block);
+        let prompt = match &env.rules {
+            // Without attaching author patterns here, the rules-leaf path drops the author's phrase bank.
+            Some(r) => compose::with_patterns(compose::with_author_patterns(r.clone(), prof, &req, &refs, &seen), &guide_block),
+            None => compose::with_patterns(compose::build_prompt_seen(prof, &req, &pts, &refs, "", &seen), &guide_block),
+        };
         let offered: Vec<String> = compose::offered(prof, &req, &refs, &seen).into_iter().map(|c| c.key).collect();
         // his published sentences: never sent to the model, only compared with what comes back
         let published: Vec<(String, String)> = prof.phrases.iter().filter(|x| !x.example.trim().is_empty()).map(|x| (x.id.clone(), x.example.clone())).collect();
         (pts, refs, prompt, offered, published)
     };
     // Cached relevance-filtered L-Brain cards (when available and not explicitly disabled).
-    let used_cards: Vec<String> = if crate::kb::rag_enabled(&c.ws) {
+    let used_cards: Vec<String> = if env.rules.is_none() && crate::kb::rag_enabled(&c.ws) {
         let kb_query = format!("{} {} {} {}", p.kind, p.zh, p.en.join(" "), p.keywords.join(" "));
         let found = tokio::task::spawn_blocking(move || crate::kb::relevant_cards_for(&kb_query, 8)).await.unwrap_or_default();
         if !found.is_empty() {
@@ -2935,14 +3092,27 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     } else {
         String::new()
     };
+    // Without it drafts carry [Author to confirm] notes into the paper and recite every table cell.
     let quality_guard = "\nDrafting discipline: Never emit editorial meta-commentary or placeholders like \"[Author to confirm...]\", \"to be filled\", \"are planned\", or \"misprint to be replaced\". In Results paragraphs, lead with the key finding and cite \\ref{tab:...}/\\ref{fig:...} rather than reciting every cell of a table verbatim. In Methods paragraphs, include core mathematical equations from the record with symbol definitions.\n";
-    let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line() + quality_guard + &methods_symbol_guard + &ledger_guard;
+    let extra = if env.rules.is_some() {
+        // the journal's requirements hold for a rules paragraph too
+        more.to_string() + &env.venue_extra + &env.guard.rule.prompt_line()
+    } else {
+        dp::compose_extra(p, &card::prompt_session(sess), section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line() + quality_guard + &methods_symbol_guard + &ledger_guard
+    };
+    // the names the paragraph will meet
+    let introduces = is_abstract || !["results", "discussion", "conclusion"].iter().any(|x| section.to_lowercase().starts_with(x));
+    let extra = extra.clone() + &card::confirmed(sess).map(|r| pc_core::draft::names::sheet_line(r, &(prompt.user.clone() + &extra), introduces)).unwrap_or_default();
     let mut feedback = extra.clone();
     let mut tracker: BoundedBest<(ds::DraftPara, Vec<String>, Vec<String>)> = BoundedBest::default();
     let mut err = String::new();
     const MAX_ATTEMPTS: usize = 2;
     for attempt in 0..MAX_ATTEMPTS {
-        let reply = match compose_call_with_retry(s, env, &prompt, &feedback).await {
+        let answer = match env.first_reply.as_ref().filter(|_| attempt == 0) {
+            Some(r) => Ok(r.clone()),
+            None => compose_call_with_retry(s, env, &prompt, &feedback).await,
+        };
+        let reply = match answer {
             Ok(reply) => reply,
             Err(e) if local_truncation(env.model.as_deref(), &e) => {
                 if tracker.best.as_ref().is_some_and(|((blocking, _), _)| *blocking == 0) {
@@ -3049,7 +3219,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 };
                 // Only force a second full LLM call for real structural/blocking defects (not minor
                 // soft warnings or slight length drift), keeping multi-section generation fast and crisp.
-                let severe_length = length.is_some() && n_words > max_words + 45;
+                let severe_length = length_needs_retry(env.range, n_words);
                 let retry_triggers = nc.blocking.len()
                     + usize::from(recap.is_some())
                     + missing_floats.len()
@@ -3155,6 +3325,7 @@ async fn compose_call_with_retry(
 
 /// Checkpoint partial or complete drafted paragraphs for one section into `session.json` so a
 /// transient disconnect never loses already-completed paragraphs.
+// Speed: a cut-off run resumes from the saved paragraphs instead of starting over.
 async fn checkpoint_draft_section(
     draft_dir: &Path,
     section: &str,
@@ -3319,6 +3490,7 @@ async fn run_compose_all(
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let mref = tri!(model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    tri!(card::gate(&tri!(load(&c.draft_dir))).map_err(bad));
     if !has_writing_engine_for(&s, b.engine, mref.as_deref()).await {
         return bad("沒有可用的寫作引擎");
     }
@@ -3412,6 +3584,7 @@ async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQu
     if !ds::SECTIONS.contains(&b.section.as_str()) && !is_abstract {
         return bad("未知的章節");
     }
+    tri!(card::gate(&tri!(load(&c.draft_dir))).map_err(bad));
     if !has_writing_engine_for(&s, b.engine, mref.as_deref()).await {
         return bad("沒有可用的寫作引擎");
     }
@@ -3437,9 +3610,13 @@ struct InsertDraftBody {
 async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<InsertDraftBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let profile = doc_profile(&c);
+    // card tables are laid out before the lock: TeX and a model never hold it
+    let before = tri!(load(&c.draft_dir));
+    let (tables, mut warnings) = table_loop::prepare_for_place(&s, &c, &before).await;
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
-    let profile = doc_profile(&c);
+    tri!(card::gate(&sess).map_err(bad));
     let source = if matches!(profile, pc_core::draft::skeleton::plan::DocProfile::BookChapter { .. }) && sess.skeleton.as_ref().is_some_and(|k| k.exists()) {
         sess.clone()
     } else {
@@ -3452,7 +3629,8 @@ async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, Ax
     if let Some(d) = source.drafts.iter().find(|d| b.section.as_ref().is_none_or(|sec| sec == &d.section) && stale(d)) {
         return bad(&format!("{} {CHANGED_PLAN}", d.section));
     }
-    let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
+    let placed = tri!(topaper::place_prepared(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, b.section.as_deref(), &profile, &tables).map_err(|e| bad(&e)));
+    warnings.extend(placed.notation_warnings.iter().cloned());
     if c.scope.chapter_id().is_none() {
         // Keep pc-refs.bib synchronized with every newly inserted \cite{...} key from the library
         // so compiling (in L-Paper or externally) never produces `[?]` for known library references.
@@ -3465,8 +3643,15 @@ async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, Ax
     for d in sess.drafts.iter_mut().filter(|d| placed.sections.iter().any(|(x, _)| *x == d.section)) {
         d.placed = true;
     }
+    card::keep_recheck(&mut sess, &placed.rechecked, &placed.recheck);
     tri!(save(&c.draft_dir, &sess));
-    tri!(view(&c, &sess))
+    drop(_g);
+    warnings.extend(table_loop::finalize_table_notes(&c.dir, Some(&c.ws)).await);
+    // what the card's findings do not already keep
+    let apart: Vec<String> = warnings.iter().filter(|w| !placed.recheck.iter().any(|f| &f.detail == *w)).cloned().collect();
+    skeleton::note_warnings(&c, &apart).await;
+    let sess = tri!(load(&c.draft_dir));
+    tri!(view_with(&c, &sess, warnings))
 }
 
 // ── Step 8 ──────────────────────────────────────────────
@@ -3732,6 +3917,7 @@ async fn audit_apply(
     let (sess, grouped): (Session, Vec<(String, String, String, Vec<ds::Finding>)>) = {
         let _g = LOCK.lock().await;
         let sess = reading(tri!(load(&c.draft_dir)));
+        tri!(card::gate(&sess).map_err(bad));
         let picked = select_fixable_findings(&sess.audit, &b.ids);
         if picked.is_empty() {
             return Json(serde_json::json!({
@@ -3778,8 +3964,7 @@ async fn audit_apply(
         "properties": { "text": { "type": "string" } },
         "required": ["text"]
     });
-    let raw_record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
-    let facts_clip = dp::record_facts(&sess, &raw_record, FACTS_CHARS_CLOUD);
+    let facts_clip = card::block(&c.draft_dir, &sess).unwrap_or_else(|| dp::record_facts(&sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), FACTS_CHARS_CLOUD));
 
     let venue = topaper::venue_of(&c);
     let style = style_text(&c.ws);
@@ -3842,6 +4027,8 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
         .collect()
         .await;
 
+    // card tables are laid out before the lock: TeX and a model never hold it
+    let (tables, mut warnings) = if b.place { table_loop::prepare_for_place(&s, &c, &sess).await } else { Default::default() };
     let _g = LOCK.lock().await;
     let initial = sess;
     let mut sess = tri!(load(&c.draft_dir));
@@ -3862,6 +4049,8 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
     }
     let mut diffs = Vec::new();
     let mut resolved_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // warnings the card's findings already keep
+    let mut carded: Vec<String> = vec![];
 
     for (pid, sec_title, before, after, fids) in &revised {
         if let Some(k) = sess.skeleton.as_mut() {
@@ -3900,17 +4089,27 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
         if b.place {
             let mut source = reading(sess.clone());
             source.drafts.retain(|d| revised.iter().any(|(_, section, ..)| d.section == *section));
-            tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &venue, &source, None, &doc_profile(&c)).map_err(|e| bad(&e)));
+            let placed = tri!(topaper::place_prepared(&c.dir, &c.draft_dir, Some(&c.ws), &venue, &source, None, &doc_profile(&c), &tables).map_err(|e| bad(&e)));
+            card::save_recheck(&c.draft_dir, &placed.rechecked, &placed.recheck);
+            carded.extend(placed.recheck.iter().map(|f| f.detail.clone()));
+            warnings.extend(placed.notation_warnings);
         }
     }
 
     let remaining = sess.audit.iter().filter(|f| !f.resolved).count();
+    drop(_g);
+    if b.place {
+        warnings.extend(table_loop::finalize_table_notes(&c.dir, Some(&c.ws)).await);
+    }
+    let apart: Vec<String> = warnings.iter().filter(|w| !carded.contains(w)).cloned().collect();
+    skeleton::note_warnings(&c, &apart).await;
     Json(serde_json::json!({
         "applied_paras": diffs.len(),
         "resolved_findings": resolved_count,
         "remaining_unresolved": remaining,
         "diffs": diffs,
         "skipped": skipped,
+        "warnings": warnings,
     }))
     .into_response()
 }
@@ -4116,6 +4315,8 @@ async fn plan_revision(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
         tri!(save(&c.draft_dir, &sess));
         return tri!(view(&c, &sess));
     }
+    // (the code's own number fills above need no model and no card)
+    tri!(card::gate(&sess).map_err(bad));
     let conversation = ds::read_turns_in(&c.draft_dir)
         .iter()
         .filter(|t| t.group == r.group)
@@ -4124,8 +4325,20 @@ async fn plan_revision(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
         .join("\n");
     let summary = sess.group(&r.group).map(|g| format!("\nSummary: {} / {} / {}", g.summary.explain, g.summary.motive, g.summary.conclusion)).unwrap_or_default();
     let (_, mtext) = material_of(&c);
-    let mtext = mtext + &fill.as_ref().map(pd::plan_rule).unwrap_or_default() + &crate::workspace_guard(&s).await.rule.prompt_line();
-    let (mut plan, used) = tri!(engine::revise(&engines(&s), &c.key_value, &sess, &r, &c.dir, &mtext, &style_text(&c.ws), &(conversation + &summary)).await.map_err(|e| bad(&e)));
+    let mtext = card::block(&c.draft_dir, &sess).unwrap_or_default() + &mtext + &fill.as_ref().map(pd::plan_rule).unwrap_or_default() + &crate::workspace_guard(&s).await.rule.prompt_line();
+    let talk = conversation + &summary;
+    let coined = |plan: &pc_core::draft::revise::RevisionPlan| {
+        let text: Vec<&str> = plan.changes.iter().map(|x| x.text.as_str()).collect();
+        crate::guard::coined(&c.ws, &c.dir, &text.join("\n"))
+    };
+    let (mut plan, mut used) = tri!(engine::revise(&engines(&s), &c.key_value, &card::prompt_session(&sess), &r, &c.dir, &mtext, &style_text(&c.ws), &talk).await.map_err(|e| bad(&e)));
+    let words = coined(&plan);
+    if !words.is_empty() {
+        let talk = talk + &pc_core::draft::oddwords::coined_note(&words);
+        if let Ok(again) = engine::revise(&engines(&s), &c.key_value, &card::prompt_session(&sess), &r, &c.dir, &mtext, &style_text(&c.ws), &talk).await {
+            (plan, used) = again;
+        }
+    }
     plan.engine = used.label;
     // the model's rewritten paragraphs keep to the author's punctuation rule (mechanical fixes;
     // what is left is said in the plan). The code's own number fills below are not touched.
@@ -4250,9 +4463,10 @@ struct InsertBody {
 async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, body: Option<Json<InsertBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let c = tri!(ctx(&s, &name).await);
-    let _g = LOCK.lock().await;
+    let lock = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     let Some(t) = sess.tables.iter().find(|t| t.id == id).cloned() else { return bad("沒有這個表格") };
+    let labels_before = crate::existing_labels(&pc_core::paper::load_paper(&c.dir));
     // Match the table to any kept skeleton inventory table item (by record id or caption overlap)
     // that has not already been placed as a real table, so each table gets a unique `\label{tab:...}`.
     let taken_real: Vec<String> = pc_core::paper::load_paper(&c.dir)
@@ -4303,7 +4517,7 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
         style: None,
         label: matched_label,
     };
-    if let Err(e) = add_tables(&c.dir, meta::read_meta(&c.dir).journal.as_deref(), &[spec]) {
+    if let Err(e) = add_tables(&c.dir, meta::read_meta(&c.dir).journal.as_deref(), std::slice::from_ref(&spec)) {
         return bad(&e);
     }
     // pending cells compile in the draft (pending.tex, \input in the preamble)
@@ -4314,7 +4528,25 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
         x.inserted = true;
     }
     tri!(save(&c.draft_dir, &sess));
-    tri!(view(&c, &sess))
+    let mut added: Vec<String> = crate::existing_labels(&pc_core::paper::load_paper(&c.dir)).into_iter().filter(|l| !labels_before.contains(l)).collect();
+    if added.is_empty() {
+        // it took a stand-in's place and label
+        added.extend(spec.label.clone());
+    }
+    drop(lock);
+    // the author's table goes in as asked; it is only checked, without the lock while TeX runs
+    let mut checked = vec![];
+    for label in &added {
+        checked.extend(table_loop::check_manual(&c.dir, &c.ws, label).await);
+    }
+    let _g = LOCK.lock().await;
+    let mut warnings: Vec<String> = checked.iter().filter(|d| d.status != pc_core::table_compliance::DecisionStatus::Passed).flat_map(|d| d.warnings.iter().cloned()).collect();
+    let outcomes: Vec<_> = checked.into_iter().map(|d| (d, true)).collect();
+    warnings.extend(table_loop::keep(&c.dir, &outcomes, None));
+    drop(_g);
+    skeleton::note_warnings(&c, &warnings).await;
+    let sess = tri!(load(&c.draft_dir));
+    tri!(view_with(&c, &sess, warnings))
 }
 
 #[derive(Deserialize, Default)]
@@ -4334,6 +4566,7 @@ async fn run_frontmatter(State(s): State<Shared>, AxPath(name): AxPath<String>, 
         let _g = LOCK.lock().await;
         tri!(load(&c.draft_dir))
     };
+    tri!(card::gate(&sess).map_err(bad));
     let venue = topaper::venue_of(&c);
     match frontmatter::generate_and_apply(&s, &c, &sess, &venue, mref.as_deref(), b.force).await {
         Ok(plan) => Json(plan).into_response(),
@@ -4849,6 +5082,53 @@ mod tests {
         assert!(!is_transient_llm_error(why));
     }
 
+    #[tokio::test]
+    async fn preserves_retry_checkpoint_and_cancel() {
+        let d = tempfile::tempdir().unwrap();
+        let fail = |why: &str| serde_json::json!({ "_when": { "pc-compose-paragraph": [{ "has": "paragraph", "fail": why }] } }).to_string();
+        // a passing fault is tried three times, any other once
+        for (why, calls) in [("connection reset by peer", 3), ("invalid request", 1)] {
+            let s = autofloats::tests::shared(&fail(why));
+            let c = Ctx { dir: d.path().into(), draft_dir: d.path().join("draft"), scope: ds::DraftScope::Paper, ws: d.path().into(), key_value: String::new() };
+            let env = compose_env(&s, &c, &Session::default(), "Results", None, Some("claude:selected".into())).await;
+            let prompt = compose::Prompt { system: String::new(), user: "Write one paragraph.".into() };
+            assert!(compose_call_with_retry(&s, &env, &prompt, "").await.is_err_and(|e| e.contains(why)));
+            assert_eq!(s.llm.mock.as_ref().unwrap().asked.lock().unwrap().len(), calls, "{why}");
+            // a cancel reaches the waiting call, and the next run starts clean
+            let mut rx = cancel_rx(&s, &c.draft_dir);
+            trigger_cancel(&s, &c.draft_dir);
+            tokio::time::timeout(std::time::Duration::from_secs(1), wait_cancel(&mut rx)).await.unwrap();
+            assert!(!*cancel_rx(&s, &c.draft_dir).borrow());
+        }
+    }
+
+    /// The author may still put a record table in by hand, confirmed cards or not.
+    #[tokio::test]
+    async fn preserves_explicit_record_table_insertion() {
+        use pc_core::draft::card::{Card, RecordCard};
+        let ws = tempfile::tempdir().unwrap();
+        let paper = ws.path().join("papers/p1");
+        std::fs::create_dir_all(paper.join("sections")).unwrap();
+        std::fs::write(paper.join("main.tex"), "\\documentclass{article}\n\\begin{document}\n\\input{sections/results}\n\\end{document}\n").unwrap();
+        std::fs::write(paper.join("sections/results.tex"), "\\section{Results}\nThe two methods differ.\n").unwrap();
+        let mut rc = RecordCard { cards: vec![Card { label: "tab:main".into(), kind: "table".into(), caption: "Confirmed card".into(), ..Default::default() }], confirmed: true, ..Default::default() };
+        rc.grids.insert("tab:main".into(), vec![vec!["Method".into(), "Accuracy".into()], vec!["A".into(), "0.91".into()]]);
+        let raw = ds::ResultTable { id: "R1".into(), caption: "Every run of the record".into(), columns: vec!["Method".into(), "Accuracy".into()], rows: vec![vec!["A".into(), "0.11".into()], vec!["B".into(), "0.12".into()]], ..Default::default() };
+        let sess = Session { tables: vec![raw], record_card: Some(rc), ..Default::default() };
+        sess.save_in(&ds::DraftScope::Paper.dir(&paper)).unwrap();
+        let s = autofloats::tests::shared("{}");
+        s.loaded.write().await.workspace = Some(ws.path().to_path_buf());
+        // no TeX here: the check of a hand-inserted table is stood in for
+        table_loop::tests::stand_ins(|_| (200.0, 100.0));
+
+        let resp = insert_table(State(s), AxPath(("p1".into(), "R1".into())), None).await;
+        assert!(resp.status().is_success(), "{:?}", resp.status());
+        let text = std::fs::read_to_string(paper.join("sections/results.tex")).unwrap();
+        assert!(text.contains("Every run of the record") && text.contains("0.11") && text.contains("0.12") && !text.contains("0.91"), "{text}");
+        let after = Session::load_in(&ds::DraftScope::Paper.dir(&paper)).unwrap();
+        assert!(after.tables[0].inserted);
+    }
+
     #[test]
     fn bounded_convergence_keeps_best_and_stops_on_non_decreasing() {
         // Case 1: attempt 1 has 2 violations, attempt 2 regresses to 3 -> stops early and keeps attempt 1.
@@ -4932,5 +5212,18 @@ mod tests {
         let got_math = unwrap_revised_text(math).expect("math preserved");
         assert!(got_math.contains(r"\nu") && got_math.contains(r"\neq") && got_math.contains(r"\nabla"));
         assert!(got_math.contains("below:\n\\begin{itemize}"));
+    }
+
+    #[test]
+    fn length_needs_retry_only_triggers_on_severe_drift_not_one_word_over() {
+        let r = Some(lore_notation::punct::ParagraphRange { target: (100, 140), bounds: (80, 160), sentences: None });
+        assert!(!length_needs_retry(None, 500));
+        assert!(!length_needs_retry(r, 120));
+        // 1 word outside bounds must NOT waste another LLM call (it is still recorded in `problems`).
+        assert!(!length_needs_retry(r, 161));
+        assert!(!length_needs_retry(r, 79));
+        // Severely over (>125% of bounds.1 = 200) or severely under (<50% of bounds.0 = 40) triggers retry.
+        assert!(length_needs_retry(r, 201));
+        assert!(length_needs_retry(r, 39));
     }
 }

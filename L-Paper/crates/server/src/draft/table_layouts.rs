@@ -202,7 +202,9 @@ impl Layout {
         grid: &[Vec<String>],
         label: &str,
         style: &pc_core::textable::Style,
-    ) -> Option<String> {
+        geom: &pc_core::table_layout::DocGeometry,
+        policy: &pc_core::table_compliance::TableTypePolicy,
+    ) -> Option<(String, Vec<String>)> {
         if self.panels.is_empty() || grid.len() < 2 {
             return None;
         }
@@ -210,7 +212,6 @@ impl Layout {
         let mut table = pc_core::textable::from_grid(&data, &self.caption, label, style);
         table.placement = Some("tp".into());
         table.caption_below = false;
-        table.font = Some("footnotesize".into());
         table.stretch = Some("1.18".into());
         table.gaps.fill(None);
         table.colsep = Some("3pt".into());
@@ -226,11 +227,22 @@ impl Layout {
             }
             table.rules[i + 1] = mid.clone();
         }
+        // in points from the paper's sizes: a named size is 7 pt in some classes, under the body's floor
+        let font = pc_core::table_layout::analyze_with(&table, geom, None, policy).font;
+        let body = pc_core::textable::explicit_pt(&font).unwrap_or(policy.body.min_pt);
+        // some classes reset the size inside `tabular`: each column sets it again
+        table.cols = table.cols.iter().map(|c| format!(">{{\\{font}}}{c}")).collect();
+        table.font = Some(font);
+        let note = pc_core::textable::size_command(policy.note.preferred_pt.min(body).max(policy.note.min_pt));
         table.after.push(format!(
-            "\\begin{{tablenotes}}[flushleft]\n\\footnotesize\\item {}\n\\end{{tablenotes}}",
+            "\\begin{{tablenotes}}[flushleft]\n\\{note}\\item {}\n\\end{{tablenotes}}",
             self.note.replace('%', "\\%")
         ));
-        Some(pc_core::textable::render(&table).trim_end().to_string())
+        let mut packages = style.packages.clone();
+        packages.extend(pc_core::textable::needed_packages(&table));
+        packages.sort();
+        packages.dedup();
+        Some((pc_core::textable::render(&table).trim_end().to_string(), packages))
     }
 }
 pub(super) fn lookup(t: &ResultTable) -> Option<Layout> {
@@ -242,6 +254,31 @@ pub(super) fn lookup(t: &ResultTable) -> Option<Layout> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A named size is 7 pt in some classes, under the author's 8 pt floor for a table body.
+    #[test]
+    fn a_private_layout_is_set_in_the_policys_sizes() {
+        let spec: Layout = serde_json::from_value(serde_json::json!({
+            "context":["study"],"required":["Name","Value"],"caption":"Results","note":"Dashes indicate pending data.",
+            "panels":[{"title":"Development","fields":[{"key":"Value","heading":"Score"}]}]
+        }))
+        .unwrap();
+        let style = crate::find_style("springer-nature").unwrap();
+        let grid: Vec<Vec<String>> = [["Name", "Value"], ["A", "0.7"]].iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
+        let geom = pc_core::table_layout::DocGeometry::for_class("sn-jnl");
+        for (rules, body, note) in [("{}", "9pt", "8pt"), (r#"{"body_preferred_pt":8.5,"note_preferred_pt":7.5}"#, "8.5pt", "7.5pt")] {
+            let policy = pc_core::table_compliance::resolve_table_type(&serde_json::from_str(rules).unwrap(), Default::default()).unwrap();
+            let (tex, packages) = spec.render(&grid, "tab:x", &style, &geom, &policy).unwrap();
+            for named in ["\\footnotesize", "\\scriptsize", "\\small\n"] {
+                assert!(!tex.contains(named), "{named} in {tex}");
+            }
+            // the body and, inside `tabular`, every column again; the notes apart
+            assert_eq!(tex.matches(&format!("\\fontsize{{{body}}}")).count(), 3, "{tex}");
+            assert!(tex.contains(&format!("\\fontsize{{{note}}}")) && tex.contains("\\item Dashes"), "{tex}");
+            assert!(packages.contains(&"array".to_string()), "{packages:?}");
+            assert_eq!(pc_core::textable::parse(&tex).map(|t| t.cols.len()), Ok(2), "{tex}");
+        }
+    }
+
     #[test]
     fn panel_projection_never_borrows_a_neighboring_value() {
         let spec:Layout=serde_json::from_value(serde_json::json!({

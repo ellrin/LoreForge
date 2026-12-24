@@ -498,6 +498,7 @@ model = "gemma-4-12b"
 | `pc-draft-plan`、`pc-draft-claims`、`pc-draft-review`、`pc-draft-outline` | 題組、主張、校正、大綱 | Sonnet → 本機 |
 | `pc-draft-record`、`pc-draft-audit`、`pc-draft-revise` | 整理實驗記錄（表格、想法、衝突）、審稿、修訂方案 | Opus → 本機 |
 | `pc-draft-figures` | 圖表規劃 | Opus → Sonnet |
+| `pc-record-card`、`pc-record-card-review` | 公版紀錄：整理、審一次 | 見 `tasks.toml` |
 | `pc-draft-discuss` | 深度討論 | Sonnet |
 | `polish` | 潤飾（lore-polish，L-Slide 共用） | Claude → 本機 |
 
@@ -586,6 +587,9 @@ scripts/            Git hooks
 | PUT | `/api/papers/{name}/draft/topic` `{ reader_accepts, twist, lens? }` | 步驟 1 |
 | POST／DELETE | `/api/papers/{name}/draft/records?file=`、`/draft/records/{file}` | 上傳（本文為檔案）／移除實驗記錄 |
 | POST | `/api/papers/{name}/draft/record` | 整理成實驗清單、時間線、想法、結果表格與衝突（Opus）；PUT `/draft/experiments` 手動修改 |
+| POST | `/api/papers/{name}/draft/card` `{ model? }` | 公版紀錄：背景把記錄檔改寫成論文用語的條目與每張圖表一張卡片，表格數字由程式從記錄的表格照抄（`running`／`failed` 在 `session.record_card`） |
+| PUT | `/api/papers/{name}/draft/card` `{ entries?, cards? }` | 作者修改；程式重新檢查，回到未確認 |
+| POST | `/api/papers/{name}/draft/card/confirm` | 確認。還在整理、還沒整理、記錄檔有變動、有讀不到的格子或手打的數字時拒絕。有公版紀錄而未確認時，排骨架、寫段落、放進論文等一律回「請先確認公版紀錄」；確認後寫作模型只讀公版紀錄，不讀原始記錄 |
 | POST | `/api/papers/{name}/draft/tables/{id}/insert` `{ section? }` | 把記錄整理出的表格插到章節最後（期刊表格樣式） |
 | POST | `/api/papers/{name}/draft/revisions` `{ request, section?, refs?, figure? }` | 新增修訂（建立對話題組；`refs` 加進本篇引用，`figure` 為已上傳的圖檔） |
 | POST | `/api/papers/{name}/draft/revisions/{id}/plan` | 產生修改方案（Opus）；回填且符合預期時由程式做，不叫模型 |

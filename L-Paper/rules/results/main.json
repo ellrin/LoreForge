@@ -1,0 +1,7 @@
+{
+  "order": "Finding with the table or figure reference, the deciding numbers with their spread, analytical reading of what the contrast shows, then the reason when given.",
+  "inputs": ["card", "reason", "neighbours", "definitions", "limits"],
+  "move": "Answer the table's question. Give the finding and deciding numbers briefly, then spend half the paragraph to interpret what the comparison and interval show (never invent a cause if none is given).",
+  "check": "The claim is no stronger than the interval or test allows. The reason is worded as firmly as its basis, no firmer. Table numbers are not all repeated, only those the claim stands on.",
+  "avoid": "Reciting every cell. Pure data recitation without analytical reading. Inventing an external cause that was not given. A closing sentence that would be true in any paper."
+}

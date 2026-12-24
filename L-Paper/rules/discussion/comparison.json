@@ -1,0 +1,7 @@
+{
+  "order": "The phenomenon in a few words, what published work found, why they agree or differ, what that means for use.",
+  "inputs": ["results", "reason", "cites", "neighbours", "limits", "takeaway"],
+  "move": "Set the result beside each cited work, saying of that work only what its title and the author's note support. Cover every point, keeping the author's own view recognisable.",
+  "check": "Name a data, task or method difference before comparing; a limit stands by its claim. Said once. A number names its measure and model in the same clause; pairs keep both sides, else use words.",
+  "avoid": "New numbers. Claiming results align with or echo prior work without comparison numbers from inputs. A finding put into a cited work's mouth. Ungiven causes. Empty transitions."
+}

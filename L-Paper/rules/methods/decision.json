@@ -1,0 +1,7 @@
+{
+  "order": "What was chosen, why for this task, what it buys.",
+  "inputs": ["record", "definitions", "limits", "neighbours"],
+  "move": "State the choice, tie its reason to the data or reading of this task, then what it gains. Give the core equation of a proposed method with every symbol defined.",
+  "check": "The reason is specific to this task and stands in the inputs.",
+  "avoid": "A reason that would fit any study. A wrap-up sentence. A matter of another paragraph. Procedure that does not change how the results are judged."
+}
