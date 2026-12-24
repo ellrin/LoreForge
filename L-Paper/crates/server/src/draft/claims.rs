@@ -127,6 +127,26 @@ struct Read {
     warnings: Vec<String>,
 }
 
+// The abstract and opening can contradict each other even when each fact is true.
+fn pair_context(k: &sk::Skeleton, abstract_text: &str) -> (String, Vec<String>) {
+    let mut context = String::new();
+    let mut repeated = Vec::new();
+    let normalize = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let sentences: Vec<_> = pc_core::text::sentences(abstract_text).into_iter()
+        .filter(|s| s.split_whitespace().count() >= 6).map(|s| (normalize(&s), s)).collect();
+    for p in k.sections.iter().filter(|s| s.role == "introduction").flat_map(|s| &s.blocks).flat_map(|b| &b.paras) {
+        let text = p.text.trim();
+        if text.is_empty() { continue; }
+        context.push_str(&format!("\n{}: {text}", p.id));
+        for sentence in pc_core::text::sentences(text) {
+            if let Some((_, original)) = sentences.iter().find(|(line, _)| *line == normalize(&sentence)) {
+                repeated.push(format!("摘要與前言 {} 整句重複，請核對「{original}」", p.id));
+            }
+        }
+    }
+    (context, repeated)
+}
+
 /// One call over `paras` = (id, text, typed by the author). Err: the check did not run.
 async fn read(s: &Shared, c: &Ctx, sess: &Session, paras: &[(String, String, bool)]) -> Result<Vec<Read>, String> {
     let (Some(lines), Some(card)) = (current(c, sess), crate::draft::card::confirmed(sess)) else { return Err("還沒有各結果的宣稱界線".into()) };
@@ -134,7 +154,17 @@ async fn read(s: &Shared, c: &Ctx, sess: &Session, paras: &[(String, String, boo
     let cited = skeleton::cited_lines(c, &keys);
     let units: Vec<(&str, &str)> = paras.iter().map(|p| (p.0.as_str(), p.1.as_str())).collect();
     // the evidence under the names the text uses
-    let prompt = cl::check_prompt(&nm::renamed(card), &lines, &cited, &nm::left_in(card, &paras.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join("\n")), &units);
+    let mut prompt = cl::check_prompt(&nm::renamed(card), &lines, &cited, &nm::left_in(card, &paras.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join("\n")), &units);
+    if let ([(id, text, _)], Some(k)) = (paras, &sess.skeleton) {
+        if id == "abstract" {
+            let (context, _) = pair_context(k, text);
+            if !context.is_empty() {
+                // Keep prose beyond the evidence delimiter so it cannot authorize a correction.
+                prompt.system += "\nCompare the abstract with the Introduction for the problem, rationale, strategy, primary comparator, contribution and strength of conclusion. Flag actual contradictions in the abstract only, quoting the conflicting paragraph ID in why. Omission for brevity is fine. The Introduction is context only and supplies no evidence for a fix.";
+                prompt.user += &format!("\n## Introduction for comparison only{context}\n");
+            }
+        }
+    }
     let (flags, _) = engine::structured(&engines(s), cl::CHECK_TASK, &prompt, cl::check_schema(), None, cl::parse_flags).await?;
     let rules = s.loaded.read().await.profile.as_ref().map(|p| p.rules.clone()).unwrap_or_default();
     let guard = crate::guard::load(&c.ws, Some(&c.dir), &rules);
@@ -226,7 +256,7 @@ pub(super) async fn check_abstract(s: &Shared, c: &Ctx, para: &mut pc_core::draf
     if crate::draft::card::confirmed(&sess).is_none_or(|x| x.cards.is_empty()) {
         return;
     }
-    let notes = match read(s, c, &sess, &[("abstract".into(), para.text.clone(), false)]).await {
+    let mut notes: Vec<String> = match read(s, c, &sess, &[("abstract".into(), para.text.clone(), false)]).await {
         Ok(found) => found
             .into_iter()
             .flat_map(|r| {
@@ -237,12 +267,32 @@ pub(super) async fn check_abstract(s: &Shared, c: &Ctx, para: &mut pc_core::draf
             .collect(),
         Err(e) => vec![format!("Abstract 沒有做超過證據的檢查：{e}")],
     };
+    if let Some(k) = &sess.skeleton {
+        let (_, repeated) = pair_context(k, &para.text);
+        para.problems.extend(repeated.clone());
+        notes.extend(repeated);
+    }
     keep_warnings(c, notes).await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_abstract_pair_check_names_only_copied_intro_sentences() {
+        let k: sk::Skeleton = serde_json::from_value(serde_json::json!({"sections":[
+            {"id":"s1","role":"introduction","title":"Intro","blocks":[{"id":"b1","paras":[
+                {"id":"p1","text":"The signal can be missed during normal operation."},
+                {"id":"p2","text":"We compared two types of signals."}
+            ]}]},
+            {"id":"s2","role":"results","title":"Results","blocks":[{"id":"b2","paras":[{"id":"p3","text":"Output rose."}]}]}
+        ]})).unwrap();
+        let (context, warnings) = pair_context(&k, "The signal can be missed during normal operation. We compared three types of signals.");
+        assert!(context.contains("p2") && !context.contains("Output rose"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("p1"));
+    }
 
     #[test]
     fn section_warnings_surface_unresolved_claim_marks() {
