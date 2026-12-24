@@ -121,7 +121,15 @@ pub fn leaf(workspace: &Path, path: &str) -> Result<Leaf, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => SHIPPED.iter().find(|s| s.0 == path).map(|s| s.1.to_string()).ok_or_else(|| format!("沒有這份寫作規則：{path}"))?,
         Err(e) => return Err(format!("讀不到寫作規則 {path}：{e}")),
     };
-    serde_json::from_str(&text).map_err(|e| format!("寫作規則 {path}.json 看不懂：{e}"))
+    let mut parsed: Leaf = serde_json::from_str(&text).map_err(|e| format!("寫作規則 {path}.json 看不懂：{e}"))?;
+    // Older workspaces ordered a cause even after the author chose description only.
+    if path == "results/main" {
+        parsed.order = parsed.order.replace("then why it came out so", "then a reason only when supplied");
+        if parsed.how.contains("Explain with a cause specific to this task.") {
+            parsed.how = "Interpret the comparison and uncertainty. Explain a cause only when supplied, at the stated strength.".into();
+        }
+    }
+    Ok(parsed)
 }
 
 /// The leaf of a Results paragraph kind.
@@ -1023,6 +1031,9 @@ const FRAME: &str = "of an academic paper in English, as LaTeX prose. Write figu
 Table~\\ref{...} or Fig.~\\ref{...}, never a typed number. The inputs are the only source of facts. \
 Never write an editorial note or a placeholder such as [Author to confirm], and never mention a figure, table or equation the inputs do not give.";
 
+// A pairwise win was reported as first overall and strata were counted as intervals.
+const SCOPE: &str = "Keep counts with their unit and nesting (groups per model, not a count of intervals). Keep each value with its population, time, resolution, endpoint and comparator. Never calculate totals or differences. A pairwise advantage establishes no overall rank. No cause without a supplied reason.\n";
+
 /// One paragraph's prompt: the root, its leaf and the inputs the leaf names. The reply is
 /// [`crate::compose::reply_schema`]'s.
 pub fn prompt(leaf: &Leaf, root: &Leaf, inputs: &Inputs) -> Prompt {
@@ -1032,6 +1043,7 @@ pub fn prompt(leaf: &Leaf, root: &Leaf, inputs: &Inputs) -> Prompt {
         rule_lines("Every paragraph", root),
         rule_lines("This paragraph", leaf)
     );
+    let system = if matches!(section, "Results" | "Discussion" | "Abstract") { system + SCOPE } else { system };
     Prompt { system, user: body(leaf, inputs, true) }
 }
 
@@ -1045,6 +1057,7 @@ pub fn section_prompt(root: &Leaf, parts: &[(&str, Leaf, Inputs)]) -> Prompt {
             system += &rule_lines(name, leaf);
         }
     }
+    system += SCOPE;
     system += "\nReply with JSON only: one key per paragraph id, its value the paragraph's text.\n";
     let union = |f: fn(&Inputs) -> &Vec<String>, n: Input| {
         let mut out: Vec<String> = vec![];
@@ -1368,6 +1381,25 @@ mod tests {
         // describe only, and nothing answered
         for r in [None, Some(Reason::default())] {
             assert!(prompt(&main, &root, &Inputs { reason: r, ..i.clone() }).user.contains("explain no cause"));
+        }
+    }
+
+    #[test]
+    fn legacy_style_cannot_request_a_cause_after_describe_only() {
+        let ws = tempfile::tempdir().unwrap();
+        let path = ws.path().join("rules/results/main.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let root = leaf(ws.path(), "root").unwrap();
+        let mut old = leaf(ws.path(), "results/main").unwrap();
+        old.order = "Give the reading, then why it came out so.".into();
+        old.how = "Explain with a cause specific to this task.".into();
+        std::fs::write(path, serde_json::to_string(&old).unwrap()).unwrap();
+        let rule = leaf(ws.path(), "results/main").unwrap();
+        let i = Inputs::default();
+        for p in [prompt(&rule, &root, &i), section_prompt(&root, &[("results/main", rule, i)])] {
+            assert!(!p.system.contains("then why it came out so") && !p.system.contains("Explain with a cause"));
+            assert!(p.system.contains("no overall rank") && p.system.contains("groups per model"));
+            assert!(p.user.contains("explain no cause"));
         }
     }
 
