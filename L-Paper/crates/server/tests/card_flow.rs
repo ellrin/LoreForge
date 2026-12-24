@@ -143,10 +143,21 @@ impl Paper {
         panic!("the card was not built");
     }
 
+    // The scripted second review deliberately leaves an exception unresolved.
+    async fn resolve_review(&self) {
+        let refused_card = self.call(M::POST, "/card/confirm", Value::Null).await;
+        assert!(refused(&refused_card, "未處理"), "{refused_card:?}");
+        let mut cards = self.record_card().await["cards"].clone();
+        cards[0]["exceptions"] = json!("Only one test set was available.");
+        let (code, v) = self.call(M::PUT, "/card", json!({ "cards": cards })).await;
+        assert_eq!(code, 200, "{v}");
+    }
+
     async fn confirmed(name: &'static str, extra: Value) -> Paper {
         let p = Paper::new(name, extra);
         p.upload("log.md", LOG).await;
         p.build().await;
+        p.resolve_review().await;
         let (code, v) = p.call(M::POST, "/card/confirm", Value::Null).await;
         assert_eq!(code, 200, "{v}");
         p
@@ -226,6 +237,7 @@ async fn card_flow_confirm() {
         assert!(refused(&r, "請先確認公版紀錄"), "{path}: {r:?}");
     }
 
+    p.resolve_review().await;
     let (code, v) = p.call(M::POST, "/card/confirm", Value::Null).await;
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["session"]["record_card"]["confirmed"], true);
@@ -239,6 +251,7 @@ async fn card_flow_confirm() {
     assert_ne!(v["session"]["record_card"]["confirmed"], true);
     assert!(v["session"]["record_card"]["grids"]["tab:main"].is_null(), "no grid from an unreadable cell: {v}");
     assert!(refused(&p.call(M::POST, "/card/confirm", Value::Null).await, "手打的數字"));
+    assert!(refused(&p.call(M::POST, "/card/confirm", json!({"force":true})).await, "手打的數字"));
     let (code, v) = p.call(M::PUT, "/card", json!({ "cards": good })).await;
     assert_eq!(code, 200, "{v}");
     let (code, v) = p.call(M::POST, "/card/confirm", Value::Null).await;
@@ -250,6 +263,19 @@ async fn card_flow_confirm() {
     assert!(refused(&p.call(M::POST, "/card/confirm", Value::Null).await, "紀錄檔在整理之後有變動"));
     assert!(refused(&p.call(M::POST, "/claims", json!({})).await, "請先確認公版紀錄"));
     p.build().await;
+    p.resolve_review().await;
+    // Same-name uploads are retained separately. The new headings need real coverage.
+    assert!(refused(&p.call(M::POST, "/card/confirm", Value::Null).await, "未處理"));
+    let mut entries = p.record_card().await["entries"].clone();
+    for entry in entries.as_array_mut().unwrap() {
+        let sources = entry["sources"].as_array_mut().unwrap();
+        for source in sources.clone() {
+            sources.push(json!(source.as_str().unwrap().replace("log.md#", "log-2.md#")));
+        }
+    }
+    entries.as_array_mut().unwrap().push(json!({"kind":"population", "text":"All cases were kept.", "sources":["log-2.md#Results"]}));
+    let (code, v) = p.call(M::PUT, "/card", json!({ "entries": entries })).await;
+    assert_eq!(code, 200, "{v}");
     let (code, v) = p.call(M::POST, "/card/confirm", Value::Null).await;
     assert_eq!(code, 200, "{v}");
     // a new file too
@@ -312,7 +338,9 @@ async fn card_flow_recheck() {
     cards[0]["grid"][1][1] = json!("\"測試集\"");
     let (code, v) = p.call(M::PUT, "/card", json!({ "cards": cards })).await;
     assert_eq!(code, 200, "{v}");
-    let (code, v) = p.call(M::POST, "/card/confirm", Value::Null).await;
+    // Only the explicit override on this synthetic invalid cell reaches the placeholder path.
+    assert!(refused(&p.call(M::POST, "/card/confirm", Value::Null).await, "未處理"));
+    let (code, v) = p.call(M::POST, "/card/confirm", json!({"force":true})).await;
     assert_eq!(code, 200, "{v}");
 
     let notes = |card: &Value| -> Vec<Value> { card["findings"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f["detail"].as_str().unwrap().starts_with("正文 ")).collect() };

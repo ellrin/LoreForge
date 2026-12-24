@@ -51,9 +51,9 @@ fn script() -> Value {
     json!({
         "pc-draft-skeleton": [{
             "sections": [
-                { "title": "Introduction", "role": "introduction", "blocks": [
+                { "title": "Methods", "role": "methods", "blocks": [
                     { "key": "k1", "title": "問題與缺口", "purpose": "讀者接受小資料是常態", "of": "", "paras": [
-                        { "key": "x1", "kind": "Intro turn", "say": "小資料是常態", "points": [], "link_prev": "", "link_next": "引出缺口", "floats": [], "cites": [], "sources": [], "pending": [], "answers": [] } ] } ] },
+                        { "key": "x1", "kind": "Methods routine", "say": "小資料是常態", "points": [], "link_prev": "", "link_next": "引出缺口", "floats": [], "cites": [], "sources": [], "pending": [], "answers": [] } ] } ] },
                 { "title": "Results", "role": "results", "blocks": [
                     { "key": "k2", "title": "解釋表 1", "purpose": "A 最好", "of": "", "paras": [
                         { "key": "x2", "kind": "Results key result", "say": "A 對 B", "points": ["A 0.91，B 0.87"], "link_prev": "", "link_next": "接 B 對 C", "floats": ["tab:main", "fig:size"], "cites": [], "sources": ["E1", "E99"], "pending": [], "answers": [] },
@@ -181,7 +181,8 @@ async fn skeleton_routes_end_to_end() {
     assert_eq!(para(&v, "p1")["state"], "outline");
     assert_eq!(v["sections"][2]["blocks"][0]["of"], "b2");
     let threads: Vec<(&str, &str)> = v["threads"].as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap(), t["anchor"].as_str().unwrap())).collect();
-    assert_eq!(threads, [("q1", "p3"), ("q2", "p4"), ("q3", "p2")]);
+    assert_eq!(threads, [("q1", "p3"), ("q2", "p4"), ("q3", "p2"), ("q4", "p2")]);
+    assert!(v["threads"][3]["conclusion"].as_str().unwrap().contains("E99"));
     assert_eq!(v["next"], "q1");
     let (code, _) = call(&http, M::POST, url("/plan"), json!({})).await;
     assert_eq!(code, 400, "a skeleton exists: only redo replaces it");
@@ -234,29 +235,29 @@ async fn skeleton_routes_end_to_end() {
     assert_eq!((p3["busy"].clone(), p3["state"].clone(), p3["reason"].clone()), (Value::Null, json!("points"), json!("放到討論")), "the move made meanwhile stays");
     assert_eq!(v["sections"][2]["blocks"][0]["paras"][0]["id"], "p3");
     let ids: Vec<&str> = v["threads"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-    assert_eq!(&ids[..4], ["q1", "q2", "q4", "q3"], "the follow-up after the question shown now");
+    assert_eq!(&ids[..4], ["q1", "q2", "q5", "q3"], "the follow-up after the question shown now");
     assert_eq!(v["next"], "q2");
     let sess: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("draft/session.json")).unwrap()).unwrap();
     assert_eq!(sess["writing_notes"][0]["group"], "p3", "寫法筆記 on that paragraph");
     // skip; then "not yet": recorded as said, no follow-up
     let (_, v) = call(&http, M::POST, url("/answer"), json!({ "thread": "q2", "skip": true })).await;
-    assert_eq!(v["next"], "q4");
+    assert_eq!(v["next"], "q5");
     let (code, _) = call(&http, M::POST, url("/answer"), json!({ "thread": "q2", "text": "x" })).await;
     assert_eq!(code, 400, "answered already");
     let (_, v) = call(&http, M::POST, url("/answer"), json!({ "thread": "q3", "text": "還沒有做外部驗證" })).await;
-    assert_eq!(v["next"], "q4");
+    assert_eq!(v["next"], "q5");
     let v = until(&http, url(""), |v| v["threads"].as_array().unwrap().iter().any(|t| t["id"] == "q3" && t["status"] == "done")).await;
     assert_eq!(para(&v, "p2")["points"][1]["text"], "還沒有做外部驗證");
     assert_eq!(v["threads"].as_array().unwrap().len(), ids.len(), "no follow-up after no");
     // an answer whose paragraph is removed before the fill-in lands: dropped, the thread closes
-    let (_, v) = call(&http, M::POST, url("/answer"), json!({ "thread": "q4", "text": "內部" })).await;
+    let (_, v) = call(&http, M::POST, url("/answer"), json!({ "thread": "q5", "text": "內部" })).await;
     let before_points: Vec<Value> = v["sections"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_array().unwrap()).flat_map(|b| b["paras"].as_array().unwrap()).filter(|p| p["id"] != "p3").map(|p| p["points"].clone()).collect();
     let (code, _) = call(&http, M::POST, url("/ops"), json!({ "ops": [{ "op": "remove", "id": "p3" }] })).await;
     assert_eq!(code, 200);
-    let v = until(&http, url(""), |v| v["threads"].as_array().unwrap().iter().any(|t| t["id"] == "q4" && t["status"] == "done")).await;
+    let v = until(&http, url(""), |v| v["threads"].as_array().unwrap().iter().any(|t| t["id"] == "q5" && t["status"] == "done")).await;
     let after_points: Vec<Value> = v["sections"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_array().unwrap()).flat_map(|b| b["paras"].as_array().unwrap()).map(|p| p["points"].clone()).collect();
     assert_eq!(after_points, before_points, "the fill-in went nowhere");
-    assert_eq!(v["threads"].as_array().unwrap().iter().find(|t| t["id"] == "q4").unwrap()["anchor"], "b3");
+    assert_eq!(v["threads"].as_array().unwrap().iter().find(|t| t["id"] == "q5").unwrap()["anchor"], "b3");
     let (_, v) = call(&http, M::POST, url("/ops"), json!({ "ops": [{ "op": "undo" }] })).await;
     assert!(order(&v).contains(&"p3".to_string()));
     // an unasked remark on a block
@@ -354,7 +355,7 @@ async fn skeleton_routes_end_to_end() {
     let (code, _) = call(&http, M::POST, url("/place"), json!({})).await;
     assert_eq!(code, 200);
     let all: String = std::fs::read_dir(dir.join("sections")).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
-    assert!(all.contains("so the gain does not depend"), "the refined Introduction paragraph: {all}");
+    assert!(all.contains("so the gain does not depend"), "the refined Methods paragraph: {all}");
     let main = std::fs::read_to_string(dir.join("main.tex")).unwrap();
     assert!(main.contains("Method A reached"), "the abstract went in too: {main}");
 

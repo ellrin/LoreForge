@@ -86,11 +86,14 @@ async fn skeleton_flow_with_scripted_models() {
     assert_eq!(ps.len(), 10);
     assert!(ps.iter().all(|p| p["floats"].as_array().unwrap().iter().all(|f| f != "fig:overview")), "a label not kept is dropped");
     assert_eq!(ps.iter().filter(|p| p["state"] == "points").count(), 5, "the record's points seeded");
-    assert_eq!(v["threads"].as_array().unwrap().len(), 4);
+    // Unknown figure IDs are surfaced as closed warning threads alongside questions.
+    assert_eq!(v["threads"].as_array().unwrap().len(), 5);
+    assert_eq!(v["threads"][4]["status"], "done");
+    assert!(v["threads"][4]["conclusion"].as_str().unwrap().contains("fig:overview"));
     assert_eq!(v["next"], "q1");
 
     // three answers, each folded in before the next
-    for (k, (thread, body)) in [("q1", json!({ "thread": "q1", "picked": ["o1"] })), ("q2", json!({ "thread": "q2", "picked": ["o1"], "text": "外部只當驗證" })), ("q5", json!({ "thread": "q5", "picked": ["o1"] }))].into_iter().enumerate() {
+    for (k, (thread, body)) in [("q1", json!({ "thread": "q1", "picked": ["o1"] })), ("q2", json!({ "thread": "q2", "picked": ["o1"], "text": "外部只當驗證" })), ("q6", json!({ "thread": "q6", "picked": ["o1"] }))].into_iter().enumerate() {
         let (code, v) = call(&http, M::POST, url("/answer"), body).await;
         assert_eq!(code, 200, "{k}: {v}");
         let v = until(&http, url(""), |v| v["threads"].as_array().unwrap().iter().any(|t| t["id"] == thread && t["status"] == "done")).await;
@@ -101,7 +104,7 @@ async fn skeleton_flow_with_scripted_models() {
         if thread == "q2" {
             // the follow-up the answer opened comes after the question shown now
             let ids: Vec<&str> = v["threads"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-            assert_eq!(ids, ["q1", "q2", "q3", "q5", "q4"], "{v}");
+            assert_eq!(ids, ["q1", "q2", "q3", "q6", "q4", "q5"], "{v}");
             assert_eq!(v["next"], "q3");
         }
     }

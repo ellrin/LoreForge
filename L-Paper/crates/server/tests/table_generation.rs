@@ -21,7 +21,7 @@ const CLEAN: &str = "The gizmo plan behind Table~\\ref{tab:kept} was fixed.";
 const WRITTEN: &str = "95\\% percentile bootstrap with 1000 patient resamples.";
 
 /// The Methods of a paper whose writer introduces its short names only when asked again.
-const INTRODUCED: &str = "Networks started from pretraining on public wug scans (Dax net) or GizmoSet (Toma net).";
+const DESCRIPTIONS: &str = "We compared a model pretrained on public wug scans and a model initialized on GizmoSet. The comparison was intended to isolate the effect of initialisation.";
 
 struct Server {
     base: String,
@@ -46,12 +46,14 @@ fn script() -> Value {
     let short = |i: usize, name: &str| json!({"index": i, "short": name, "definition": ""});
     let proposal = json!({"headings": [], "rows": [short(1, "Zorp"), short(2, "Wug"), short(3, "Blicket")], "groups": [], "move_columns": [], "blocks": []});
     let written = |text: &str| json!({"sentences": [{"text": text, "phrase_id": null}]});
+    // The mock abstract must not cite another test paper's table.
+    let abstract_text = (1..=12).map(|i| format!("The evaluation of group {i} included a comparison of the methods in the test sample.")).collect::<Vec<_>>().join(" ");
     json!({"_when": {
         "pc-compose-paragraph": [
+            {"has": "This is the ABSTRACT", "reply": written(&abstract_text)},
             {"has": format!("{CLEAN}\n>>>"), "reply": written("The gizmo plan behind Table~\\ref{tab:kept} was fixed and reviewed.")},
             {"has": "stand under a table now", "reply": written(STATED)},
-            {"has": "was not introduced", "reply": written(INTRODUCED)},
-            {"has": "introduces these short names", "reply": written("Two networks were compared.")},
+            {"has": "introduces these short names", "reply": written(DESCRIPTIONS)},
             {"has": "Gizmo statistics", "reply": written(CLEAN)},
             {"has": "", "reply": written("Table~\\ref{tab:notes} shows the measures.")},
         ],
@@ -175,7 +177,17 @@ impl Paper {
     async fn export(&self) -> Value {
         let (code, v) = call(M::POST, &format!("/api/papers/{}/export", self.name), json!({ "kind": "pdf" })).await;
         assert_eq!(code, 200, "{v}");
-        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["errors"], json!([]), "{v}");
+        assert!(v["pages"].as_u64().unwrap_or(0) > 0 && self.dir.join(v["file"].as_str().unwrap()).is_file(), "{v}");
+        assert_eq!(v["undefined_cites"], json!([]), "{v}");
+        assert_eq!(v["undefined_refs"], json!([]), "{v}");
+        if self.name == "notes" {
+            // Short scripted prose must fail the length gate even when the PDF exists.
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(v["warnings"].to_string().contains("length"), "{v}");
+        } else {
+            assert_eq!(v["ok"], true, "{v}");
+        }
         v
     }
 }
@@ -272,7 +284,7 @@ async fn write_all(name: &str) {
 }
 
 /// The short names the Results use go into the first brief of the models paragraph, which is checked as
-/// soon as it is written and written once more; then the table need not spell them out.
+/// as soon as it is written; then the table need not spell them out.
 #[tokio::test(flavor = "multi_thread")]
 async fn shared_names_enter_initial_models_brief() {
     let p = Paper::new("brief", "briefed", ["Dax net", "Toma net", "Blicket"]);
@@ -291,12 +303,12 @@ async fn shared_names_enter_initial_models_brief() {
     let (_, log) = call(M::GET, "/api/draft/mock-asked", Value::Null).await;
     let log: Vec<(String, String)> = serde_json::from_value(log).unwrap();
     let briefs: Vec<&String> = log.iter().filter(|(task, prompt)| task == "pc-compose-paragraph" && prompt.contains("introduces these short names")).map(|(_, prompt)| prompt).collect();
-    assert_eq!(briefs.len(), 2, "written once, and once more: {briefs:?}");
+    assert_eq!(briefs.len(), 1, "adding names must not regenerate the paragraph: {briefs:?}");
     assert!(briefs[0].contains("name = Dax net; what it is = model pretrained on public wug scans") && briefs[0].contains("name = Toma net") && !briefs[0].contains("was not introduced"), "{}", briefs[0]);
     assert!(!briefs.iter().any(|b| b.contains("stand under a table now")), "no hand-over for a shared name");
     p.place().await;
     let methods = std::fs::read_to_string(p.dir.join("sections/methods.tex")).unwrap();
-    assert!(methods.contains("(Dax net)"), "{methods}");
+    assert!(methods.contains("(Dax net)") && methods.contains("(Toma net)") && methods.contains("was intended to isolate"), "{methods}");
     let results = p.results();
     assert!(results.contains("\\label{tab:brief}") && results.contains("Toma net") && !results.contains("wug scans"), "{results}");
 }
