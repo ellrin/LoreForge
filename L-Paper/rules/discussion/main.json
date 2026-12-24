@@ -1,7 +1,7 @@
 {
-  "order": "The phenomenon, then why it came out so, then what it means for use.",
+  "order": "The phenomenon, then a reason only when supplied, then what it means for use.",
   "inputs": ["results", "reason", "cites", "neighbours", "limits", "takeaway"],
-  "move": "Explain the result by the author's reason, a cause specific to this task, tied to how images are read if it comes from that. Cover every point and keep the author's view. Serve the take-home unsaid.",
+  "move": "Explain what the comparison establishes. Give a reason only when supplied, keeping conjectures tentative. Cover every point and keep the author's view. Serve the take-home unsaid.",
   "check": "Claim strength fits the interval; a limit stands by its claim. No intervals called back. A number names its measure and model in the same clause; pairs keep both sides, else use words.",
   "avoid": "New numbers. Retelling Results or full Result numbers. Linking a general conjecture as cause of another metric. Unverified formulas. Ungiven causes. Unsupported claims. Empty transitions."
 }

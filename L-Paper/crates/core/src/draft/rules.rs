@@ -123,10 +123,13 @@ pub fn leaf(workspace: &Path, path: &str) -> Result<Leaf, String> {
     };
     let mut parsed: Leaf = serde_json::from_str(&text).map_err(|e| format!("寫作規則 {path}.json 看不懂：{e}"))?;
     // Older workspaces ordered a cause even after the author chose description only.
-    if path == "results/main" {
+    if matches!(path, "results/main" | "discussion/main") {
         parsed.order = parsed.order.replace("then why it came out so", "then a reason only when supplied");
-        if parsed.how.contains("Explain with a cause specific to this task.") {
-            parsed.how = "Interpret the comparison and uncertainty. Explain a cause only when supplied, at the stated strength.".into();
+        parsed.how = parsed.how.replace("Explain with a cause specific to this task.",
+            "Interpret the comparison and uncertainty. Explain a cause only when supplied, at the stated strength.");
+        if path == "discussion/main" {
+            parsed.how = parsed.how.replace("Explain the result by the author's reason, a cause specific to this task, tied to how images are read if it comes from that.",
+                "Explain what the comparison establishes. Give a reason only when supplied, keeping conjectures tentative.");
         }
     }
     Ok(parsed)
@@ -1487,6 +1490,24 @@ mod tests {
             assert!(p.system.contains("same resolution") && p.system.contains("If matching is unknown"));
             assert!(p.user.contains("explain no cause"));
         }
+    }
+
+    #[test]
+    fn discussion_allows_uncertainty_without_an_author_reason() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = ws.path().join("rules/discussion");
+        let root = leaf(ws.path(), "root").unwrap();
+        let mut old = leaf(ws.path(), "discussion/main").unwrap();
+        assert!(old.how.contains("only when supplied"));
+        old.order = "The phenomenon, then why it came out so, then what it means for use.".into();
+        old.how = "Explain the result by the author's reason, a cause specific to this task, tied to how images are read if it comes from that. Keep this local instruction.".into();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.json"), serde_json::to_string(&old).unwrap()).unwrap();
+        let rule = leaf(ws.path(), "discussion/main").unwrap();
+        let input = Inputs { section: "Discussion", ..Default::default() };
+        let shown = prompt(&rule, &root, &input).system;
+        assert!(!shown.contains("then why it came out so") && !shown.contains("a cause specific to this task"));
+        assert!(shown.contains("only when supplied") && shown.contains("Keep this local instruction."));
     }
 
     #[test]
