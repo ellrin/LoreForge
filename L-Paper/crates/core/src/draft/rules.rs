@@ -44,6 +44,11 @@ const SHIPPED: &[(&str, &str)] = &[
     // Sent the whole card and style files, these chapters carried lab words, early results and five matters in a paragraph.
     ("common", include_str!("../../../../rules/common.json")),
     // Without the order the Introduction opens generically and gives results before the Results.
+    // Treating every opening as a turn repeatedly forced a percentage and a stock contrast.
+    ("introduction/background", include_str!("../../../../rules/introduction/background.json")),
+    ("introduction/design", include_str!("../../../../rules/introduction/design.json")),
+    // A literature comparison needs an axis of comparison, not another proposal.
+    ("related", include_str!("../../../../rules/related.json")),
     ("introduction/turn", include_str!("../../../../rules/introduction/turn.json")),
     ("introduction/origin", include_str!("../../../../rules/introduction/origin.json")),
     // Without a closing thesis with its reason the reader cannot tell what the paper holds.
@@ -556,7 +561,12 @@ pub fn chapter_leaf(role: &str, kind: &str, heading: &str, last: bool) -> Option
     let (kind, heading) = (kind.to_lowercase(), heading.to_lowercase());
     Some(match role {
         "introduction" if last => "introduction/aim",
-        "introduction" | "related" => if kind.contains("origin") || role == "related" { "introduction/origin" } else { "introduction/turn" },
+        "related" => "related",
+        "introduction" if kind.contains("comparison") || kind.contains("related") => "related",
+        "introduction" if kind.contains("origin") => "introduction/origin",
+        "introduction" if kind.contains("design") => "introduction/design",
+        "introduction" if kind.contains("turn") || kind.contains("gap") => "introduction/turn",
+        "introduction" => "introduction/background",
         "methods" if kind.contains("decision") || kind.contains("insight") => "methods/decision",
         "methods" if ["statist", "evaluat", "metric", "analysis"].iter().any(|w| heading.contains(w)) => "methods/evaluation",
         "methods" => "methods/routine",
@@ -689,7 +699,12 @@ fn framed(k: &Skeleton, p: &Para, section: &'static str, takeaway: &str) -> Inpu
 pub fn gather_introduction(rc: &RecordCard, k: &Skeleton, p: &Para, refs: Vec<String>, takeaway: &str, thesis: &str) -> Inputs {
     static DESIGN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)question|\baim|objective|workflow|primary (?:matched )?comparison").expect("pattern"));
     let record = rc.entries.iter().filter(|e| e.kind == "method").flat_map(|e| crate::text::sentences(&e.text)).filter(|s| DESIGN.is_match(s)).filter_map(|s| reader_fact(&s)).take(3).collect();
-    Inputs { refs, record, thesis: thesis.trim().to_string(), length: (115, 165), ..framed(k, p, "Introduction", takeaway) }
+    let section = if k.section_of(&p.id).is_some_and(|s| s.role == "related") { "Related Work" } else { "Introduction" };
+    let mut inputs = Inputs { refs, record, thesis: thesis.trim().to_string(), length: (115, 165), ..framed(k, p, section, takeaway) };
+    if let Some(b) = k.block_of(&p.id).filter(|b| !b.purpose.trim().is_empty()) {
+        inputs.say.push_str(&format!("\nPurpose of this block (context only): {}", b.purpose));
+    }
+    inputs
 }
 
 /// A Methods paragraph: its points, its share of the record ([`share_methods`]), the measures of
@@ -937,6 +952,10 @@ fn body(leaf: &Leaf, i: &Inputs, shared: bool) -> String {
     } else if !i.cites.is_empty() {
         x += &format!("Cite: {}\n", i.cites.iter().map(|k| format!("\\cite{{{k}}}")).collect::<Vec<_>>().join(", "));
     }
+    // A bibliography key or method paper alone cannot establish a finding or the study protocol.
+    if matches!(i.section, "Introduction" | "Related Work") && (!i.refs.is_empty() || !i.cites.is_empty()) {
+        x += "Use only findings supported by the cited notes. A title or key alone supports no result. Do not infer that this study used a cited method. Omit unsupported details.\n";
+    }
     if has(Input::Results) && !i.results.is_empty() {
         x += "\nResults this paragraph interprets (call each back in a few words, they are already reported):\n";
         for (line, why) in &i.results {
@@ -957,7 +976,7 @@ fn body(leaf: &Leaf, i: &Inputs, shared: bool) -> String {
         x += &format!("\nClaims of the written paper, one line each:\n- {}\n", i.claims.join("\n- "));
     }
     if has(Input::Thesis) && !i.thesis.is_empty() {
-        x += &format!("\nThe paper's thesis (say it in English as the closing sentence, with its reason or what it means for the reader from the take-home message, no stronger than the evidence, without numbers): {}\n", i.thesis);
+        x += &format!("\nThe paper's thesis (say it in English as the closing sentence, showing how the design answers the gap, without numbers or advice. Treat this note as direction only, bounded by the evidence): {}\n", i.thesis);
     }
     if has(Input::Card) && !i.card.is_empty() {
         x += &format!("\nCard:\n{}", i.card);
@@ -1502,12 +1521,37 @@ mod tests {
     }
 
     #[test]
+    fn intro_builds_one_argument_and_related_work_does_not_announce_our_study() {
+        let (rc, mut k) = study();
+        let ws = tempfile::tempdir().unwrap();
+        let root = leaf(ws.path(), "common").unwrap();
+        for (kind, name) in [("Exposition", "background"), ("Intro origin", "origin"), ("Intro turn", "turn"), ("Intro design", "design")] {
+            let path = chapter_leaf("introduction", kind, "", false).unwrap();
+            assert_eq!(path, format!("introduction/{name}"));
+            let rule = leaf(ws.path(), path).unwrap();
+            let i = gather_introduction(&rc, &k, k.para("i1").unwrap(), vec![], "FORCED_ADVICE", "THESIS");
+            let p = prompt(&rule, &root, &i);
+            assert!(!p.system.contains("exact percentage") && !p.system.contains("turn on However"));
+            assert!(!p.user.contains("FORCED_ADVICE") && !p.user.contains("THESIS"));
+            assert!(p.user.contains("A title or key alone supports no result"));
+            assert_eq!(chapter_leaf("introduction", kind, "", true), Some("introduction/aim"));
+        }
+        k.sections[0].role = "related".into();
+        let path = chapter_leaf("related", "Intro origin", "", true).unwrap();
+        let i = gather_introduction(&rc, &k, k.para("i1").unwrap(), vec![], "", "THESIS");
+        let p = prompt(&leaf(ws.path(), path).unwrap(), &root, &i);
+        assert!(p.system.contains("Related Work") && p.system.contains("same question"));
+        assert!(!p.user.contains("THESIS") && !p.user.contains("RECORD_FINDING"));
+        assert_eq!(chapter_leaf("introduction", "Intro comparison", "", false), Some(path));
+    }
+
+    #[test]
     fn every_carried_rule_stands_in_a_leaf() {
         let ws = tempfile::tempdir().unwrap();
         for (path, rules) in [
             ("common", &["Cover every point", "One term per concept", "Past tense", "Spell out an abbreviation", "Coined compound", "Praise words", "true of any paper", "Seeds", "This and That", "unit and sample size"][..]),
-            ("introduction/turn", &["concrete situation with a cited number", "accepted fact, however the difficulty, why accepted practice falls short here, what is therefore needed", "generic textbook opening", "denominator"]),
-            ("introduction/origin", &["the twist, the proposal in one sentence"]),
+            ("introduction/turn", &["concrete difficulty", "why accepted practice falls short here", "only when relevant", "generic textbook opening", "denominator"]),
+            ("introduction/origin", &["why the strategy is plausible"]),
             ("introduction/aim", &["ending on the paper's thesis", "specific, supportable sentence of what the paper holds and why", "never a question or a topic announcement", "Result numbers", "I think"]),
             ("methods/routine", &["data, reference standard, models, training, evaluation, statistics", "Facts only", "exact names of test, model and data", "A wrap-up sentence", "statistical analyses were carried out"]),
             ("methods/decision", &["why for this task, what it buys", "core equation", "every symbol defined"]),

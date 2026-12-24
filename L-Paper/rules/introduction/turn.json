@@ -1,7 +1,7 @@
 {
-  "order": "A concrete situation with a cited number, the accepted fact, however the difficulty, why accepted practice falls short here, what is therefore needed.",
-  "inputs": ["cites", "neighbours", "takeaway"],
-  "move": "Open on the setting and its burden as a cited work's note gives it, exact percentage and denominator, then turn on However to the difficulty of this task.",
-  "check": "A patient count is written only with what was found in them. A note with no finding earns no sentence, add its key to another. The last sentence makes the next step necessary.",
-  "avoid": "A generic textbook opening. Any result of this study. A number without its meaning. A claim a note does not support. A caution of a note written as text."
+  "order": "Move from the accepted practice to a concrete difficulty. Explain why accepted practice falls short here.",
+  "inputs": ["cites", "neighbours"],
+  "move": "Identify the assumption left untested and the question it raises. Let that question lead to the next step.",
+  "check": "Use a cited number only when relevant. Preserve its denominator, population and meaning. Report only what the note supports.",
+  "avoid": "A generic textbook opening. A routine However. A new opening for each paragraph. Results of this study."
 }

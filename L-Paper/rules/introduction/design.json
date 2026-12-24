@@ -1,0 +1,7 @@
+{
+  "order": "Take one remaining uncertainty and explain the comparison needed to resolve it.",
+  "inputs": ["cites", "neighbours", "record"],
+  "move": "Name the comparator and what is held constant when documented. Explain what another reference adds.",
+  "check": "Separate the primary question from secondary context and exploratory checks. Leave procedural detail for Methods.",
+  "avoid": "Reporting findings, repeating the aim, deployment advice or unsupported causal claims."
+}

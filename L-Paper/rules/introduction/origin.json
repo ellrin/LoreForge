@@ -1,7 +1,7 @@
 {
-  "order": "The prior work or observation that raised the idea, what readers accept, the twist, the proposal in one sentence.",
-  "inputs": ["cites", "neighbours", "takeaway"],
-  "move": "Say of each cited work only what its note supports, then turn on the twist that leaves the question open.",
-  "check": "A patient count is written only with what was found in them. A note with no finding earns no sentence, add its key to another. The paragraph adds to the one before.",
-  "avoid": "Any result of this study. A list of works with no point. A claim a note does not support. A caution of a note written as text."
+  "order": "Trace the idea to a concrete observation or earlier finding.",
+  "inputs": ["cites", "neighbours"],
+  "move": "Show why the strategy is plausible in this setting and what it would have to achieve.",
+  "check": "A cited finding supports only what was actually measured. Connect each choice to the difficulty it addresses.",
+  "avoid": "A catalogue of papers. An invented motive. A full proposal repeated in every paragraph. Results of this study."
 }

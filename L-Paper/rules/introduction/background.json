@@ -1,0 +1,7 @@
+{
+  "order": "Start with the concrete task, resources or practice. Identify what the reader still needs to understand.",
+  "inputs": ["cites", "neighbours"],
+  "move": "Expand the motivation with a relevant observation or cited finding. Build on the preceding paragraph.",
+  "check": "Name what was measured and in whom. Include a percentage only with its denominator and only when it matters.",
+  "avoid": "Generic openings, forced statistics, a repeated study aim, results of this study."
+}
