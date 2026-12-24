@@ -2877,6 +2877,7 @@ fn evidence_notes(c: &Ctx, sess: &Session, k: &Skeleton, p: &sk::Para, already: 
     more += &claims::for_para(c, sess, k, id);
     if let Some(card) = super::card::confirmed(sess) {
         let ids = sk::collect_evidence_ids(p);
+        let names = nm::Renamer::of(card);
         for e in &card.entries {
             if !ids.contains(&e.evidence_id()) || (!e.paras.is_empty() && !e.paras.contains(&p.id)) { continue; }
             let role = k.section_of(id).map(|s| s.role.as_str()).unwrap_or("");
@@ -2886,9 +2887,8 @@ fn evidence_notes(c: &Ctx, sess: &Session, k: &Skeleton, p: &sk::Para, already: 
                 ("results", "finding" | "limit" | "metric") |
                 ("discussion", "finding" | "limit") |
                 ("introduction", "method")) { continue; }
-            let r = nm::Renamer::of(card);
-            let fact = r.text(&e.text);
-            if !already.contains(&fact) {
+            let fact = rules::extra_evidence(e, &names, already);
+            if !fact.is_empty() {
                 more += &format!("\nConfirmed {} for this paragraph only: {}\n", e.kind, fact);
             }
         }

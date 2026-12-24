@@ -624,6 +624,17 @@ fn kept_and_left(e: &card::Entry) -> (Vec<String>, Vec<String>) {
     (kept, left)
 }
 
+/// A direct evidence link must not reintroduce excluded record text or repeat
+/// methods already supplied sentence by sentence in the same writing request.
+pub fn extra_evidence(e: &card::Entry, names: &super::names::Renamer, already: &str) -> String {
+    let text = names.text(&e.text);
+    if matches!(e.kind.as_str(), "method" | "population" | "metric" | "disclosure") {
+        return kept_and_left(&card::Entry { text, ..e.clone() }).0.into_iter()
+            .filter(|line| !already.contains(line)).collect::<Vec<_>>().join(" ");
+    }
+    if already.contains(&text) { String::new() } else { text }
+}
+
 /// What the text leaves out of the record, for the warnings: a whole sentence, or the words cut
 /// from one. A stage label is only a name, never listed.
 pub fn left_to_the_record(rc: &RecordCard) -> Vec<String> {
@@ -1643,6 +1654,21 @@ mod tests {
             let l = leaf(ws.path(), path).unwrap();
             assert!(!l.check.contains("About 140 words") && !l.check.contains("About 90 words"), "{path}: {}", l.check);
         }
+    }
+
+    #[test]
+    fn evidence_links_do_not_restore_excluded_record_lines_or_duplicate_supplied_ones() {
+        let (rc, _) = study();
+        let names = super::super::names::Renamer::of(&rc);
+        let extra = extra_evidence(&rc.entries[2], &names, "");
+        assert!(extra.contains("review board"));
+        assert!(!extra.contains("technical contacts"));
+        assert!(extra_evidence(&rc.entries[2], &names, &extra).is_empty());
+        let supplied = "The research question asked whether public pretraining improves widget detection.";
+        let remaining = extra_evidence(&rc.entries[1], &names, supplied);
+        assert!(!remaining.contains("research question") && remaining.contains("DeLong"));
+        let finding = &rc.entries[4];
+        assert_eq!(extra_evidence(finding, &names, ""), finding.text);
     }
 
     #[test]
