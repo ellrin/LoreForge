@@ -674,24 +674,19 @@ pub(crate) fn finalize_report_status(report: &mut Report) {
     }
 }
 
-/// Count standalone `999` placeholder tokens (excluding decimals like `0.999` or years like `1999`).
-fn count_placeholder_999(text: &str) -> usize {
-    let b = text.as_bytes();
-    let mut count = 0;
-    let mut i = 0;
-    while i + 3 <= b.len() {
-        if &b[i..i + 3] == b"999" {
-            let prev_ok = i == 0 || (!b[i - 1].is_ascii_digit() && b[i - 1] != b'.');
-            let next_ok = i + 3 == b.len() || (!b[i + 3].is_ascii_digit() && !(b[i + 3] == b'.' && b.get(i + 4).is_some_and(u8::is_ascii_digit)));
-            if prev_ok && next_ok {
-                count += 1;
-                i += 3;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    count
+/// Count standalone placeholders in comment-masked TeX. A full stop may
+/// end an approval number, while a digit after it makes it a decimal.
+pub(crate) fn count_placeholder_999(text: &str) -> usize {
+    text.match_indices("999").filter(|&(i, _)| {
+        let before = &text.as_bytes()[..i];
+        let after = &text.as_bytes()[i + 3..];
+        let grouped_left = before.ends_with(b",") && before.len() >= 2 && before[before.len() - 2].is_ascii_digit();
+        let grouped_right = after.starts_with(b",") && after.get(1..4).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
+        !grouped_left && !grouped_right
+            && !before.last().is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.')
+            && !after.first().is_some_and(u8::is_ascii_alphanumeric)
+            && !(after.starts_with(b".") && after.get(1).is_some_and(u8::is_ascii_digit))
+    }).count()
 }
 
 fn statement_present(full_lower: &str, stmt: &str) -> bool {
@@ -1763,7 +1758,7 @@ Output written on /tmp/b/main.pdf (5 pages, 12345 bytes).
         let p = d.path();
         std::fs::create_dir_all(p.join("sections")).unwrap();
         std::fs::write(p.join("main.tex"), r"\begin{document}\input{sections/01-intro}\end{document}").unwrap();
-        std::fs::write(p.join("sections/01-intro.tex"), "\\section{Intro}\nApproval 999. Score 0.999. % 999\n").unwrap();
+        std::fs::write(p.join("sections/01-intro.tex"), "\\section{Intro}\nApproval 999. Score 0.999. Counts 17,999 and 2,999. % 999\n").unwrap();
         let mut report = Report { ok: true, ..Default::default() };
         preflight_check(p, None, &mut report);
         assert!(!report.ok && report.warnings.iter().any(|x| x.contains("1 處佔位數字")), "{:?}", report.warnings);

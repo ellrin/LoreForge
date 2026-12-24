@@ -550,25 +550,9 @@ fn undefined_cite_warnings(dir: &Path, written: &[(String, String)]) -> Vec<Stri
 /// Counts standalone `999` placeholder tokens in placed `.tex` files so unfilled numbers are never overlooked.
 // Without listing remaining `999` placeholders, draft stand-in numbers can slip into the submitted manuscript.
 fn placeholder_999_warnings(written: &[(String, String)]) -> Vec<String> {
-    let is_num_or_word = |b: u8| b.is_ascii_alphanumeric() || b == b'.';
     let mut out = Vec::new();
     for (file, text) in written {
-        let mut count = 0usize;
-        for line in text.lines() {
-            let code = line.split('%').next().unwrap_or("");
-            let bytes = code.as_bytes();
-            let mut idx = 0;
-            while let Some(rel) = code[idx..].find("999") {
-                let start = idx + rel;
-                let end = start + 3;
-                let left_ok = start == 0 || !is_num_or_word(bytes[start - 1]);
-                let right_ok = end == bytes.len() || !is_num_or_word(bytes[end]);
-                if left_ok && right_ok {
-                    count += 1;
-                }
-                idx = end;
-            }
-        }
+        let count = crate::export::count_placeholder_999(&pc_core::front::masked(text));
         if count > 0 {
             out.push(format!("{file} 仍殘留 {count} 處 999 佔位符，請補上真實數值"));
         }
@@ -1694,6 +1678,20 @@ fn open_missing_threads_and_note_budget_triggers_surface_as_warnings() {
     let nw = note_budget_warnings(&decision);
     assert_eq!(nw.len(), 1, "{nw:?}");
     assert!(nw[0].contains("tab:demo") && nw[0].contains("表註 9 行"), "{nw:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn placeholder_999_counts_match_for_punctuation_percent_and_grouped_numbers() {
+    let sources = [
+        ("main.tex".into(), "Grant 999. Approval 999. Consent 999.".into()),
+        ("methods.tex".into(), r"Score 99\% and ID 999. % hidden 999".into()),
+        ("results.tex".into(), "17,999 and 2,999 and 999,000. Year 1999. Score 0.999. Model X999B.".into()),
+    ];
+    let warnings = placeholder_999_warnings(&sources);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].starts_with("main.tex 仍殘留 3 處"));
+    assert!(warnings[1].starts_with("methods.tex 仍殘留 1 處"));
 }
 
 #[cfg(test)]
