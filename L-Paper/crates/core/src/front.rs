@@ -57,6 +57,22 @@ pub(crate) fn group_end(s: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Remove identity fields without discarding an abstract sharing the same TeX paragraph.
+pub fn wording(main: &str) -> String {
+    let mut out = masked(main);
+    let mut cuts: Vec<_> = IDENTIFYING.iter().flat_map(|cmd| whole_commands(&out, cmd, out.len())).collect();
+    // A nested email is already inside its author field.
+    cuts.sort_by_key(|r| r.start);
+    let mut end = 0;
+    cuts.retain(|r| {
+        if r.start < end { return false; }
+        end = r.end;
+        true
+    });
+    for r in cuts.into_iter().rev() { out.replace_range(r, " "); }
+    out
+}
+
 /// The part of the main file that holds the title block: up to the first
 /// section (an `\input{sections/…}`, an `\include`, or a `\section` typed in
 /// a paper opened as it is).

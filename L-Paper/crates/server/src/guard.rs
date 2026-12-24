@@ -112,16 +112,19 @@ fn scan_compound_places(ws: &Path, paper: &Path, finder: fn(&str, &str) -> Vec<S
     let (own, kept) = (paper_own(ws, paper), coined_kept(paper));
     let mut out = vec![];
     let mut scan = |at: String, text: &str| {
-        // names of people and places are not the paper's wording
-        if ["\\author", "\\affil", "\\address", "\\email"].iter().any(|c| text.contains(c)) {
-            return;
-        }
-        let words = finder(text, &own);
+        // Clean TeX comments before the plain-text checker treats '%' as a unit.
+        let text = pc_core::front::wording(text);
+        let words = finder(&text, &own);
         out.extend(words.into_iter().filter(|w| !kept.iter().any(|k| k.eq_ignore_ascii_case(w))).map(|w| (at.clone(), w)));
     };
     let main = pc_core::open::main_file(paper);
     let body = std::fs::read_to_string(&main).unwrap_or_default();
-    let body = body.split_once("\\begin{document}").map_or("", |x| x.1);
+    let body = pc_core::front::wording(&body);
+    let (pre, body) = body.split_once("\\begin{document}").unwrap_or(("", ""));
+    for field in pc_core::front::fields(pre).into_iter().filter(|f| f.field == "abstract") {
+        scan("main.tex abstract".into(), &field.value);
+    }
+    let body = body.split("\\end{document}").next().unwrap_or("").split("\\begin{thebibliography}").next().unwrap_or("");
     for (k, p) in body.split("\n\n").enumerate() {
         scan(format!("main.tex ¶{}", k + 1), p);
     }
@@ -208,6 +211,31 @@ pub fn audit(g: &Guard, paper: &Path) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_keeps_the_abstract_captions_cells_and_notes_but_not_names_or_comments() {
+        let d = tempfile::tempdir().unwrap();
+        let paper = d.path().join("p");
+        std::fs::create_dir_all(paper.join("sections")).unwrap();
+        std::fs::write(paper.join("main.tex"), r"\begin{document}
+\author[1]{A-Bell\email{test-name}}\affil{Some-City}\abstract{We used fine-tuning.} % hidden-term
+\end{document}unused-term").unwrap();
+        std::fs::write(paper.join("sections/01-results.tex"), r"\section{Results}
+\begin{table}
+\caption{Average case-level rate}
+\begin{tabular}{lc}
+\textbf{Tail-average} & expected calibration error \\
+\end{tabular}
+\begin{tablenotes}\item Per-site average\end{tablenotes}
+\end{table}
+
+\begin{figure}\caption{A two-step process}\end{figure}").unwrap();
+        let words: Vec<_> = coined_places(d.path(), &paper).into_iter().map(|x| x.1).collect();
+        assert_eq!(words, ["fine-tuning", "case-level", "Tail-average", "Per-site", "two-step"]);
+        assert!(coined_strict_places(d.path(), &paper).is_empty());
+        std::fs::write(paper.join("main.tex"), r"\abstract{A held-out subset.}\begin{document}\end{document}").unwrap();
+        assert_eq!(coined_places(d.path(), &paper)[0].1, "held-out");
+    }
 
     #[test]
     fn a_kept_compound_is_not_asked_again() {

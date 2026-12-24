@@ -917,7 +917,7 @@ pub(crate) fn preflight_check(paper: &Path, ws: Option<&Path>, report: &mut Repo
     if let Some(ws) = ws {
         let strict_coined = crate::guard::coined_strict_places(ws, paper);
         if !strict_coined.is_empty() {
-            let preview: Vec<String> = strict_coined.iter().take(5).map(|(at, w)| format!("{w}（{at}）")).collect();
+            let preview: Vec<String> = strict_coined.iter().map(|(at, w)| format!("{w}（{at}）")).collect();
             report.warnings.push(format!(
                 "發現 {} 處生造複合詞（{}）；請改寫或確認保留後再匯出",
                 strict_coined.len(),
@@ -932,7 +932,7 @@ pub(crate) fn preflight_check(paper: &Path, ws: Option<&Path>, report: &mut Repo
             .filter(|pair| !strict_coined.contains(pair))
             .collect();
         if !common_compounds.is_empty() {
-            let preview: Vec<String> = common_compounds.iter().take(5).map(|(at, w)| format!("{w}（{at}）")).collect();
+            let preview: Vec<String> = common_compounds.iter().map(|(at, w)| format!("{w}（{at}）")).collect();
             report.warnings.push(format!(
                 "標記 {} 處常見複合詞供確認（{}）；常用複合詞不影響匯出",
                 common_compounds.len(),
