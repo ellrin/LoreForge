@@ -740,14 +740,98 @@ pub fn gather_conclusion(rc: &RecordCard, k: &Skeleton, p: &Para, takeaway: &str
     Inputs { claims: paper_claims(rc, k), length: (90, 140), ..framed(k, p, "Conclusion", takeaway) }
 }
 
+/// Select whole statements from this manuscript. A late primary comparison used to
+/// compete with the opening of every procedural paragraph and no motivation.
+fn abstract_setup(k: &Skeleton) -> Vec<(&'static str, String)> {
+    static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(unclear|unknown|uncertain|limited|lack\w*|omit\w*|scarce|however|yet|remain\w*|difficult\w*|cannot|whether|few)\b").unwrap());
+    static AIM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(aim\w*|objective|we (asked|examin\w*|investigat\w*|evaluat\w*|compar\w*|test\w*)|this study)\b").unwrap());
+    static METHOD: LazyLock<[Regex; 3]> = LazyLock::new(|| [
+        r"(?i)\b(primary (matched )?comparison|compared (with|against|to)|versus|control group|randomi[sz]ed)\b",
+        r"(?i)\b(patients|participants|subjects|samples|images|cohort|dataset|enrolled|recruited)\b",
+        r"(?i)\b(primary (outcome|endpoint|estimand)|measured|quantified|assessed using|evaluated using)\b",
+    ].map(|r| Regex::new(r).unwrap()));
+    let written = |role: &'static str| chapter(k, role).filter(|p| !p.text.trim().is_empty());
+    let intro: Vec<_> = written("introduction").collect();
+    let mut lines = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut add = |label, line: String| {
+        if !line.is_empty() && seen.insert(line.clone()) {
+            lines.push((label, line));
+        }
+    };
+    if let Some((last, prior)) = intro.split_last() {
+        let tail = abstract_units(&last.text);
+        let aim = tail.iter().find(|s| AIM.is_match(s)).or_else(|| tail.first()).cloned().unwrap_or_default();
+        let topic = stems(&aim);
+        let mut moves: [Option<(usize, String)>; 3] = Default::default();
+        for p in prior.iter().copied().chain(std::iter::once(*last)) {
+            let kind = p.kind.to_lowercase();
+            for line in abstract_units(&p.text) {
+                // Legacy closing paragraphs sometimes added recommendations after the aim.
+                if p.id == last.id && line == aim { break; }
+                if line == aim || DECIMAL.is_match(&line) { continue; }
+                let (slot, explicit) = if GAP.is_match(&line) {
+                    (1, kind.contains("turn"))
+                } else if kind.contains("origin") || kind.contains("design") {
+                    (2, true)
+                } else if !AIM.is_match(&line) && !line.to_lowercase().contains("we ") && !line.to_lowercase().contains("development") {
+                    (0, kind.contains("background"))
+                } else { continue };
+                let score = stems(&line).intersection(&topic).count() + usize::from(explicit);
+                if moves[slot].as_ref().is_none_or(|(old, _)| *old < score) {
+                    moves[slot] = Some((score, line));
+                }
+            }
+        }
+        for (label, selected) in ["Background", "Gap", "Strategy"].into_iter().zip(moves) {
+            if let Some((_, line)) = selected { add(label, line); }
+        }
+        add("Aim and thesis", aim);
+    }
+    let linked: BTreeSet<_> = intro.iter().filter_map(|p| k.block_of(&p.id)?.of.as_deref()).collect();
+    let mut candidates = vec![];
+    for p in written("methods") {
+        let direct = k.block_of(&p.id).is_some_and(|b| linked.contains(b.id.as_str()));
+        let mut statements = abstract_units(&p.text).into_iter().peekable();
+        while let Some(mut line) = statements.next() {
+            if line.to_lowercase().contains("primary comparison") && statements.peek().is_some_and(|s| METHOD[0].is_match(s)) {
+                line.push(' ');
+                line.push_str(&statements.next().unwrap());
+            }
+            if !APPROVAL.is_match(&line) {
+                candidates.push((direct, line));
+            }
+        }
+    }
+    // Prefer the linked design within each role. Older plans have no links.
+    candidates.sort_by_key(|(linked, line)| {
+        let text = line.to_lowercase();
+        (!linked, !text.contains("primary"), !text.contains("compared"), !text.contains("test set"))
+    });
+    for (index, pattern) in METHOD.iter().enumerate() {
+        if let Some(pos) = candidates.iter().position(|(_, s)| pattern.is_match(s) && (index != 1 || s.contains(|c: char| c.is_ascii_digit()))) {
+            add("Method", candidates.remove(pos).1);
+        }
+    }
+    if !lines.iter().any(|(role, _)| *role == "Method") {
+        if let Some((_, line)) = candidates.first() {
+            lines.push(("Method", line.clone()));
+        }
+    }
+    lines
+}
+
+fn abstract_units(text: &str) -> Vec<String> {
+    static OMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)development[- ]valid|internal[- ]valid|post[- ]hoc|ablation|\\(?:[a-z]*cite[a-z]*|[a-z]*ref)\b").unwrap());
+    units(&unmarked(text)).into_iter().filter(|s| !OMIT.is_match(s)).map(|s| tidy(&s).replace(" .", ".").replace(" ,", ",")).filter(|s| !s.is_empty()).collect()
+}
+
 /// The abstract: the aim and what was done from the written Introduction and Methods, then the
 /// claims. Lines from development data are left out.
 pub fn gather_abstract(rc: &RecordCard, k: &Skeleton, takeaway: &str, length: (usize, usize)) -> Inputs {
-    static DEVELOPMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)development valid|internal valid|post-hoc|ablation").expect("pattern"));
-    let clean = |text: &str| units(&unmarked(text)).into_iter().filter(|s| !DEVELOPMENT.is_match(s)).collect::<Vec<_>>().join(" ");
+    let clean = |text: &str| abstract_units(text).join(" ");
     let written = |role: &'static str| chapter(k, role).filter(|p| !p.text.trim().is_empty());
-    let mut claims: Vec<(&str, String)> = written("introduction").last().map(|p| ("Aim and thesis", clean(&p.text))).into_iter().collect();
-    claims.extend(written("methods").map(|p| ("Method", clean(&opening(&p.text, 2)))));
+    let mut claims = abstract_setup(k);
     claims.extend(paper_claims(rc, k).iter().filter_map(|c| c.split_once(": ")).map(|(what, c)| (match what { "Result" => "Result", "Other result" => "Other result", "Reading" => "Reading", _ => "Limitation" }, clean(c))));
     claims.extend(written("conclusion").map(|p| ("Conclusion", clean(&p.text))));
     let claims = claims.into_iter().filter(|c| !c.1.is_empty()).map(|(what, c)| format!("{what}: {c}")).collect();
@@ -1370,6 +1454,25 @@ mod tests {
         ] }))
         .unwrap();
         (rc, k)
+    }
+
+    #[test]
+    fn abstract_recovers_the_gap_and_late_design_but_no_old_scores_or_citations() {
+        let (rc, mut k) = study();
+        k.para_mut("i1").unwrap().text = r"Routine screening is available \cite{ref}. Yet labels omit small signals. Internal validation gave 0.999.".into();
+        k.para_mut("i2").unwrap().text = "We asked whether matching helped. Everyone should deploy the model.".into();
+        k.para_mut("m1p").unwrap().text = "We enrolled 123 subjects. Internal validation used 992 samples.".into();
+        k.para_mut("m2p").unwrap().text = "We used standard software. We adjusted the settings. We compared against a fixed control group. We measured precision.".into();
+        let a = gather_abstract(&rc, &k, "", (150, 250));
+        let input = a.claims.join("\n");
+        for kept in ["Routine screening", "labels omit", "whether matching", "123 subjects", "fixed control group", "measured precision", "could not be determined"] {
+            assert!(input.contains(kept), "{kept}: {input}");
+        }
+        for omitted in ["0.999", "992", "deploy", "standard software", "\\cite", "\\ref", "RECORD_FINDING"] {
+            assert!(!input.contains(omitted), "{omitted}: {input}");
+        }
+        assert_eq!(a.claims.iter().filter(|s| s.starts_with("Method:")).count(), 3);
+        assert_eq!(a.length, (150, 250));
     }
 
     #[test]
