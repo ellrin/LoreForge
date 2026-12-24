@@ -62,7 +62,9 @@ pub fn said(k: Option<&Skeleton>, takeaway: &str) -> Vec<Said> {
             out.push(one(&p.say, if r.basis == Basis::Data { "data" } else { "conjecture" }, &r.text));
         }
     }
-    for t in k.into_iter().flat_map(|k| &k.threads) {
+    // The selected answer is already represented by result_reason, with its basis.
+    // Its UI suffix made it look like a second, independent factual statement.
+    for t in k.into_iter().flat_map(|k| k.threads.iter().filter(|t| !k.why.contains_key(&t.id))) {
         for m in t.messages.iter().filter(|m| m.who == "me" && !m.text.trim().is_empty()) {
             if !out.iter().any(|x| x.text == m.text.trim()) {
                 out.push(one(&t.question, "answer", &m.text));
@@ -81,7 +83,7 @@ fn said_block(said: &[Said]) -> String {
 /// when stored card lines are reused without re-sending the full card.
 // Without this, reusing stored card lines leaves `said[].en` empty and drops the author's reasons in `whole()`.
 pub fn own_prompt(said: &[Said]) -> Prompt {
-    let system = "Translate each numbered author statement into one concise, neutral academic English sentence, preserving its exact meaning and scope. Return `own` as an array of strings in the exact same order and count. Reply with JSON only.".to_string();
+    let system = "Translate each numbered author statement into one concise, neutral academic English sentence, preserving its exact meaning and scope. Use may or might for [conjecture], and keep [suggestion] as a proposal. Return `own` as an array of strings in the exact same order and count. Reply with JSON only.".to_string();
     let user = said_block(said);
     Prompt { system, user }
 }
@@ -191,7 +193,7 @@ or mechanism nobody measured).\n\
 reference standard, data) belongs to no result: list it nowhere.\n\
 The author's own statements are his to make: `may_not` never forbids one worded as a conjecture (may, might, could) or \
 a suggestion (worth considering, promising). `own`: each numbered statement as one faithful English sentence (`n`, `en`); \
-no statement, an empty list.\n\
+use may or might for [conjecture] and keep [suggestion] as a proposal. With no statement, return an empty list.\n\
 Judge only from the card. A wide interval or low power rules nothing out and shows no equality. \
 Reply with JSON only."
         .to_string();
@@ -333,9 +335,13 @@ pub fn whole(lines: &Lines, rc: &RecordCard) -> String {
     if !rest.is_empty() {
         x += &format!("Limits on what may be claimed:\n{}\n", rest.join("\n"));
     }
-    let own: Vec<&str> = lines.said.iter().filter(|s| !s.en.is_empty()).map(|s| s.en.as_str()).collect();
+    // Old cached translations may have lost their modal verb. Keep the basis next to each line.
+    let own: Vec<_> = lines.said.iter().map(|s| {
+        let text = if s.en.trim().is_empty() { &s.text } else { &s.en };
+        format!("[{}] {text}", s.basis)
+    }).collect();
     if !own.is_empty() {
-        x += &format!("The author's own, allowed when worded as a conjecture or a suggestion:\n{}\n", own.join("\n"));
+        x += &format!("The author's own statements. Even if the translation sounds certain, use may or might for [conjecture]. A [suggestion] is a proposal, never a measured result:\n{}\n", own.join("\n"));
     }
     x
 }
@@ -978,6 +984,27 @@ mod tests {
     use super::*;
     use crate::draft::card::{Card, Entry};
     use crate::draft::skeleton::{Block, Section};
+
+    #[test]
+    fn chosen_hypothesis_reaches_the_abstract_once_even_with_a_ui_suffix() {
+        use crate::draft::skeleton::{Thread, Msg};
+        let p = Para { id: "p1".into(), result_reason: Some(crate::draft::rules::Reason {
+            text: "外觀影響辨識".into(), basis: Basis::Conjecture,
+        }), ..Default::default() };
+        let mut sk = Skeleton {
+            sections: vec![Section { role: "results".into(), blocks: vec![Block { paras: vec![p], ..Default::default() }], ..Default::default() }],
+            threads: vec![Thread { id: "q1".into(), anchor: "p1".into(), messages: vec![
+                Msg { who: "me".into(), text: "外觀影響辨識（建議・推測）".into() }
+            ], ..Default::default() }], ..Default::default()
+        };
+        sk.why.insert("q1".into(), vec![Basis::Conjecture]);
+        let mut statements = said(Some(&sk), "");
+        assert_eq!(statements.len(), 1);
+        assert!(own_prompt(&statements).system.contains("may or might"));
+        statements[0].en = "Appearance affected recognition.".into();
+        let block = whole(&Lines { said: statements, ..Default::default() }, &RecordCard::default());
+        assert!(block.contains("[conjecture] Appearance") && !block.contains("[answer]"));
+    }
 
     fn entry(kind: &str, text: &str) -> Entry {
         Entry { kind: kind.into(), text: text.into(), ..Default::default() }
