@@ -485,6 +485,16 @@ fn para_budget_block(
         ));
     }
     s.push_str(&format!("- Total body: {}–{} paragraphs\n", tot_min, tot_max));
+    // Section budgets alone allowed every paragraph to pass in a short manuscript.
+    if let Some(profile) = &venue.profile {
+        let w = &profile.body_words;
+        if w.max > 0.0 {
+            s.push_str(&format!("Check the sum of paragraph target midpoints against the observed body range {:.0}–{:.0} words ({} sample articles, descriptive). Name uncovered claims before adding paragraphs. Never pad.\\n", w.min, w.max, profile.articles.len()));
+        }
+    }
+    if let Some(limit) = venue.total_words_max {
+        s.push_str(&format!("The template caps total words at {limit}. Allow room for other counted material.\\n"));
+    }
     s
 }
 
@@ -497,7 +507,9 @@ fn check_skeleton_plan(
 ) -> Vec<String> {
     let budgets = section_para_budgets(venue, ranges);
     let mut warnings = Vec::new();
+    let mut warned = BTreeSet::new();
     for b in &budgets {
+        let before = warnings.len();
         let count: usize = sections
             .iter()
             .filter(|s| s.role == b.role)
@@ -521,6 +533,37 @@ fn check_skeleton_plan(
                 "{} 排了 {} 段（建議 {}–{} 段），預估字數可能超過期刊上限，請確認是否合併段落。",
                 b.label, count, b.target_paras.0, b.target_paras.1
             ));
+        }
+        if warnings.len() != before { warned.insert(b.role.as_str()); }
+    }
+    // Recompute after edits. Distinguish a venue sample from a template cap.
+    let mut total = 0;
+    let mut complete = true;
+    for sec in sections.iter().filter(|s| !matches!(s.role.as_str(), "abstract" | "statements" | "appendix")) {
+        let Some(range) = find_para_range(ranges, &sec.role, &sec.title) else { complete = false; continue };
+        let estimate: usize = sec.blocks.iter().flat_map(|b| &b.paras).enumerate().map(|(i, _)| {
+            let (lo, hi) = range.aim(i);
+            (lo + hi) / 2
+        }).sum();
+        total += estimate;
+        if let Some(limit) = section_word_cap(venue, &sec.role, &sec.title).filter(|v| estimate > *v) {
+            warnings.push(format!("{} 目標中點合計約 {estimate} 字，超出範本上限 {limit} 字。", sec.title));
+        }
+        if warned.contains(sec.role.as_str()) { continue; }
+        if let Some(sample) = venue.profile.as_ref().and_then(|vp| vp.sections.iter().find(|x| x.role == sec.role)) {
+            let w = &sample.words;
+            if w.max > 0.0 && ((estimate as f64) < w.min || estimate as f64 > w.max) {
+                warnings.push(format!("{} 目標中點合計約 {estimate} 字，期刊樣本為 {:.0}–{:.0} 字。請核對論點分配。", sec.title, w.min, w.max));
+            }
+        }
+    }
+    if let Some(limit) = venue.total_words_max.filter(|v| total > *v) {
+        warnings.push(format!("正文目標中點合計約 {total} 字，已超出範本全文上限 {limit} 字。"));
+    }
+    if let Some(vp) = &venue.profile {
+        let w = &vp.body_words;
+        if complete && total > 0 && w.max > 0.0 && ((total as f64) < w.min || total as f64 > w.max) {
+            warnings.push(format!("正文目標中點合計約 {total} 字，{} 篇期刊樣本範圍為 {:.0}–{:.0} 字。請核對缺漏或重複論點，不用補空話。", vp.articles.len(), w.min, w.max));
         }
     }
     warnings
@@ -869,6 +912,12 @@ async fn post_ops(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery
         })
         .await
     );
+    if matches!(c.scope, ds::DraftScope::Paper) {
+        if let Some(k) = &sess.skeleton {
+            let warnings = check_skeleton_plan(&k.sections, &topaper::venue_of(&c), &crate::guard::paragraph_ranges(&c.ws));
+            return reply_with(&c, &sess, &warnings);
+        }
+    }
     reply(&c, &sess)
 }
 
@@ -1649,6 +1698,10 @@ fn spawn_write_sections(
         let (sr, cr) = (&s2, &c2);
         // the Conclusion is written from the written Results and Discussion, so after them
         let k = load(&cr.draft_dir).ok().and_then(|x| x.skeleton).unwrap_or_default();
+        if matches!(cr.scope, ds::DraftScope::Paper) {
+            let warnings = check_skeleton_plan(&k.sections, &topaper::venue_of(cr), &crate::guard::paragraph_ranges(&cr.ws));
+            keep_warnings(cr, warnings).await;
+        }
         let by_role: Vec<String> = by_section.iter().filter_map(|(sec, _)| k.sections.iter().find(|x| x.id == *sec).map(|x| x.role.clone())).collect();
         let (last, first): (Vec<_>, Vec<_>) = by_section.into_iter().partition(|(sec, _)| k.sections.iter().any(|x| x.id == *sec && x.role == "conclusion"));
         let round = |sections: Vec<(String, Vec<String>)>| {
@@ -4242,6 +4295,25 @@ mod tests {
         // 800 / 110 = 8 .. 800 / 70 = 11
         assert!(block.contains("- Results (results): 8–11 paragraphs"), "{block}");
         assert!(block.contains("- Total body: 20–31 paragraphs"), "{block}");
+    }
+
+    #[test]
+    fn a_short_body_is_detected_even_if_both_sections_are_in_range() {
+        let (mut venue, ranges) = demo_venue_and_ranges();
+        let vp = venue.profile.as_mut().unwrap();
+        vp.body_words.min = 1950.0;
+        vp.body_words.max = 2200.0;
+        let section = |role: &str, n| sk::Section {
+            role: role.into(), title: role.into(), id: role.into(),
+            blocks: vec![sk::Block { paras: vec![sk::Para::default(); n], ..Default::default() }],
+        };
+        let mut secs = vec![section("methods", 12), section("results", 8)];
+        let warnings = check_skeleton_plan(&secs, &venue, &ranges);
+        assert!(warnings.iter().any(|w| w.contains("正文") && w.contains("1673") && w.contains("樣本")), "{warnings:?}");
+        secs[0] = section("methods", 16);
+        assert!(!check_skeleton_plan(&secs, &venue, &ranges).iter().any(|w| w.contains("正文")));
+        venue.total_words_max = Some(1900);
+        assert!(check_skeleton_plan(&secs, &venue, &ranges).iter().any(|w| w.contains("範本全文上限")));
     }
 
     #[test]
