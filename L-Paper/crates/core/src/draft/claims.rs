@@ -405,7 +405,7 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("percentile bootstrap", "interval", r"(?i:percentile[- ](?:[a-z]+[- ]){0,3}?(?:bootstrap|interval))|百分位(?:數)?(?:法|拔靴|區間)"),
     (BOOTSTRAP, "interval", r"(?i:bootstrap)|拔靴|自助法"),
     // Wilson is also a surname: only an interval or a method of that name counts.
-    ("Wilson interval", "interval", r"Wilson(?:'s)?\s*(?:score\s*)?(?:binomial\s*)?(?:confidence\s*)?(?:interval|method|CI|法|方法|區間|信賴)|method of Wilson"),
+    ("Wilson interval", "interval", r"Wilson(?:'s)?\s*(?:(?:19|20)\d{2}\s*)?(?:score\s*)?(?:binomial\s*)?(?:confidence\s*)?(?:interval|method|CI|法|方法|區間|信賴)|method of Wilson"),
     ("Clopper–Pearson interval", "interval", r"Clopper|(?i:exact binomial (?:confidence )?interval)"),
     ("Agresti–Coull interval", "interval", r"Agresti"),
     ("Wald interval", "interval", r"Wald\s*(?:interval|CI|區間)|(?i:normal[- ]approximation (?:confidence )?interval)"),
@@ -1072,6 +1072,9 @@ mod tests {
         assert!(found[0].remove);
         assert_eq!(found[0].at, "card metric");
         // The skeleton's Chinese point is read the same way.
+        // A year before the method name does not turn a claim of use into a mere citation.
+        assert_eq!(unsupported_methods("採 Wilson 1927 方法計算比例信賴區間。", &reported).len(), 1);
+        assert!(unsupported_methods("See Wilson 1927 for background.", &reported).is_empty());
         let zh = unsupported_methods("所有差值採 BCa 拔靴法估計，比例指標輔以 Wilson 方法。", &reported);
         assert_eq!(zh.iter().map(|c| c.clause.as_str()).collect::<Vec<_>>(), ["比例指標輔以 Wilson 方法"]);
         // Silent card: the development record still supports nothing, and nothing says otherwise.
