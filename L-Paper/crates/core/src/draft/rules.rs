@@ -825,9 +825,12 @@ fn abstract_setup(k: &Skeleton) -> Vec<(&'static str, String)> {
                     _ => ["in principle", "because", "should help", "could help", "would allow", "may help", "assumes that", "could transfer"].iter().any(|x| low.contains(x)),
                 };
                 // A later speculative mechanism should not displace the documented obstacle.
-                let grounded = slot == 1 && [" no ", " lack", " omit", " missing", " absent", " differ", " scarcity", " limited"]
+                let grounded = slot == 1 && [" no ", " lack", " omit", " missing", " absent", " differ", " scarcity", " limited", " rather than "]
                     .iter().any(|term| low.contains(term)) && ![" may ", " might ", " could "].iter().any(|term| low.contains(term));
-                let score = (explicit, concrete, grounded, stems(&line).intersection(&topic).count());
+                // For two concrete gaps, retain the first. A later limitation of
+                // the evaluation often repeats the aim's terminology more closely.
+                let overlap = if grounded { 0 } else { stems(&line).intersection(&topic).count() };
+                let score = (explicit, concrete, grounded, overlap);
                 if moves[slot].as_ref().is_none_or(|(old, _)| *old < score) {
                     moves[slot] = Some((score, line));
                 }
@@ -1625,6 +1628,7 @@ mod tests {
             ("background", "Routine screening is common, yet defects escape notice."),
             ("origin", "Transfer is popular. In principle, training should help identify surface texture."),
             ("turn", "Although examples are abundant, their labels omit small cracks."),
+            ("turn", "Many reports on matching widgets for public training lack independent testing."),
             ("turn", "However, matching widgets for public training may favour shortcuts."),
             ("comparison", "Matching widgets for public training remains unclear."),
             ("aim", "We compared matching widgets for public training.")
