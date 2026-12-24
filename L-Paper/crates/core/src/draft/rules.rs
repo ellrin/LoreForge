@@ -54,7 +54,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ("methods/evaluation", include_str!("../../../../rules/methods/evaluation.json")),
     // Without it the Conclusion retells the protocol and names no weakness or next step.
     ("conclusion", include_str!("../../../../rules/conclusion.json")),
-    // Without it the abstract reports development data and claims the text does not make.
+    // An obligatory suggestion turned inconclusive evidence into advice and obscured the question.
     ("abstract", include_str!("../../../../rules/abstract.json")),
 ];
 
@@ -1513,7 +1513,7 @@ mod tests {
             ("methods/decision", &["why for this task, what it buys", "core equation", "every symbol defined"]),
             ("methods/evaluation", &["test, correction and resampling exactly", "Required statements stay"]),
             ("conclusion", &["strongest claims with their main numbers, one honest limitation, one concrete next step", "take-home message, all of it", "Retelling the protocol"]),
-            ("abstract", &["primary comparison first", "take-home message as a suggestion", "no command", "journal's structure and word limit", "development data", "not in the text", "No citations", "Spell out every abbreviation", "exploratory"]),
+            ("abstract", &["primary comparison first", "specific gap", "why a strategy makes sense", "Answer the opening question", "structured objective", "Forced advice", "no command", "journal's structure and word limit", "development data", "not in the text", "No citations", "Spell out every abbreviation", "exploratory"]),
         ] {
             let l = leaf(ws.path(), path).unwrap();
             let all = format!("{} {} {} {}", l.order, l.how, l.check, l.avoid);

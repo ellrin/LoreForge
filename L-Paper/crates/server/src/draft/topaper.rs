@@ -141,11 +141,16 @@ pub(crate) fn abstract_rules(v: &Venue) -> String {
     // Without the journal's headings a structured-abstract journal was told to write one paragraph.
     let heads: Vec<&str> = v.sub.iter().flat_map(|x| &x.abstract_structure).map(String::as_str).filter(|x| !x.eq_ignore_ascii_case("unstructured")).collect();
     let shape = if heads.len() < 2 { "one unstructured paragraph of".to_string() } else { format!("structured under the headings {} (each heading, a colon, its sentences) in", heads.join(", ")) };
+    // A compulsory background opener displaced the objective in structured abstracts.
+    let opening = if heads.len() < 2 {
+        "Start from the specific problem and why this approach could address it. State the question the study tests."
+    } else {
+        "Use the journal's first heading as the opening. Include the motivation where the headings allow."
+    };
     let no_heads = if heads.len() < 2 { " no headings," } else { "" };
     format!(
         "\nThis is the ABSTRACT: {shape} {lo}–{hi} words,{no_heads} no citations, no equations, \
-no figure or table references, every abbreviation spelled out at first use. Background in one or two sentences, then the aim, \
-the materials and methods, the main results with their numbers, and the conclusion. Use the current manuscript to distinguish hypotheses, exploratory results and completed evaluations. State which evaluations remain pending in words. Omit unmeasured metrics from this summary and never describe a placeholder as a value.\n"
+no figure or table references, every abbreviation spelled out at first use. {opening} Include essential methods, main results with their numbers, and an answer limited to the evidence. Use the current manuscript to distinguish hypotheses, exploratory results and completed evaluations. State which evaluations remain pending in words. Omit unmeasured metrics from this summary and never describe a placeholder as a value.\n"
     )
 }
 
@@ -1190,6 +1195,19 @@ pub(crate) fn requirement_findings(dir: &Path, v: &Venue, sess: &Session) -> Vec
 mod tests {
     use super::*;
     use pc_core::draft::session::{DraftPara, DraftSection, OutlinePara, OutlineSection};
+
+    #[test]
+    fn abstract_opening_respects_journal_order_and_pending_work() {
+        let mut venue = Venue::default();
+        let plain = abstract_rules(&venue);
+        assert!(plain.contains("one unstructured paragraph of 150–250 words") && plain.contains("specific problem"));
+        venue.sub = Some(Submission { abstract_structure: vec!["Objective".into(), "Methods".into(), "Results".into()], ..Default::default() });
+        let structured = abstract_rules(&venue);
+        assert!(structured.contains("Objective, Methods, Results") && !structured.contains("Start from"));
+        for rules in [&plain, &structured] {
+            assert!(rules.contains("no citations") && rules.contains("remain pending") && rules.contains("Omit unmeasured"));
+        }
+    }
 
     fn paper_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("pc-topaper-{tag}-{}", std::process::id()));
