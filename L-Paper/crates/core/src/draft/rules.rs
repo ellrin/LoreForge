@@ -684,7 +684,7 @@ pub fn share_methods(rc: &RecordCard, paras: &[(&Para, &str)]) -> (BTreeMap<Stri
 }
 
 fn framed(k: &Skeleton, p: &Para, section: &'static str, takeaway: &str) -> Inputs {
-    let (before, after) = k.neighbours(&p.id);
+    let (before, after) = k.writing_neighbours(&p.id);
     let say = |x: Option<String>| x.and_then(|x| k.para(&x).map(|p| p.say.clone())).unwrap_or_default();
     Inputs {
         id: p.id.clone(),
@@ -887,7 +887,7 @@ static APPROVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)review boar
 pub fn gather_discussion(rc: &RecordCard, k: &Skeleton, p: &Para, refs: Vec<String>, takeaway: &str) -> Inputs {
     let results: Vec<&Para> = k.sections.iter().filter(|x| x.role == "results").flat_map(|x| &x.blocks).flat_map(|b| &b.paras).collect();
     let mut findings = share_findings(rc, &results).0;
-    let (before, after) = k.neighbours(&p.id);
+    let (before, after) = k.writing_neighbours(&p.id);
     let say = |x: Option<String>| x.and_then(|x| k.para(&x).map(|p| p.say.clone())).unwrap_or_default();
     let entries = |kind: &str| rc.entries.iter().filter(|e| e.kind == kind).map(|e| e.text.trim().to_string()).collect();
     // a result the author accepted for this paragraph stands with the ones it interprets
@@ -1058,7 +1058,7 @@ pub fn section_prompt(root: &Leaf, parts: &[(&str, Leaf, Inputs)]) -> Prompt {
         }
     }
     system += SCOPE;
-    system += "\nReply with JSON only: one key per paragraph id, its value the paragraph's text.\n";
+    system += "\nReply with JSON only: one key per paragraph id in the order given, its value the paragraph's text.\n";
     let union = |f: fn(&Inputs) -> &Vec<String>, n: Input| {
         let mut out: Vec<String> = vec![];
         for (_, leaf, i) in parts {
@@ -1081,9 +1081,39 @@ pub fn section_schema(ids: &[String]) -> Value {
 }
 
 pub fn parse_section(reply: &str, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
-    let got: BTreeMap<String, String> = json_in(reply)?;
-    let missing: Vec<&str> = ids.iter().filter(|id| got.get(*id).is_none_or(|t| t.trim().is_empty())).map(String::as_str).collect();
+    let got = parse_group(reply, ids)?;
+    let missing: Vec<_> = ids.iter().filter(|id| !got.contains_key(*id)).cloned().collect();
     if missing.is_empty() { Ok(got) } else { Err(format!("少了段落 {}", missing.join("、"))) }
+}
+
+/// An omitted or blank paragraph can be retried alone. Ambiguous assignments cannot be used.
+pub fn parse_group(reply: &str, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
+    // A map silently retained the last duplicate, overwriting a different paragraph.
+    struct Ordered(Vec<(String, String)>);
+    impl<'de> Deserialize<'de> for Ordered {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Fields;
+            impl<'de> serde::de::Visitor<'de> for Fields {
+                type Value = Ordered;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("paragraph IDs in order")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
+                    let mut pairs = Vec::new();
+                    while let Some(pair) = map.next_entry()? { pairs.push(pair); }
+                    Ok(Ordered(pairs))
+                }
+            }
+            d.deserialize_map(Fields)
+        }
+    }
+    let Ordered(pairs) = json_in(reply)?;
+    let mut remaining = ids.iter();
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() ||
+        pairs.iter().any(|(id, _)| !remaining.any(|x| x == id)) {
+        return Err("回覆的段落編號重複、多出或順序有誤".into());
+    }
+    Ok(pairs.into_iter().filter(|(_, t)| !t.trim().is_empty()).collect())
 }
 
 // ── 為什麼 ───────────────────────────────────────────────
@@ -1429,6 +1459,13 @@ mod tests {
         assert!(x.user.contains("### p1") && x.user.contains("### p2"));
         let ids = vec!["p1".to_string(), "p2".to_string()];
         assert_eq!(parse_section(r#"{"p1":"One.","p2":"Two."}"#, &ids).unwrap()["p2"], "Two.");
+        let partial = parse_group(r#"{"p1":" ","p2":"Two."}"#, &ids).unwrap();
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial["p2"], "Two.");
+        assert_eq!(parse_group(r#"{"p2":"Two."}"#, &ids).unwrap(), partial);
+        for bad in [r#"{"p1":"A","p1":"B","p2":"C"}"#, r#"{"p2":"B","p1":"A"}"#, r#"{"p1":"A","p2":"B","p3":"C"}"#] {
+            assert!(parse_section(bad, &ids).is_err(), "{bad}");
+        }
         assert!(parse_section(r#"{"p1":"One."}"#, &ids).unwrap_err().contains("p2"));
     }
 

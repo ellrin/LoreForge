@@ -1322,7 +1322,7 @@ const RESULTS_RULE: &str = "In this Results paragraph: open with the finding and
 /// and the links to the paragraphs around it, so the transitions are written.
 pub fn write_more(sk: &Skeleton, id: &str) -> String {
     let (Some(p), Some(b)) = (sk.para(id), sk.block_of(id)) else { return String::new() };
-    let (_, next) = sk.neighbours(id);
+    let (prev, next) = sk.writing_neighbours(id);
     let mut x = format!("\nThis paragraph belongs to a frame of paragraphs \"{}\" whose purpose is: {}\nThis paragraph's one job: {}\n", b.title, b.purpose, p.say);
     if !p.floats.is_empty() {
         let mut refs = Vec::new();
@@ -1339,10 +1339,10 @@ pub fn write_more(sk: &Skeleton, id: &str) -> String {
             x += &format!("Planned visual items anchored to this paragraph (cite them naturally in prose): {}\n", refs.join("; "));
         }
     }
-    if !p.link_prev.trim().is_empty() {
+    if prev.is_some() && !p.link_prev.trim().is_empty() {
         x += &format!("How it follows the paragraph before (link through what this paragraph says, in its first sentence; never a sentence that only announces, sums up or points ahead): {}\n", p.link_prev);
     }
-    if !p.link_next.trim().is_empty() {
+    if next.is_some() && !p.link_next.trim().is_empty() {
         x += &format!("What it hands to the next paragraph (vary transition phrasing naturally across consecutive paragraphs): {}\n", p.link_next);
     }
     if let Some(n) = next.and_then(|n| sk.para(&n)) {

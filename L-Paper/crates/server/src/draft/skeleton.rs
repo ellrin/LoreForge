@@ -1650,12 +1650,13 @@ struct WriteBody {
     results: ResultsMode,
 }
 
-/// A call per Results paragraph, or one call for the section.
+/// Opt-in groups of two or up to four consecutive Results paragraphs in one block.
 #[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 enum ResultsMode {
     #[default]
     Each,
+    Pair,
     Section,
 }
 
@@ -1958,24 +1959,9 @@ async fn write_section(s: &Shared, c: &Ctx, sec: &str, ids: &[String], force: bo
     }
     claims::ensure(s, c, true).await;
     let whole = match mode {
-        ResultsMode::Section => match write_results_whole(s, c, sec, ids, force, model).await {
-            Ok(t) => t,
-            // said on each paragraph: never a quiet fall back to one call each
-            Err(e) => {
-                let _ = with_sk(&c.draft_dir, |sess| {
-                    if let Some(k) = sess.skeleton.as_mut() {
-                        for p in k.paras_mut().filter(|p| ids.contains(&p.id)) {
-                            p.busy = None;
-                            p.problems = vec![format!("寫作失敗：{e}")];
-                        }
-                    }
-                    Ok(())
-                })
-                .await;
-                return (vec![e], vec![]);
-            }
-        },
-        ResultsMode::Each => Default::default(),
+        ResultsMode::Each => BTreeMap::new(),
+        ResultsMode::Pair | ResultsMode::Section =>
+            write_results_groups(s, c, sec, ids, force, model, if mode == ResultsMode::Pair { 2 } else { 4 }).await,
     };
     use futures_util::StreamExt;
     let whole = &whole;
@@ -2030,17 +2016,23 @@ struct Wrote {
 /// One paragraph written and landed. `batch` = the paragraphs of its section this job writes.
 /// `again` = sent back: it now reads every paragraph before it.
 #[allow(clippy::too_many_arguments)]
-async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool, model: Option<&str>, first: Option<&String>, again: Option<Again>) -> Wrote {
+async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool, model: Option<&str>, first: Option<&GroupReply>, again: Option<Again>) -> Wrote {
     let mut out = Wrote::default();
     let Ok(sess) = load(&c.draft_dir) else { return out };
     let Some(k) = sess.skeleton.clone() else { return out };
     // moved or removed meanwhile: written where it is now, or not at all
     let (Some(p), Some(section)) = (k.para(id).cloned(), k.section_of(id).cloned()) else { return out };
     // text typed meanwhile (a block, a section or all): left as it is
-    if again.is_none() && !force && !p.text.trim().is_empty() && !k.redoable(&p) {
+    let stale = first.is_some_and(|r| !r.current(&k, &p));
+    let failed = first.and_then(|r| r.text.as_ref().err()).filter(|_| !stale);
+    if let Some(e) = failed { out.errors.push(format!("{id}：{e}")); }
+    if stale || failed.is_some() || (again.is_none() && !force && !p.text.trim().is_empty() && !k.redoable(&p)) {
         let _ = with_sk(&c.draft_dir, |sess| {
             if let Some(k) = sess.skeleton.as_mut() {
                 if let Some(x) = k.para_mut(id) {
+                    if let Some(e) = failed.filter(|_| x.text == p.text && !x.hand && x.state != sk::State::Done) {
+                        x.problems.push(format!("寫作失敗：{e}"));
+                    }
                     x.busy = None;
                 }
                 if let Some(j) = k.job.as_mut() {
@@ -2054,7 +2046,11 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
     }
     let section_paras: Vec<&sk::Para> = section.blocks.iter().flat_map(|b| b.paras.iter()).collect();
     let at = section_paras.iter().position(|x| x.id == *id).unwrap_or(0);
-    let earlier: Vec<String> = section_paras[..at].iter().filter(|x| again.is_some() || !batch.contains(&x.id)).map(|x| x.text.clone()).filter(|t| !t.trim().is_empty()).collect();
+    // Retries must obey the same heading boundary as initial writes.
+    let peers = k.block_of(id).map(|b| b.paras.as_slice()).unwrap_or_default();
+    let start = peers.iter().take_while(|x| x.id != id).enumerate()
+        .filter(|(_, x)| x.hand || x.state == sk::State::Done).map(|(i, _)| i + 1).last().unwrap_or(0);
+    let earlier: Vec<String> = peers[start..].iter().take_while(|x| x.id != id).filter(|x| again.is_some() || !batch.contains(&x.id)).map(|x| x.text.clone()).filter(|t| !t.trim().is_empty()).collect();
     let mut env = super::compose_env(s, c, &sess, sk::old_section(&section), None, model.map(str::to_string)).await;
     // the other sections' text, for the notation checks
     env.other_drafts = k.sections.iter().filter(|x| x.id != section.id).map(|x| x.blocks.iter().flat_map(|b| b.paras.iter()).map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
@@ -2062,7 +2058,7 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
     super::forget_removed(&c.ws, &c.dir, &env.section, &section_paras.iter().map(|x| x.id.as_str()).collect::<Vec<_>>());
     let mut more = skp::write_more(&super::card::carded_skeleton(&sess, &k), id);
     // the paragraph before is being written now: its one line stands in for its text
-    if let Some(x) = section_paras[..at].last().filter(|x| again.is_none() && batch.contains(&x.id)) {
+    if let Some(x) = peers[start..].iter().take_while(|x| x.id != id).last().filter(|x| again.is_none() && batch.contains(&x.id)) {
         more += &format!("The paragraph before will say (do not repeat it): {}\n", x.say);
     }
     if let Some(card) = super::card::confirmed(&sess) {
@@ -2081,7 +2077,7 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
                 }
                 env.words = inputs.length;
                 env.rules = Some(rules::prompt(&leaf, &root, &inputs));
-                env.first_reply = first.map(|t| serde_json::json!({ "sentences": [{ "text": t, "phrase_id": null }] }).to_string());
+                env.first_reply = first.and_then(|r| r.text.as_ref().ok()?.as_ref()).map(|t| serde_json::json!({ "sentences": [{ "text": t, "phrase_id": null }] }).to_string());
                 more = match inputs.section {
                     "" => results_more(&sess, &p),
                     "Discussion" => leaf_more(&sess, &k, &p, "Discussion"),
@@ -2102,27 +2098,7 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
             _ => {}
         }
     }
-    more += &claims::for_para(c, &sess, &k, id);
-    if let Some(card) = super::card::confirmed(&sess) {
-        let ids = sk::collect_evidence_ids(&p);
-        for e in &card.entries {
-            if !ids.contains(&e.evidence_id()) || (!e.paras.is_empty() && !e.paras.contains(&p.id)) { continue; }
-            let role = k.section_of(id).map(|s| s.role.as_str()).unwrap_or("");
-            // An Introduction must never inherit study results through a mistaken point link.
-            if !matches!((role, e.kind.as_str()),
-                ("methods", "method" | "metric" | "population" | "limit" | "disclosure") |
-                ("results", "finding" | "limit" | "metric") |
-                ("discussion", "finding" | "limit") |
-                ("introduction", "method")) { continue; }
-            let r = nm::Renamer::of(card);
-            let fact = r.text(&e.text);
-            if !env.rules.as_ref().is_some_and(|prompt| prompt.user.contains(&fact)) {
-                more += &format!("\nConfirmed {} for this paragraph only: {}\n", e.kind, fact);
-            }
-        }
-    }
-    more += &unverified_methods_note(&c.draft_dir, &sess, &p);
-    more += &super::table_loop::name_brief(&super::table_loop::names_of(&c.draft_dir, id));
+    more += &evidence_notes(c, &sess, &k, &p, env.rules.as_ref().map(|x| x.user.as_str()).unwrap_or_default());
     if let Some(a) = &again {
         more += &a.note;
     }
@@ -2858,7 +2834,7 @@ fn rules_inputs(c: &Ctx, sess: &Session, k: &Skeleton, id: &str) -> Option<Resul
         }
         return Some(Ok((name, leaf, inputs.renamed(&nm::Renamer::of(card)))));
     }
-    let (before, after) = k.neighbours(id);
+    let (before, after) = k.writing_neighbours(id);
     let say = |x: Option<String>| x.and_then(|x| k.para(&x).map(|p| p.say.clone())).unwrap_or_default();
     let files: Vec<(String, String)> = sess
         .records
@@ -2875,6 +2851,33 @@ fn rules_inputs(c: &Ctx, sess: &Session, k: &Skeleton, id: &str) -> Option<Resul
 
 /// What goes with a leaf prompt whatever the leaf: the number forms, the words to avoid, what
 /// the author said never to write.
+fn evidence_notes(c: &Ctx, sess: &Session, k: &Skeleton, p: &sk::Para, already: &str) -> String {
+    let id = &p.id;
+    let mut more = String::new();
+    more += &claims::for_para(c, sess, k, id);
+    if let Some(card) = super::card::confirmed(sess) {
+        let ids = sk::collect_evidence_ids(p);
+        for e in &card.entries {
+            if !ids.contains(&e.evidence_id()) || (!e.paras.is_empty() && !e.paras.contains(&p.id)) { continue; }
+            let role = k.section_of(id).map(|s| s.role.as_str()).unwrap_or("");
+            // An Introduction must never inherit study results through a mistaken point link.
+            if !matches!((role, e.kind.as_str()),
+                ("methods", "method" | "metric" | "population" | "limit" | "disclosure") |
+                ("results", "finding" | "limit" | "metric") |
+                ("discussion", "finding" | "limit") |
+                ("introduction", "method")) { continue; }
+            let r = nm::Renamer::of(card);
+            let fact = r.text(&e.text);
+            if !already.contains(&fact) {
+                more += &format!("\nConfirmed {} for this paragraph only: {}\n", e.kind, fact);
+            }
+        }
+    }
+    more += &unverified_methods_note(&c.draft_dir, sess, p);
+    more += &super::table_loop::name_brief(&super::table_loop::names_of(&c.draft_dir, id));
+    more
+}
+
 fn results_more(sess: &Session, p: &sk::Para) -> String {
     let mut x = format!("\n{}", skp::NUMBER_RULE);
     if let Some(card) = super::card::confirmed(sess) {
@@ -2938,39 +2941,105 @@ fn leaf_more(sess: &Session, k: &Skeleton, p: &sk::Para, section: &str) -> Strin
     x
 }
 
-/// Every Results paragraph of this job in one call: paragraph id → text. Empty for another
-/// section.
-async fn write_results_whole(s: &Shared, c: &Ctx, sec: &str, ids: &[String], force: bool, model: Option<&str>) -> Result<BTreeMap<String, String>, String> {
-    let sess = load(&c.draft_dir).map_err(|_| "讀不到 session".to_string())?;
-    let Some(k) = sess.skeleton.as_ref().filter(|k| k.sections.iter().any(|x| x.id == sec && x.role == "results")) else { return Ok(Default::default()) };
+// Identical headings may occur in different sections. Use block identity, never title text.
+fn result_groups(section: &sk::Section, ids: &[String], force: bool, size: usize) -> Vec<Vec<String>> {
+    let mut groups = vec![];
+    if section.role != "results" || section.id.is_empty() || !matches!(size, 2 | 4) { return groups; }
+    for block in &section.blocks {
+        // Imported headings may have nested levels. Keep them on the single writer.
+        if block.id.is_empty() || !block.raw_headings.is_empty() { continue; }
+        let mut run = Vec::new();
+        for p in &block.paras {
+            let eligible = !p.id.is_empty() && ids.contains(&p.id) && !p.hand && p.state != sk::State::Done
+                && p.pending.is_empty() && (force || p.text.trim().is_empty())
+                && ![&p.text, &p.say].iter().any(|t| ["\\section", "\\subsection", "\\subsubsection"].iter().any(|h| t.contains(h)));
+            if eligible { run.push(p.id.clone()); }
+            if !eligible || run.len() == size {
+                if run.len() > 1 { groups.push(std::mem::take(&mut run)); }
+                run.clear();
+            }
+        }
+        if run.len() > 1 { groups.push(run); }
+    }
+    groups
+}
+
+// Keep a snapshot for missing replies too. A user may have edited the draft during another call.
+struct GroupReply {
+    section: String,
+    block: String,
+    before: sk::Para,
+    headings: Vec<String>,
+    answers: String,
+    text: Result<Option<String>, String>,
+}
+
+impl GroupReply {
+    fn current(&self, k: &Skeleton, p: &sk::Para) -> bool {
+        p == &self.before && !p.hand && p.state != sk::State::Done
+            && k.answers_for(&p.id) == self.answers
+            && k.section_of(&p.id).is_some_and(|s| s.id == self.section && s.role == "results")
+            && k.block_of(&p.id).is_some_and(|b| b.id == self.block && b.raw_headings == self.headings)
+    }
+}
+
+async fn write_results_groups(s: &Shared, c: &Ctx, sec: &str, ids: &[String], force: bool, model: Option<&str>, size: usize) -> BTreeMap<String, GroupReply> {
+    let mut replies = BTreeMap::new();
+    let Ok(sess) = load(&c.draft_dir) else { return replies };
+    let Some(k) = sess.skeleton.as_ref() else { return replies };
+    let Some(section) = k.sections.iter().find(|x| x.id == sec && x.role == "results") else { return replies };
+    for id in ids {
+        if let (Some(p), Some(b)) = (k.para(id), k.block_of(id)) {
+            replies.insert(id.clone(), GroupReply {
+                section: sec.into(), block: b.id.clone(), before: p.clone(), headings: b.raw_headings.clone(), answers: k.answers_for(id), text: Ok(None),
+            });
+        }
+    }
+    for group in result_groups(section, ids, force, size) {
+        let reply = write_results_whole(s, c, &sess, k, &group, model).await;
+        for id in group {
+            if let Some(r) = replies.get_mut(&id) {
+                r.text = reply.as_ref().map(|texts| texts.get(&id).cloned()).map_err(Clone::clone);
+            }
+        }
+    }
+    replies
+}
+
+async fn write_results_whole(s: &Shared, c: &Ctx, sess: &Session, k: &Skeleton, ids: &[String], model: Option<&str>) -> Result<BTreeMap<String, String>, String> {
     let mut parts = vec![];
-    let mut more = String::new();
+    let mut more = Vec::<String>::new();
     let env = super::compose_env(s, c, &sess, "Results", None, None).await;
-    for id in ids.iter().filter(|id| k.para(id).is_some_and(|p| force || p.text.trim().is_empty())) {
+    for id in ids {
         if let Some(part) = rules_inputs(c, &sess, k, id) {
             let mut part = part?;
             part.2.length = env.results_length(k.section_of(id).and_then(|x| x.blocks.iter().flat_map(|b| &b.paras).position(|p| p.id == *id)).unwrap_or(0));
             parts.push(part);
             if let Some(p) = k.para(id) {
-                let x = results_more(&sess, p);
-                if x.len() > more.len() {
-                    more = x;
-                }
+                // A longest-only rule dropped a shorter paragraph's bans and limits.
+                let x = results_more(sess, p);
+                if !more.contains(&x) { more.push(x); }
             }
         }
     }
-    if parts.is_empty() {
+    if parts.len() != ids.len() {
         return Ok(Default::default());
     }
     let want: Vec<String> = parts.iter().map(|p| p.2.id.clone()).collect();
     let mut prompt = rules::section_prompt(&rules::leaf(&c.ws, "root")?, &parts);
     let guard = crate::workspace_guard(s).await;
-    prompt.system += &more;
+    prompt.system += &more.join("\n");
+    for id in ids {
+        if let Some(p) = k.para(id) {
+            let notes = evidence_notes(c, sess, k, p, "");
+            if !notes.is_empty() { prompt.user += &format!("\nFor {id} only:\n{notes}\n"); }
+        }
+    }
     // the journal's requirements, as for a paragraph written alone
     prompt.system += &super::topaper::venue_of(c).section("Results");
     prompt.system += &guard.rule.prompt_line();
     prompt.system += spelling_of(c, &sess).map(rules::spelling_line).unwrap_or_default();
-    let (texts, _) = engine::structured(&engines(s), rules::SECTION_TASK, &prompt, rules::section_schema(&want), model, |x| rules::parse_section(x, &want)).await?;
+    let (texts, _) = engine::structured(&engines(s), rules::SECTION_TASK, &prompt, rules::section_schema(&want), model, |x| rules::parse_group(x, &want)).await?;
     Ok(texts)
 }
 
@@ -4073,6 +4142,38 @@ mod tests {
         let sess = Session { figures: Some(pc_core::draft::figures::FigurePlan { items: vec![item("tab:a", Status::default()), item("tab:b", Status::default()), item("tab:c", Status::Removed)], ..Default::default() }), ..Default::default() };
         let got = planned_stand_ins(&sess, &["tab:b".to_string()]);
         assert!(got.len() == 1 && got[0].contains("\\label{tab:a}"), "{got:?}");
+    }
+
+    #[test]
+    fn groups_never_span_duplicate_titles_raw_headings_gaps_or_authors_work() {
+        let block = |id: &str, range: std::ops::Range<usize>| sk::Block {
+            id: id.into(), heading: Some("Same title".into()),
+            paras: range.map(|i| sk::Para { id: format!("p{i}"), ..Default::default() }).collect(), ..Default::default()
+        };
+        let ids: Vec<_> = (0..14).filter(|i| *i != 5).map(|i| format!("p{i}")).collect();
+        let mut section = sk::Section { role: "results".into(), id: "s".into(), title: "Results".into(),
+            blocks: vec![block("a", 0..2), block("b", 2..10), block("c", 10..14)] };
+        section.blocks[1].paras[2].hand = true;
+        section.blocks[1].paras[5].state = sk::State::Done;
+        section.blocks[2].raw_headings.push("\\subsubsection{Same title}".into());
+        assert_eq!(result_groups(&section, &ids, true, 4), [["p0","p1"],["p2","p3"],["p8","p9"]]);
+        assert_eq!(result_groups(&section, &ids, false, 2), [["p0","p1"],["p2","p3"],["p8","p9"]]);
+        assert!(result_groups(&section, &ids, true, 1).is_empty());
+        let k = Skeleton { sections: vec![section], ..Default::default() };
+        assert_eq!(k.writing_neighbours("p1"), (Some("p0".into()), None));
+        assert_eq!(k.writing_neighbours("p2"), (None, Some("p3".into())));
+        assert_eq!(k.writing_neighbours("p3").1, None);
+        assert_eq!(k.writing_neighbours("p8").0, None);
+        let p = k.para("p0").unwrap();
+        let r = GroupReply { section: k.section_of("p0").unwrap().id.clone(), block: k.block_of("p0").unwrap().id.clone(),
+            before: p.clone(), headings: vec![], answers: k.answers_for("p0"), text: Ok(None) };
+        assert!(r.current(&k, p));
+        let mut edited = p.clone();
+        edited.hand = true;
+        assert!(!r.current(&k, &edited));
+        let mut moved = k.clone();
+        moved.sections[0].blocks[0].raw_headings.push(r"\subsubsection{New}".into());
+        assert!(!r.current(&moved, p));
     }
 
     #[test]

@@ -617,6 +617,15 @@ impl Skeleton {
         }
     }
 
+    /// A paragraph's writing context ends at the block even if the next heading has the same title.
+    /// Outline navigation still uses document-wide neighbours.
+    pub fn writing_neighbours(&self, id: &str) -> (Option<String>, Option<String>) {
+        let Some(b) = self.block_of(id) else { return (None, None) };
+        let Some(at) = b.paras.iter().position(|p| p.id == id) else { return (None, None) };
+        let peer = |p: &Para| (!p.hand && p.state != State::Done).then(|| p.id.clone());
+        (at.checked_sub(1).and_then(|i| peer(&b.paras[i])), b.paras.get(at+1).and_then(peer))
+    }
+
     pub fn thread(&self, id: &str) -> Option<&Thread> {
         self.threads.iter().find(|t| t.id == id)
     }
