@@ -191,6 +191,22 @@ fn paragraphs_for(k: &Skeleton, fact: &NoteFact) -> Vec<String> {
     }
     let model = fact.kind == NoteKind::Name && fact.target_para == "models";
     // the study's own models stand in several tables, a comparator in the one that compares it
+    // A secondary comparator can occur in several tables. An explicit model in a
+    // planned point is stronger evidence than how often the short name is printed.
+    if model {
+        let name = fact.subject.to_ascii_lowercase();
+        let key = name.strip_suffix(" baseline").unwrap_or(&name);
+        if key.len() >= 3 && key.is_ascii() {
+            let exact = |p: &Para| p.points.iter().any(|pt| {
+                let text = format!("{} {}", pt.text, pt.detail).to_ascii_lowercase();
+                let part = |c: char| c.is_ascii_alphanumeric() || c == '-';
+                text.match_indices(key).any(|(i, _)|
+                    !text[..i].ends_with(part) && !text[i + key.len()..].starts_with(part))
+            });
+            let hits: Vec<_> = found.iter().filter(|x| exact(x.3)).collect();
+            if hits.len() == 1 { return vec![hits[0].3.id.clone()]; }
+        }
+    }
     let own_model = model && fact.table_labels.len() > 1;
     if model && !own_model && found.iter().any(|x| x.2) {
         found.retain(|x| x.2);
@@ -309,6 +325,13 @@ pub(in crate::draft) async fn brief_names(s: &Shared, c: &Ctx, sess: &Session, b
             out.entry(at).or_default().push(fact.clone());
         }
     }
+    // Give the initial statistics paragraph the scopes it will have to prove.
+    // The final note-removal check still requires independent coverage in the actual text.
+    let intervals = all.into_iter().filter(|f| f.kind == NoteKind::Interval && f.values.is_empty()
+        && f.target_section == "methods" && !f.identity.is_empty()).collect();
+    for (id, facts) in allocate(k, intervals) {
+        if batch.contains(&id) { out.entry(id).or_default().extend(facts); }
+    }
     let path = c.draft_dir.join(NAMES);
     if out.is_empty() {
         let _ = std::fs::remove_file(path);
@@ -325,18 +348,22 @@ pub(in crate::draft) fn names_of(draft_dir: &Path, id: &str) -> Vec<NoteFact> {
 
 /// What the writer of that paragraph is told; empty when it introduces none.
 pub(in crate::draft) fn name_brief(facts: &[NoteFact]) -> String {
-    if facts.is_empty() {
-        return String::new();
+    let (intervals, names): (Vec<_>, Vec<_>) = facts.iter().cloned().partition(|f| f.kind == NoteKind::Interval);
+    let mut brief = String::new();
+    if !intervals.is_empty() {
+        brief += "\nReport the interval method, resampling unit, count and scope together where given. Keep paired differences separate from rates. Do not broaden a method to all outcomes.\n";
+        brief += &fact_lines(&intervals);
     }
-    format!(
+    if names.is_empty() { return brief; }
+    brief + &format!(
         "\nThis paragraph introduces these short names, which the tables and the later sections use. At the first mention of what each stands for, give its description and then the short name in brackets, as in `a network trained on wugs (Zorp net)`. Keep the key words of each description and write each name exactly as given. Two compared side by side may share one sentence, each with its own brackets. Never write `X denotes Y`.\n{}",
-        fact_lines(facts)
+        fact_lines(&names)
     )
 }
 
 /// The short names `paragraph` does not yet give with their own descriptions.
 pub(in crate::draft) fn names_missing(facts: &[NoteFact], paragraph: &str) -> Vec<String> {
-    facts.iter().filter(|f| stated(f, facts, "", paragraph).is_none()).map(|f| f.subject.clone()).collect()
+    facts.iter().filter(|f| f.kind == NoteKind::Name && stated(f, facts, "", paragraph).is_none()).map(|f| f.subject.clone()).collect()
 }
 
 /// A full rewrite to add a short name undid a correction to the strength of a claim.
@@ -934,6 +961,21 @@ mod tests {
     }
 
     // a model that heads a column in one table read as a measure there, and its name went to the metrics
+    #[test]
+    fn explicit_comparator_in_a_point_beats_table_frequency_without_partial_matches() {
+        let mut k = methods_of(&[("m1", "Models", "主要模型", ""), ("m2", "Models", "次要比較模型", "")]);
+        for (id, detail) in [("m1", "使用 Zorp-1234"), ("m2", "比較 Zorp-123。")] {
+            k.para_mut(id).unwrap().points.push(pc_core::draft::skeleton::Point { detail: detail.into(), ..Default::default() });
+        }
+        let f = NoteFact { subject: "Zorp-123 baseline".into(), ..named(1, "models", &["tab:a","tab:b"]) };
+        assert_eq!(paragraphs_for(&k, &f), ["m2"]);
+        let rates = NoteFact { identity: "Wilson intervals".into(), scope: "rates".into(),
+            ..fact(NoteKind::Interval, "Wilson intervals for rates.", vec![]) };
+        let brief = name_brief(std::slice::from_ref(&rates));
+        assert!(brief.contains("applies to = rates") && !brief.contains("short names"));
+        assert!(names_missing(&[rates], "").is_empty());
+    }
+
     #[test]
     fn full_models_paragraph_never_spills_into_evaluation() {
         let k = methods_of(&[
