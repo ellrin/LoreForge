@@ -675,6 +675,16 @@ pub fn unsupported_methods(text: &str, reported: &[ReportedMethod]) -> Vec<Metho
         if found.iter().zip(&judged).any(|(o, j)| o.clause == m.clause && j.is_none()) {
             claim.remove = false;
         }
+        // A trailing comparison with the fixed-slope convention depends on the
+        // unverified fit. Keep it in the warning, never as an orphaned instruction.
+        if m.family == "joint fit" {
+            static CONVENTION: OnceLock<Regex> = OnceLock::new();
+            let convention = CONVENTION.get_or_init(|| re(r"^，\s*(?:有別於|不同於)固定斜率(?:為\s*(?:1|一))?\s*(?:之|的)(?:慣例|做法)\s*$"));
+            let tail = &text[m.clause.1..m.sentence.1];
+            if convention.is_match(tail) {
+                claim.clause.push_str(tail);
+            }
+        }
         if !out.iter().any(|o| o.clause == claim.clause && o.method == claim.method) {
             out.push(claim);
         }
@@ -1033,6 +1043,10 @@ mod tests {
             assert_eq!(claims[0].method, method);
             assert_eq!(claims[0].clause, text.split('，').next().unwrap());
         }
+        let contrast = "截距採聯合估計，有別於固定斜率為 1 之慣例";
+        assert_eq!(unsupported_methods(contrast, &baseline)[0].clause, contrast);
+        let extra = format!("{contrast}，另列各組誤差。");
+        assert_eq!(unsupported_methods(&extra, &baseline)[0].clause, "截距採聯合估計");
         let confirmed = reported_methods(&methods_card(&[joint, adapted]), &[]);
         assert!(unsupported_methods("We jointly estimated slope and intercept.", &confirmed).is_empty());
         assert!(unsupported_methods("We used a modified ECE.", &confirmed).is_empty());

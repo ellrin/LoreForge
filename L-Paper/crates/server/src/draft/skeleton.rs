@@ -4131,6 +4131,28 @@ mod tests {
         Skeleton { sections: vec![sk::Section { id: "s1".into(), role: "methods".into(), blocks: vec![sk::Block { id: "b1".into(), paras, ..Default::default() }], ..Default::default() }], ..Default::default() }
     }
 
+    #[test]
+    fn removing_a_planned_estimator_keeps_the_next_independent_measure() {
+        let mut p = stated("m", &["聯合估計截距與斜率", "報告期望校準誤差"], "");
+        p.points[0].detail = "截距採聯合估計模型，有別於固定斜率的做法。".into();
+        p.points[1].detail = "期望校準誤差改寫自另一個指標，另列各組誤差。".into();
+        let mut hand = p.clone();
+        hand.id = "author".into();
+        hand.hand = true;
+        let mut k = methods_with(vec![p, hand.clone()]);
+        let check = |x: &str| pc_core::draft::claims::unsupported_methods(x, &[]);
+        let report = reconcile_reported_methods(&mut k, &check);
+        assert_eq!(k.para("author"), Some(&hand));
+        let remaining = &k.para("m").unwrap().points;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "pt1");
+        assert_eq!(remaining[0].detail, "另列各組誤差。");
+        assert!(report.said.iter().any(|s| s.contains("有別於固定斜率")));
+        let after = k.clone();
+        reconcile_reported_methods(&mut k, &check);
+        assert_eq!(k.para("m"), after.para("m"));
+    }
+
     // the planner took a method from a development plan and the paper said it was done
     #[test]
     fn reconcile_preserves_unrelated_skeleton_points() {
