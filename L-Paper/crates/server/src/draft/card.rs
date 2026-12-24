@@ -724,6 +724,14 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_is_not_evidence_after_confirmation() {
+        let rc = RecordCard { entries: vec![pc_core::draft::card::Entry { kind: "method".into(), text: "Reviewed by two readers.".into(), ..Default::default() }], confirmed: true, ..Default::default() };
+        let sess = Session { record_card: Some(rc), record_summary: "Discarded summary.".into(), ..Default::default() };
+        assert!(prompt_session(&sess).record_summary.is_empty());
+        assert!(!sess.record_summary.is_empty());
+    }
+
+    #[test]
     fn an_accepted_fact_joins_the_confirmed_card() {
         let card = after("yes", delta("accepted", fact()));
         assert!(card.confirmed && card.entries.len() == 2 && card.entries[1].sources == ["new.md"] && card.entries[1].paras == ["p4"]);

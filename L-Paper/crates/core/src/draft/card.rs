@@ -1362,6 +1362,15 @@ mod tests {
     }
 
     #[test]
+    fn resolve_pivots_two_tables() {
+        let input = files();
+        let tables = source_tables(&input);
+        let c = card(&[&["Source", "First", "Second"], &["Selected", "S2.r1.c3", "S1.r1.c2"]]);
+        let grid = resolve(&c, &tables, &input[0].1).unwrap();
+        assert_eq!(grid[1], ["Selected", "0.9012", "0.812 [0.790, 0.830]"]);
+    }
+
+    #[test]
     fn ids_unique_for_untitled_and_repeated_rows() {
         let two = "| a | b |\n|---|---|\n| x | 1 |\n| x | 1 |\n\n| a | b |\n|---|---|\n| x | 2 |\n";
         let t = source_tables(&[("n.md".into(), two.into())]);

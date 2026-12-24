@@ -1198,6 +1198,9 @@ mod tests {
         l.said = said(None, "A can replace B.");
         let p = check_prompt(&rc, &l, &["\\cite{k}: A review (2020)".into()], &["zorp".into()], &[("p1", "The direction could not be determined.")]);
         assert!(p.system.contains("already careful") && p.system.contains("cited work's mouth") && p.system.contains("only correction is the modal word") && p.system.contains("wholly on one side"));
+        for safeguard in ["a sum of counts it gives apart", "A pairwise win is no overall rank", "groups per model", "A conjecture written as fact", "cannot support preferring a secondary model"] {
+            assert!(p.system.contains(safeguard), "{safeguard}");
+        }
         for has in ["A scored 0.81.", "Must not say: equal performance", "\\cite{k}: A review", "[suggestion] A can replace B.", "### p1\nThe direction", "## Laboratory words\nzorp"] {
             assert!(p.user.contains(has), "{has}");
         }

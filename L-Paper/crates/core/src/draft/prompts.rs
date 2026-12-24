@@ -41,6 +41,8 @@ pub fn leaked_ids(text: &str) -> Vec<String> {
     for w in t.split(|c: char| !c.is_ascii_alphanumeric()) {
         let mut cs = w.chars();
         let ok = matches!(cs.next(), Some('E' | 'T' | 'H' | 'R' | 'P')) && w.len() >= 2 && w.len() <= 3 && cs.all(|c| c.is_ascii_digit());
+        // Entry identifiers belong to the plan only, never to published prose.
+        let ok = ok || (w.len() == 17 && w.starts_with('C') && w[1..].bytes().all(|b| b.is_ascii_hexdigit()));
         if ok && !out.iter().any(|x| x == w) {
             out.push(w.to_string());
         }
@@ -1208,6 +1210,7 @@ pub fn parse_audit(reply: &str) -> Result<Vec<Finding>, String> {
 mod tests {
     #[test]
     fn record_ids_in_prose_are_caught_but_not_the_pending_marks() {
+        assert_eq!(leaked_ids("C0123456789abcdef, CT and C1."), ["C0123456789abcdef"]);
         assert_eq!(leaked_ids("The basis remains E1 and E2, see T3; Diff was 0.08 \\pendingdep{P2}. A 3D model, R2D2, H2O."), ["E1", "E2", "T3"]);
         assert!(leaked_ids("AUC was \\pending{P1}{external AUC} on the T1 images").contains(&"T1".to_string()));
     }
