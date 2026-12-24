@@ -713,7 +713,7 @@ fn framed(k: &Skeleton, p: &Para, section: &'static str, takeaway: &str) -> Inpu
 
 /// An Introduction paragraph: its points, its citations with the author's notes (`refs`), its
 /// neighbours' lines and the take-home as direction. Never the card's results. The closing one
-/// also gets the thesis and the study's question and design from the record.
+/// uses the study's question and design to frame its contribution.
 // Without this the Introduction reported results and counts before the Results did.
 pub fn gather_introduction(rc: &RecordCard, k: &Skeleton, p: &Para, refs: Vec<String>, takeaway: &str, thesis: &str) -> Inputs {
     static DESIGN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)question|\baim|objective|workflow|primary (?:matched )?comparison").expect("pattern"));
@@ -994,7 +994,10 @@ fn body(leaf: &Leaf, i: &Inputs, shared: bool) -> String {
     if has(Input::Claims) && !i.claims.is_empty() {
         x += &format!("\nClaims of the written paper, one line each:\n- {}\n", i.claims.join("\n- "));
     }
-    if has(Input::Thesis) && !i.thesis.is_empty() {
+    if has(Input::Thesis) && i.section == "Introduction" {
+        // Key Value may already name the outcome. Quoting it here made the aim repeat the conclusion.
+        x += "\nClose with the paper's thesis as a contribution. Explain what the design lets us distinguish and why it answers the opening difficulty. Do not preview a finding, a winner, an inconclusive result or advice.\n";
+    } else if has(Input::Thesis) && !i.thesis.is_empty() {
         x += &format!("\nThe paper's thesis (say it in English as the closing sentence, showing how the design answers the gap, without numbers or advice. Treat this note as direction only, bounded by the evidence): {}\n", i.thesis);
     }
     if has(Input::Card) && !i.card.is_empty() {
@@ -1616,6 +1619,10 @@ mod tests {
             assert!(p.user.contains("A title or key alone supports no result"));
             assert_eq!(chapter_leaf("introduction", kind, "", true), Some("introduction/aim"));
         }
+        let aim = gather_introduction(&rc, &k, k.para("i1").unwrap(), vec![], "FORCED_ADVICE", "EFFECT_UNCERTAIN");
+        let closing = prompt(&leaf(ws.path(), "introduction/aim").unwrap(), &root, &aim);
+        assert!(closing.user.contains("thesis as a contribution") && closing.user.contains("what the design lets us distinguish"));
+        assert!(!closing.user.contains("EFFECT_UNCERTAIN") && !closing.user.contains("FORCED_ADVICE"));
         k.sections[0].role = "related".into();
         let path = chapter_leaf("related", "Intro origin", "", true).unwrap();
         let i = gather_introduction(&rc, &k, k.para("i1").unwrap(), vec![], "", "THESIS");

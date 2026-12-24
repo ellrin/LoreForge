@@ -1,7 +1,7 @@
 {
   "order": "Group prior work by the same question. Say what each approach could establish and what remained unresolved.",
   "inputs": ["cites", "neighbours"],
-  "move": "Compare relevant evidence on a shared dimension. When tasks or populations differ, explain how this limits the comparison. Let the remaining gap motivate the next step.",
+  "move": "Compare relevant evidence on a shared dimension. Explain how differences in tasks or populations limit the comparison. State what these studies leave open without claiming nobody tested it.",
   "check": "Place each citation after the specific statement its note supports. Preserve differences in populations, supervision, endpoints and scope.",
   "avoid": "A list of papers. Ranking incomparable studies. Inventing a disagreement or a missing experiment. Repeating our proposal or results."
 }
