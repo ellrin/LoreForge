@@ -554,6 +554,28 @@ struct Mention {
     sentence: (usize, usize),
 }
 
+// Keep the original offsets for attribution and cutting. Only match on a
+// shortened copy when inline equations separate the names of the fitted terms.
+fn method_in_clause(family: &str, pattern: &Regex, clause: &str) -> bool {
+    let stated = |text: &str| pattern.find_iter(text).any(|m| !denied(text, m.start(), m.end()));
+    if stated(clause) { return true; }
+    if family == "joint fit" && clause.contains('$') {
+        static MATH: OnceLock<Regex> = OnceLock::new();
+        let math = MATH.get_or_init(|| re(r"\s*\$[^$\n]+\$\s*"));
+        return stated(&math.replace_all(clause, " "));
+    }
+    if family == "modified error" && clause.contains("改寫") {
+        // The adaptation may be attributed within the metric's own parentheses.
+        static ASIDE: OnceLock<Regex> = OnceLock::new();
+        let aside = ASIDE.get_or_init(|| re(r"(?:期望校準誤差|預期校準誤差|ECE)\s*[（(][^（）()]*?(?:積分校準指標|整合校準指數|整合校準指標|ICI)(?:之|的)?(改寫)[^（）()]*[）)]"));
+        return aside.captures_iter(clause).any(|c| {
+            let m = c.get(1).unwrap();
+            !denied(clause, m.start(), m.end())
+        });
+    }
+    false
+}
+
 fn mentions(text: &str) -> Vec<Mention> {
     let plain = blanked(text);
     let mut out = Vec::new();
@@ -566,7 +588,7 @@ fn mentions(text: &str) -> Vec<Mention> {
             let clause = &whole[a..b];
             let mut found: Vec<(&str, &str)> = method_patterns()
                 .iter()
-                .filter(|(_, _, r)| r.find_iter(clause).any(|m| !denied(clause, m.start(), m.end())))
+                .filter(|(_, family, r)| method_in_clause(family, r, clause))
                 .map(|&(name, family, _)| (name, family))
                 .collect();
             // "a BCa bootstrap" names one method, not two.
@@ -1031,6 +1053,28 @@ mod tests {
     }
 
     const HANDOFF: &str = "paper1_handoff.md";
+
+    #[test]
+    fn math_and_source_asides_do_not_hide_estimation_claims() {
+        let fit = r"截距 $a$ 與斜率 $b$ 係由線性模型 $y = a + b \cdot z$ 聯合估計";
+        let error = "期望校準誤差（ECE，依既有積分校準指標之改寫）";
+        let example = format!("另列樣本數；{fit}，另以{error}輔助量化。");
+        let hits = unsupported_methods(&example, &[]);
+        assert_eq!(hits.iter().map(|h| h.method.as_str()).collect::<Vec<_>>(),
+            ["joint estimation of slope and intercept", "modified expected calibration error"]);
+        assert_eq!(hits[0].clause, fit);
+        assert_eq!(hits[1].clause, format!("另以{error}輔助量化"));
+        let record = reported_methods(&methods_card(&[fit, error]), &[]);
+        assert!(unsupported_methods(&example, &record).is_empty());
+        for benign in [
+            r"未採用截距 $a$ 與斜率 $b$ 係由線性模型 $y = a + b \cdot z$ 聯合估計的方式。",
+            "期望校準誤差（ECE）與另一張表中改寫的分組名稱。",
+            "另報期望校準誤差（ECE，並非積分校準指標之改寫）。",
+            "概述校準斜率及截距。另以聯合估計其他參數。",
+        ] {
+            assert!(unsupported_methods(benign, &[]).is_empty(), "{benign}");
+        }
+    }
 
     #[test]
     fn estimate_details_need_evidence_even_if_the_planned_title_was_removed() {
