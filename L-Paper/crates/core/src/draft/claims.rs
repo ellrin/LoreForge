@@ -591,6 +591,17 @@ fn mentions(text: &str) -> Vec<Mention> {
                 .filter(|(_, family, r)| method_in_clause(family, r, clause))
                 .map(|&(name, family, _)| (name, family))
                 .collect();
+            // "ECE, adapted from the ICI, ..." puts the estimator in its own
+            // clause. Only flag that aside, preserving the reported metric.
+            if a > 0 && clause.to_ascii_lowercase().starts_with("adapted from ") {
+                static ECE: OnceLock<Regex> = OnceLock::new();
+                static SOURCE: OnceLock<Regex> = OnceLock::new();
+                let metric = ECE.get_or_init(|| re(r"(?i)\b(?:expected calibration error(?:\s*\(ECE\))?|ECE)\s*,\s*$"));
+                let source = SOURCE.get_or_init(|| re(r"(?i)^adapted from (?:the )?(?:integrated calibration index|ICI)\b"));
+                if source.is_match(clause) && metric.find(&whole[..a]).is_some_and(|m| !denied(&whole[..a], m.start(), m.end())) {
+                    found.push(("modified expected calibration error", "modified error"));
+                }
+            }
             // "a BCa bootstrap" names one method, not two.
             if found.iter().any(|(n, _)| *n != BOOTSTRAP && n.ends_with(BOOTSTRAP)) {
                 found.retain(|(n, _)| *n != BOOTSTRAP);
@@ -1053,6 +1064,24 @@ mod tests {
     }
 
     const HANDOFF: &str = "paper1_handoff.md";
+
+    #[test]
+    fn an_estimator_aside_belongs_to_the_metric_immediately_before_it() {
+        let plain = "We measured expected calibration error.";
+        let statement = "Expected calibration error (ECE), adapted from the integrated calibration index, was measured.";
+        let reported = reported_methods(&methods_card(&[plain]), &[]);
+        let claims = unsupported_methods(statement, &reported);
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].clause, "adapted from the integrated calibration index");
+        let supported = reported_methods(&methods_card(&[statement]), &[]);
+        assert!(unsupported_methods("We used a modified ECE.", &supported).is_empty());
+        for other in [plain, "ECE, not adapted from the ICI, was measured.",
+            "Prior studies used ECE, adapted from the ICI.",
+            "We reported ECE and a graph, adapted from the ICI.",
+            "We did not use ECE, adapted from the ICI."] {
+            assert!(unsupported_methods(other, &reported).is_empty(), "{other}");
+        }
+    }
 
     #[test]
     fn math_and_source_asides_do_not_hide_estimation_claims() {
