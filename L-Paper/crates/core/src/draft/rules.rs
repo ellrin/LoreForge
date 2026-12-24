@@ -799,7 +799,7 @@ fn abstract_setup(k: &Skeleton) -> Vec<(&'static str, String)> {
         let topic = stems(&aim);
         // The paragraphs with the most words in common with the aim are usually late
         // comparisons. They cannot outrank the author's explicit setup and turning point.
-        let mut moves: [Option<((bool, bool, usize), String)>; 3] = Default::default();
+        let mut moves: [Option<((bool, bool, bool, usize), String)>; 3] = Default::default();
         for p in prior.iter().copied().chain(std::iter::once(*last)) {
             let kind = p.kind.to_lowercase();
             for (at, line) in abstract_units(&p.text).into_iter().enumerate() {
@@ -809,7 +809,8 @@ fn abstract_setup(k: &Skeleton) -> Vec<(&'static str, String)> {
                 let low = line.to_lowercase();
                 let (slot, explicit) = if kind.contains("background") && at == 0 {
                     (0, true)
-                } else if kind.contains("turn") && (at == 0 && !GAP.is_match(&line) && !low.contains("although")) {
+                } else if kind.contains("turn") && intro.first().is_some_and(|first| p.id == first.id)
+                    && (at == 0 && !GAP.is_match(&line) && !low.contains("although")) {
                     (0, false)
                 } else if kind.contains("turn") || GAP.is_match(&line) {
                     (1, kind.contains("turn"))
@@ -821,9 +822,12 @@ fn abstract_setup(k: &Skeleton) -> Vec<(&'static str, String)> {
                 let concrete = match slot {
                     0 => at == 0,
                     1 => !AIM.is_match(&line) && !low.contains("whether") && !low.contains("unclear"),
-                    _ => ["in principle", "because", "should help", "could help", "would allow", "may help"].iter().any(|x| low.contains(x)),
+                    _ => ["in principle", "because", "should help", "could help", "would allow", "may help", "assumes that", "could transfer"].iter().any(|x| low.contains(x)),
                 };
-                let score = (explicit, concrete, stems(&line).intersection(&topic).count());
+                // A later speculative mechanism should not displace the documented obstacle.
+                let grounded = slot == 1 && [" no ", " lack", " omit", " missing", " absent", " differ", " scarcity", " limited"]
+                    .iter().any(|term| low.contains(term)) && ![" may ", " might ", " could "].iter().any(|term| low.contains(term));
+                let score = (explicit, concrete, grounded, stems(&line).intersection(&topic).count());
                 if moves[slot].as_ref().is_none_or(|(old, _)| *old < score) {
                     moves[slot] = Some((score, line));
                 }
@@ -1619,11 +1623,12 @@ mod tests {
         for (kind, text) in [
             ("background", "Routine screening is common, yet defects escape notice."),
             ("origin", "Transfer is popular. In principle, training should help identify surface texture."),
-            ("turn", "Although examples are abundant, their labels miss small cracks."),
+            ("turn", "Although examples are abundant, their labels omit small cracks."),
+            ("turn", "However, matching widgets for public training may favour shortcuts."),
             ("comparison", "Matching widgets for public training remains unclear."),
             ("aim", "We compared matching widgets for public training.")
         ] {
-            intro.push(Para { id: kind.into(), kind: format!("Intro {kind}"), text: text.into(), ..Default::default() });
+            intro.push(Para { id: format!("p{}", intro.len()), kind: format!("Intro {kind}"), text: text.into(), ..Default::default() });
         }
         let r = k.sections.iter_mut().find(|s| s.role == "results").unwrap();
         r.blocks[0].paras[0].text = "The directions differed. Sensitivity rose by 0.12. Precision fell by 0.14. Internal validation gave 0.999.".into();
