@@ -422,9 +422,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("Bonferroni correction", "correction", r"(?i:bonferroni)"),
     ("Benjamini–Hochberg correction", "correction", r"Benjamini|(?i:false discovery rate)"),
     // Reporting a slope and intercept does not say how they were estimated.
-    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
+    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?:jointly|simultaneously) (?:estimated|fitted) (?:logistic )?(?:calibration )?intercept|(?:聯合|同時|共同)估計(?:之|的)?(?:邏輯)?(?:再)?(?:校準)?截距|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
     // A reference to a metric cannot establish use of a modified estimator.
     ("modified integrated calibration index", "modified index", r"(?i:(?:modified|adapted|revised)(?: version of (?:the )?)? ?(?:integrated calibration index|ICI\b)|(?:integrated calibration index|ICI)(?: was)? (?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:整合校準指(?:數|標)|ICI)|(?:整合校準指(?:數|標)|ICI)(?:之|的)?(?:修正|改良|修改)版"),
+    // A modified error estimator needs separate support even when the source names an index.
+    ("modified expected calibration error", "modified error", r"(?i:(?:modified|adapted|revised) (?:expected calibration error|ECE\b)|(?:expected calibration error|ECE) (?:was )?(?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:期望校準誤差|預期校準誤差|ECE)|(?:期望校準誤差|預期校準誤差|ECE)(?:之|的)?(?:修正|改良|修改)版"),
     ("Platt calibration", "calibration", r"(?-u:\b)Platt(?-u:\b)"),
     ("temperature scaling", "calibration", r"(?i:temperature scaling)|溫度縮放"),
     ("isotonic regression", "calibration", r"(?i:isotonic)"),
@@ -509,7 +511,7 @@ fn spans(text: &str, commas: bool) -> Vec<(usize, usize)> {
                 depth <= 0 && !math && after.is_whitespace() && !["e.g.", "i.e.", " al.", " vs.", "approx.", " fig.", " eq.", " no."].iter().any(|a| low.ends_with(a))
             }
             ',' => commas && depth <= 0 && !math && !(before.is_ascii_digit() && after.is_ascii_digit()),
-            '，' => commas,
+            '，' => commas && depth <= 0 && !math,
             _ => false,
         };
         if end {
@@ -536,7 +538,11 @@ fn denied(clause: &str, at: usize, end: usize) -> bool {
     static AFTER: OnceLock<Regex> = OnceLock::new();
     let before = BEFORE.get_or_init(|| re(r"(?i)(?-u:\b)(?:no|not|without|neither|nor|never|rather than|instead of)(?-u:\b)|未(?:使用|採用|做|進行|以|納入)|不(?:做|使用|採|以|進|納入)|沒有(?:使用|採用|做|進行)|無需|而非|並非"));
     let after = AFTER.get_or_init(|| re(r"(?i)(?:was|were|is|are) not (?:used|applied|performed)|未(?:使用|採用)|不(?:使用|採用)"));
-    before.is_match(&clause[..at]) || after.is_match(&clause[end..])
+    // A contrast inside a completed aside does not negate the next method.
+    // Leave a parenthesis containing the matched method intact on both sides.
+    static ASIDE: OnceLock<Regex> = OnceLock::new();
+    let aside = ASIDE.get_or_init(|| re(r"\([^()]*\)|（[^（）]*）"));
+    before.is_match(&aside.replace_all(&clause[..at], " ")) || after.is_match(&aside.replace_all(&clause[end..], " "))
 }
 
 /// One method found in a text: the clause and sentence it stands in (byte ranges) and what it is for.
@@ -1021,6 +1027,20 @@ mod tests {
         let basic = reported_methods(&methods_card(&["Platt calibration gave the slope and intercept."]), &[]);
         let joint = "We jointly estimated intercept $b_0$ and slope $b_1$.";
         let modified = "We used a modified integrated calibration index.";
+        let error = "A modified expected calibration error based on the integrated calibration index.";
+        let logistic = "We assessed logistic calibration.";
+        let base_fit = reported_methods(&methods_card(&[logistic]), &[]);
+        for text in ["A jointly estimated logistic calibration intercept.", "聯合估計之邏輯校準截距", error, "修正版期望校準誤差",
+                     "斜率（而非分組）及修正版期望校準誤差", "斜率（本次分析，而非分組）及修正版期望校準誤差"] {
+            assert_eq!(unsupported_methods(text, &base_fit).len(), 1, "{text}");
+        }
+        assert!(unsupported_methods("斜率（而非修正版期望校準誤差）", &base_fit).is_empty());
+        let joint_only = reported_methods(&methods_card(&[joint, logistic]), &[]);
+        assert!(unsupported_methods("A jointly estimated logistic calibration intercept.", &joint_only).is_empty());
+        assert_eq!(unsupported_methods(error, &joint_only).len(), 1);
+        assert!(unsupported_methods("We used expected calibration error.", &basic).is_empty());
+        let confirmed_error = reported_methods(&methods_card(&[error]), &[]);
+        assert!(unsupported_methods("修正版期望校準誤差", &confirmed_error).is_empty());
         for text in [joint, modified, "聯合估計截距與斜率", "整合校準指標之修正版", "採改良版整合校準指數"] {
             assert_eq!(unsupported_methods(text, &basic).len(), 1, "{text}");
         }
