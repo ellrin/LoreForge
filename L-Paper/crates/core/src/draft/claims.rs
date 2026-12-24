@@ -415,6 +415,10 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("Holm correction", "correction", r"(?-u:\b)Holm(?-u:\b)"),
     ("Bonferroni correction", "correction", r"(?i:bonferroni)"),
     ("Benjamini–Hochberg correction", "correction", r"Benjamini|(?i:false discovery rate)"),
+    // Reporting a slope and intercept does not say how they were estimated.
+    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
+    // A reference to a metric cannot establish use of a modified estimator.
+    ("modified integrated calibration index", "modified index", r"(?i:(?:modified|adapted|revised)(?: version of (?:the )?)? ?(?:integrated calibration index|ICI\b)|(?:integrated calibration index|ICI)(?: was)? (?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:整合校準指(?:數|標)|ICI)|(?:整合校準指(?:數|標)|ICI)(?:之|的)?(?:修正|改良|修改)版"),
     ("Platt calibration", "calibration", r"(?-u:\b)Platt(?-u:\b)"),
     ("temperature scaling", "calibration", r"(?i:temperature scaling)|溫度縮放"),
     ("isotonic regression", "calibration", r"(?i:isotonic)"),
@@ -725,7 +729,7 @@ pub fn check_prompt(rc: &RecordCard, lines: &Lines, cited: &[String], lab: &[Str
     // Each rule is a fault seen in a written paper; the last two keep careful sentences unflagged.
     let system = "You read one section of a research paper against its evidence, and name only the sentences that \
 claim more than the evidence does:\n\
-1. More than the result's lines allow, or past a limit.\n\
+1. More than the result's lines allow, or past a limit. Check the comparison set before accepting a superlative. A pairwise win is no overall rank. Preserve nested counts, including the number of groups per model. An inconclusive primary contrast cannot support preferring a secondary model.\n\
 2. A statistic read backwards or too far. Low power or a wide interval rules nothing out. An interval that includes the \
 null shows no direction: such results do not agree in direction, support an effect, or show equality, little effect or \
 being consistent with no true difference. An \
@@ -984,6 +988,23 @@ mod tests {
     }
 
     const HANDOFF: &str = "paper1_handoff.md";
+
+    #[test]
+    fn reporting_calibration_does_not_confirm_a_specific_estimator() {
+        let basic = reported_methods(&methods_card(&["Platt calibration gave the slope and intercept."]), &[]);
+        let joint = "We jointly estimated intercept $b_0$ and slope $b_1$.";
+        let modified = "We used a modified integrated calibration index.";
+        for text in [joint, modified, "聯合估計截距與斜率", "整合校準指標之修正版", "採改良版整合校準指數"] {
+            assert_eq!(unsupported_methods(text, &basic).len(), 1, "{text}");
+        }
+        let full = reported_methods(&methods_card(&[joint, modified]), &[]);
+        for text in [joint, modified, "聯合估計截距與斜率", "整合校準指標之修正版"] {
+            assert!(unsupported_methods(text, &full).is_empty(), "{text}");
+        }
+        for text in ["We did not use a modified ICI.", "Prior studies used a modified ICI.", "We reported the intercept and slope."] {
+            assert!(unsupported_methods(text, &basic).is_empty(), "{text}");
+        }
+    }
 
     #[test]
     fn development_plan_cannot_supply_reported_method() {
