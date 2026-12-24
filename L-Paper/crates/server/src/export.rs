@@ -791,13 +791,17 @@ pub(crate) fn preflight_check(paper: &Path, ws: Option<&Path>, report: &mut Repo
     let main_masked = pc_core::front::masked(&main_raw);
     let sections = pc_core::open::sections(paper);
 
+    report.warnings.extend(crate::draft::autofloats::flow_wording(&pc_core::draft::session::draft_dir(paper), &sections));
+
     // 1. Placeholders and pending marks in source files.
     let mut n999 = count_placeholder_999(&main_masked);
     let mut has_email_placeholder = main_masked.contains("(email)");
     let mut has_tbc = main_masked.to_ascii_lowercase().contains("to be confirmed by the authors");
     let mut full_text = main_masked.clone();
-    for s in &sections {
-        let sec_path = paper.join(&s.file);
+    // Standard sections live under sections/, and custom layouts can repeat the main file.
+    let mut seen = std::collections::BTreeSet::from([main_path.clone()]);
+    for sec_path in pc_core::open::source_files(paper) {
+        if !seen.insert(sec_path.clone()) { continue; }
         if let Ok(t) = std::fs::read_to_string(&sec_path) {
             let masked = pc_core::front::masked(&t);
             n999 += count_placeholder_999(&masked);
@@ -1751,6 +1755,18 @@ Output written on /tmp/b/main.pdf (5 pages, 12345 bytes).
         finalize_report_status(&mut clean);
         assert!(clean.ok);
         assert!(clean.warnings.is_empty());
+    }
+
+    #[test]
+    fn preflight_finds_placeholders_in_the_section_directory_once() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("sections")).unwrap();
+        std::fs::write(p.join("main.tex"), r"\begin{document}\input{sections/01-intro}\end{document}").unwrap();
+        std::fs::write(p.join("sections/01-intro.tex"), "\\section{Intro}\nApproval 999. Score 0.999. % 999\n").unwrap();
+        let mut report = Report { ok: true, ..Default::default() };
+        preflight_check(p, None, &mut report);
+        assert!(!report.ok && report.warnings.iter().any(|x| x.contains("1 處佔位數字")), "{:?}", report.warnings);
     }
 
     #[test]

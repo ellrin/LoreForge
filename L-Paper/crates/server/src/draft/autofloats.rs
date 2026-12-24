@@ -682,6 +682,44 @@ fn last_label_in(p: &str) -> Option<String> {
     out
 }
 
+/// A caption can survive a simplified drawing. Flag unmatched steps for review
+/// without editing the author's list, the drawing, or the surrounding paragraph.
+pub(crate) fn flow_wording(draft: &Path, sections: &[pc_core::paper::Section]) -> Vec<String> {
+    let mut warnings = vec![];
+    for (label, saved) in flow_list::all(draft) {
+        if !saved.confirmed || !saved.drawn { continue; }
+        let figure = saved.list.text().to_ascii_lowercase();
+        let cites = [format!("\\ref{{{label}}}"), format!("\\autoref{{{label}}}"), format!("\\cref{{{label}}}")];
+        let tag = format!("\\label{{{label}}}");
+        for section in sections {
+            for (at, raw) in section.paragraphs.iter().enumerate() {
+                let p = pc_core::front::masked(raw);
+                let mut inspect = |part: &str, line: &str| {
+                    // This is a vocabulary mismatch, never proof that the procedure was not used.
+                    let lower = line.to_ascii_lowercase();
+                    let missing: Vec<_> = [("calibrat", "calibration"), ("threshold", "threshold"),
+                        ("external", "external"), ("subgroup", "subgroup"), ("bootstrap", "bootstrap")]
+                        .into_iter().filter_map(|(stem, name)| {
+                            let has = |text: &str| text.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.starts_with(stem));
+                            (has(&lower) && !has(&figure)).then_some(name)
+                        }).collect();
+                    if !missing.is_empty() {
+                        warnings.push(format!("{label}（{} ¶{}）{part}提到 {}，流程圖確認清單未列出，請核對圖文範圍。", section.file, at + 1, missing.join("、")));
+                    }
+                };
+                if p.contains(&tag) && p.contains("\\begin{figure") {
+                    if let Some((a,b)) = last_caption_span(&p) { inspect("圖說", &p[a..b]); }
+                } else if cites.iter().any(|r| p.contains(r)) {
+                    for line in pc_core::text::sentences(&p) {
+                        if cites.iter().any(|r| line.contains(r)) { inspect("引用句", &line); }
+                    }
+                }
+            }
+        }
+    }
+    warnings
+}
+
 fn last_caption_span(p: &str) -> Option<(usize, usize)> {
     let mut found = None;
     let mut i = 0;
@@ -3298,6 +3336,31 @@ pub(in crate::draft) mod tests {
         let mut size = lore_plot::Size { w: Some(178.0), h: Some(85.0) };
         fit_plot_column(&mut size, &mut grid, 3, page);
         assert_eq!((grid["cols"].as_u64(), size.h), (Some(2), Some(178.0)));
+    }
+
+    #[test]
+    fn workflow_review_localizes_unlisted_steps_to_the_caption_or_referring_sentence() {
+        let d = tempfile::tempdir().unwrap();
+        let list = flow_list::tests::two_starts();
+        let mut entry = flow_list::Stored { list, confirmed: true, drawn: true, ..Default::default() };
+        let save = |e: &flow_list::Stored| flow_list::store(d.path(), "fig:study", e.clone()).unwrap();
+        save(&entry);
+        let sections = [pc_core::paper::parse_section("design.tex", r"\section{Design}
+Fig.~\ref{fig:study} shows calibration. We examined subgroups separately.
+
+\begin{figure}
+\caption[Steps]{Training and threshold selection.}
+\label{fig:study}
+\end{figure}
+
+We also bootstrapped results in Fig.~\ref{fig:other}.")];
+        let w = flow_wording(d.path(), &sections);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("引用句") && w[0].contains("calibration") && !w[0].contains("subgroup"));
+        assert!(w[1].contains("圖說") && w[1].contains("threshold"));
+        entry.list.metrics[0].name = "Calibration thresholds".into();
+        save(&entry);
+        assert!(flow_wording(d.path(), &sections).is_empty());
     }
 
     #[test]

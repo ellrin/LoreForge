@@ -526,7 +526,7 @@ pub(crate) fn stored(draft_dir: &Path, label: &str) -> Option<Stored> {
     all(draft_dir).remove(label)
 }
 
-fn all(draft_dir: &Path) -> BTreeMap<String, Stored> {
+pub(super) fn all(draft_dir: &Path) -> BTreeMap<String, Stored> {
     std::fs::read_to_string(draft_dir.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
