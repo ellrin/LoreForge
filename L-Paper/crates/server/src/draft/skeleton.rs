@@ -2827,6 +2827,27 @@ pub(super) fn cited_lines(c: &Ctx, keys: &[String]) -> Vec<String> {
         .collect()
 }
 
+// Bibliography notes sometimes mix a finding with comments on an old draft
+// or code. Implementation details must come from the confirmed study record.
+fn literature_only(mut lines: Vec<String>) -> Vec<String> {
+    let internal = |note: &str| {
+        let lower = note.to_ascii_lowercase();
+        lower.split(|c: char| !c.is_ascii_alphabetic()).any(|word| matches!(word, "repo" | "repository"))
+            || ["methods draft", "our draft", "our code", "our implementation", "舊稿", "本專案", "本研究程式", "程式碼"]
+                .iter().any(|phrase| lower.contains(phrase))
+    };
+    for line in &mut lines {
+        let Some((citation, note)) = line.split_once("; the author's note: ") else { continue };
+        if !internal(note) { continue; }
+        // Removing only the trigger word leaves the claim intact.
+        let kept: Vec<_> = note.split(['／', '\n']).map(str::trim)
+            .filter(|part| !part.is_empty() && !internal(part)).collect();
+        let text = kept.join(" / ");
+        *line = if text.is_empty() { citation.to_owned() } else { format!("{citation}; the author's note: {text}") };
+    }
+    lines
+}
+
 type RulesPart = (&'static str, rules::Leaf, rules::Inputs);
 
 /// The leaf every paragraph of a chapter shares. Results and Discussion state findings first;
@@ -2860,8 +2881,8 @@ fn rules_inputs(c: &Ctx, sess: &Session, k: &Skeleton, id: &str) -> Option<Resul
         // the plain names go in first: the paragraphs' shares are found in the words the text uses
         let plain = &nm::renamed(card);
         let mut inputs = match section.role.as_str() {
-            "discussion" => rules::gather_discussion(plain, k, p, cited_lines(c, &p.cites), &sess.takeaway),
-            "methods" => rules::gather_methods(plain, k, p, cited_lines(c, &p.cites)),
+            "discussion" => rules::gather_discussion(plain, k, p, literature_only(cited_lines(c, &p.cites)), &sess.takeaway),
+            "methods" => rules::gather_methods(plain, k, p, literature_only(cited_lines(c, &p.cites))),
             "conclusion" => rules::gather_conclusion(plain, k, p, &sess.takeaway),
             _ => rules::gather_introduction(plain, k, p, cited_lines(c, &p.cites), &sess.takeaway, &c.key_value),
         };
@@ -4067,6 +4088,18 @@ mod tests {
         let mut confirmed = [q.clone()];
         neutral_method_questions(&mut confirmed, &[], &|_| vec![]);
         assert_eq!(confirmed[0], q);
+    }
+
+    #[test]
+    fn a_bibliography_key_survives_but_comments_about_draft_implementation_do_not() {
+        let ref_line = r"\cite{ellrin}: Widget tests (2024)";
+        let ordinary = format!("{ref_line}; the author's note: evaluation only");
+        let mixed = format!("{ordinary} ／ repo 使用修正版估計");
+        let draft = format!("{ref_line}; the author's note: methods draft used a modified index");
+        let original = vec![ordinary.clone(), mixed, draft];
+        let cleaned = literature_only(original.clone());
+        assert_eq!(cleaned, [ordinary.clone(), ordinary, ref_line.to_owned()]);
+        assert!(original[1].contains("repo"));
     }
 
     #[test]
