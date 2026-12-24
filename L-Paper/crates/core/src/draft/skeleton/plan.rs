@@ -58,6 +58,10 @@ const OUTLINE_RULES: &str = concat!(
     "17. A \"Discussion comparison\" paragraph needs a cited work whose note states a finding to set beside the result; with none, there is no such paragraph. A work goes to a paragraph only for the statement its note supports, and at most 4 works of the literature go to one Introduction paragraph (data sets and methods this study used are not counted). A work with no use is named in `left_out`.\n",
     // The training size and the primary models' own values were nowhere in the text.
     "18. Methods gives the size of every data set, the one used for training too. The Results paragraph of the primary comparison gives each model's own value beside the difference.\n",
+    // An aim alone leaves the abstract without the problem or the reason for this comparison.
+    "19. Plan the Introduction and the eventual abstract around the same question. Choose the relevant moves, combining them when useful. Use the dominant move as `kind`: Intro background (current practice), Intro origin (why a strategy is plausible), Intro turn (what remains unknown), Intro design (why this comparison), Intro aim (the contribution that answers the gap). Expand the opening with cited evidence. Give each block a distinct `purpose` and each paragraph a new step in `points`. Do not write an abstract here.\n",
+    // Links refer to planned blocks, so a moved paragraph needs no copied prose or guessed evidence.
+    "20. Where a specific design tests that question, link the Introduction block via `of` to its Methods block and the Methods block via `of` to the Results block it serves. Otherwise leave `of` empty. Keep study sources, cited findings and author answers distinct. Leave an unsupported rationale as an open question. Close the Introduction on what the design can establish, without previewing results or recommending a winner.\n",
 );
 
 pub fn schema() -> Value {
@@ -1459,6 +1463,7 @@ mod tests {
     fn the_planning_prompt_carries_every_rule() {
         let p = prompt(&Input::default());
         for rule in [
+            "Intro background", "Intro origin", "Intro turn", "Intro design", "Intro aim", "Do not write an abstract here", "unsupported rationale as an open question",
             "Plan in this order", "first Results (the claims of rule 8", "then Discussion (what the results mean, what differs, limits of the method itself)", "Return the sections in PAPER order",
             "Each claim is said in full once, in its home section", "Never repeat the same baseline numbers across multiple Results paragraphs", "lead with the finding and plan concise analytical points", "NEVER dump every row/cell",
             "include the core mathematical equations", "NEVER put draft meta-notes", "Questions: only where the skeleton needs the author", "Do not invent results, numbers or citations",
@@ -1469,6 +1474,24 @@ mod tests {
         }
         assert!(!p.system.contains("one block per table or figure"));
         assert_eq!(schema()["properties"]["left_out"]["type"], "array");
+    }
+
+    #[test]
+    fn a_question_links_to_the_design_and_result_by_id() {
+        let mut sk = Skeleton::default();
+        let reply = r#"{"sections":[
+            {"title":"Results","role":"results","blocks":[{"key":"res","paras":[{"say":"差距未定"}]}]},
+            {"title":"Introduction","role":"introduction","blocks":[{"key":"gap","of":"how","purpose":"辨認量測落差","paras":[{"say":"訊號是否一致","kind":"Intro turn"}]}]},
+            {"title":"Methods","role":"methods","blocks":[{"key":"how","of":"res","paras":[{"say":"配對比較"}]}]}
+        ],"questions":[]}"#;
+        let planned = parse(reply, &Known::default(), &mut sk).unwrap();
+        install(&mut sk, planned);
+        let blocks: Vec<_> = sk.sections.iter().map(|s| &s.blocks[0]).collect();
+        assert_eq!(blocks[0].paras[0].kind, "Intro turn");
+        assert_eq!(blocks[0].purpose, "辨認量測落差");
+        assert_eq!(blocks[0].of.as_ref(), Some(&blocks[1].id));
+        assert_eq!(blocks[1].of.as_ref(), Some(&blocks[2].id));
+        assert!(blocks[2].of.is_none());
     }
 
     #[test]
