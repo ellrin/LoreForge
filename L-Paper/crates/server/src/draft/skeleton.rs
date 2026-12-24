@@ -737,7 +737,7 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
                 let k = sess.skeleton.get_or_insert_with(Default::default);
                 let mut planned = skp::parse(&reply, &known, k)?;
                 if let Some(check) = method_check(&c2.draft_dir, &snapshot) {
-                    neutral_method_questions(&mut planned.questions, &check);
+                    neutral_method_questions(&mut planned.questions, &planned.sections, &check);
                 }
                 if !planned.dropped_ids.is_empty() {
                     plan_warnings.push(format!(
@@ -2208,12 +2208,28 @@ fn method_check(draft_dir: &Path, sess: &Session) -> Option<impl Fn(&str) -> Vec
 
 // Two choices can assume the same unverified method. Check only fresh planner text,
 // before installing the question, so existing author discussions remain untouched.
-fn neutral_method_questions(questions: &mut [sk::Thread], check: &dyn Fn(&str) -> Vec<MethodClaim>) {
+fn neutral_method_questions(questions: &mut [sk::Thread], sections: &[sk::Section], check: &dyn Fn(&str) -> Vec<MethodClaim>) {
     for q in questions {
         if q.status != "open" || q.messages.iter().any(|m| m.who != "ai") { continue; }
-        let methods: BTreeSet<_> = std::iter::once(q.question.as_str())
+        let mut methods: BTreeSet<_> = std::iter::once(q.question.as_str())
             .chain(q.options.iter().map(|o| o.text.as_str()))
             .flat_map(check).map(|c| c.method).collect();
+        // A short name such as "the current joint fit" is ambiguous on its own.
+        // Resolve it only against an unverified method in the same planned paragraph.
+        let text = std::iter::once(q.question.as_str()).chain(q.options.iter().map(|o| o.text.as_str()))
+            .collect::<Vec<_>>().join(" ").to_lowercase();
+        if let Some(p) = sections.iter().flat_map(|s| &s.blocks).flat_map(|b| &b.paras).find(|p| p.id == q.anchor) {
+            for claim in std::iter::once(p.say.as_str()).chain(p.points.iter()
+                .flat_map(|pt| [pt.text.as_str(), pt.detail.as_str()])).flat_map(check) {
+                let aliases: &[&str] = match claim.method.as_str() {
+                    "joint estimation of slope and intercept" => &["聯合估計", "共同估計", "joint fit", "joint estimation"],
+                    "modified integrated calibration index" => &["修正版指標", "改良版指標", "modified index"],
+                    "modified expected calibration error" => &["修正校準誤差", "modified error"],
+                    _ => &[],
+                };
+                if aliases.iter().any(|alias| text.contains(alias)) { methods.insert(claim.method); }
+            }
+        }
         if methods.is_empty() { continue; }
         let names = methods.into_iter().collect::<Vec<_>>().join("、");
         q.question = format!("紀錄尚無法確認是否使用 {names}。這項分析實際採用哪種方法？請提供依據，或先留待確認。");
@@ -4040,7 +4056,7 @@ mod tests {
         let mut answered = q.clone();
         answered.messages.push(sk::Msg { who: "me".into(), text: "讓我查一下".into() });
         let mut qs = [q.clone(), alt, answered.clone()];
-        neutral_method_questions(&mut qs, &|text| unsupported_methods(text, &[]));
+        neutral_method_questions(&mut qs, &[], &|text| unsupported_methods(text, &[]));
         for item in &qs[..2] {
             assert!(item.question.contains("是否使用") && item.options.is_empty(), "{item:?}");
             assert_eq!(item.messages[0].text, item.question);
@@ -4049,8 +4065,20 @@ mod tests {
         }
         assert_eq!(qs[2], answered);
         let mut confirmed = [q.clone()];
-        neutral_method_questions(&mut confirmed, &|_| vec![]);
+        neutral_method_questions(&mut confirmed, &[], &|_| vec![]);
         assert_eq!(confirmed[0], q);
+    }
+
+    #[test]
+    fn a_short_method_question_inherits_only_its_own_unverified_premise() {
+        let k = methods_with(vec![stated("p1", &["聯合估計截距與斜率"], ""), stated("p2", &["其他模型"], "")]);
+        let q = |id: &str, question: &str| sk::Thread { anchor: id.into(), status: "open".into(), question: question.into(), ..Default::default() };
+        let old = "是否維持目前的聯合估計？";
+        let mut qs = [q("p1", old), q("p2", old), q("p1", "如何呈現表格？")];
+        let original = qs.clone();
+        neutral_method_questions(&mut qs, &k.sections, &|x| pc_core::draft::claims::unsupported_methods(x, &[]));
+        assert!(qs[0].question.contains("尚無法確認"));
+        assert_eq!(qs[1..], original[1..]);
     }
 
     fn wilson(text: &str) -> Vec<pc_core::draft::claims::MethodClaim> {

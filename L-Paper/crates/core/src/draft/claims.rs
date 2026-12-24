@@ -422,7 +422,7 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("Bonferroni correction", "correction", r"(?i:bonferroni)"),
     ("Benjamini–Hochberg correction", "correction", r"Benjamini|(?i:false discovery rate)"),
     // Reporting a slope and intercept does not say how they were estimated.
-    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?:jointly|simultaneously) (?:estimated|fitted) (?:logistic )?(?:calibration )?intercept|(?:聯合|同時|共同)估計(?:之|的)?(?:邏輯)?(?:再)?(?:校準)?截距|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
+    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?i:intercept (?:was |is )?(?:jointly estimated|estimated jointly|jointly fitted) with (?:the )?slope)|(?:聯合|共同)(?:之|的)?(?:校準)?截距|(?:jointly|simultaneously) (?:estimated|fitted) (?:logistic )?(?:calibration )?intercept|(?:聯合|同時|共同)估計(?:之|的)?(?:邏輯)?(?:再)?(?:校準)?截距|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
     // A reference to a metric cannot establish use of a modified estimator.
     ("modified integrated calibration index", "modified index", r"(?i:(?:modified|adapted|revised)(?: version of (?:the )?)? ?(?:integrated calibration index|ICI\b)|(?:integrated calibration index|ICI)(?: was)? (?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:整合校準指(?:數|標)|ICI)|(?:整合校準指(?:數|標)|ICI)(?:之|的)?(?:修正|改良|修改)版"),
     // A modified error estimator needs separate support even when the source names an index.
@@ -1036,6 +1036,10 @@ mod tests {
         }
         assert!(unsupported_methods("斜率（而非修正版期望校準誤差）", &base_fit).is_empty());
         let joint_only = reported_methods(&methods_card(&[joint, logistic]), &[]);
+        for shortened in ["斜率、聯合截距與誤差", "Our intercept was jointly estimated with the slope."] {
+            assert_eq!(unsupported_methods(shortened, &basic).len(), 1);
+            assert!(unsupported_methods(shortened, &joint_only).is_empty());
+        }
         assert!(unsupported_methods("A jointly estimated logistic calibration intercept.", &joint_only).is_empty());
         assert_eq!(unsupported_methods(error, &joint_only).len(), 1);
         assert!(unsupported_methods("We used expected calibration error.", &basic).is_empty());
