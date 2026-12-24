@@ -1081,7 +1081,7 @@ Table~\\ref{...} or Fig.~\\ref{...}, never a typed number. The inputs are the on
 Never write an editorial note or a placeholder such as [Author to confirm], and never mention a figure, table or equation the inputs do not give.";
 
 // A pairwise win was reported as first overall and strata were counted as intervals.
-const SCOPE: &str = "Keep counts with their unit and nesting (groups per model, not a count of intervals). Keep each value with its population, time, resolution, endpoint and comparator. Never calculate totals or differences. A pairwise advantage establishes no overall rank. No cause without a supplied reason.\n";
+const SCOPE: &str = "Keep counts with their unit and nesting (groups per model, not a count of intervals). Keep each value with its population, time, resolution, endpoint and comparator. For a before/after change use matched conditions, including the same resolution. Report other settings separately. If matching is unknown, describe observations separately. Never calculate totals or differences. A pairwise advantage establishes no overall rank. No cause without a supplied reason.\n";
 
 /// One paragraph's prompt: the root, its leaf and the inputs the leaf names. The reply is
 /// [`crate::compose::reply_schema`]'s.
@@ -1481,6 +1481,7 @@ mod tests {
         for p in [prompt(&rule, &root, &i), section_prompt(&root, &[("results/main", rule, i)])] {
             assert!(!p.system.contains("then why it came out so") && !p.system.contains("Explain with a cause"));
             assert!(p.system.contains("no overall rank") && p.system.contains("groups per model"));
+            assert!(p.system.contains("same resolution") && p.system.contains("If matching is unknown"));
             assert!(p.user.contains("explain no cause"));
         }
     }
