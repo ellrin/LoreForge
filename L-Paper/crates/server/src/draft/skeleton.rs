@@ -735,7 +735,10 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
             with_sk(&c2.draft_dir, |sess| {
                 let snapshot = sess.clone();
                 let k = sess.skeleton.get_or_insert_with(Default::default);
-                let planned = skp::parse(&reply, &known, k)?;
+                let mut planned = skp::parse(&reply, &known, k)?;
+                if let Some(check) = method_check(&c2.draft_dir, &snapshot) {
+                    neutral_method_questions(&mut planned.questions, &check);
+                }
                 if !planned.dropped_ids.is_empty() {
                     plan_warnings.push(format!(
                         "骨架包含無效或未登錄的編號，已自動略過（{}），請確認是否漏綁證據或引用。",
@@ -2201,6 +2204,23 @@ pub(super) fn reported_methods(draft_dir: &Path, sess: &Session) -> Option<Vec<p
 fn method_check(draft_dir: &Path, sess: &Session) -> Option<impl Fn(&str) -> Vec<MethodClaim> + use<>> {
     let reported = reported_methods(draft_dir, sess)?;
     Some(move |text: &str| pc_core::draft::claims::unsupported_methods(text, &reported))
+}
+
+// Two choices can assume the same unverified method. Check only fresh planner text,
+// before installing the question, so existing author discussions remain untouched.
+fn neutral_method_questions(questions: &mut [sk::Thread], check: &dyn Fn(&str) -> Vec<MethodClaim>) {
+    for q in questions {
+        if q.status != "open" || q.messages.iter().any(|m| m.who != "ai") { continue; }
+        let methods: BTreeSet<_> = std::iter::once(q.question.as_str())
+            .chain(q.options.iter().map(|o| o.text.as_str()))
+            .flat_map(check).map(|c| c.method).collect();
+        if methods.is_empty() { continue; }
+        let names = methods.into_iter().collect::<Vec<_>>().join("、");
+        q.question = format!("紀錄尚無法確認是否使用 {names}。這項分析實際採用哪種方法？請提供依據，或先留待確認。");
+        q.kind = "missing".into();
+        q.options.clear();
+        q.messages = vec![sk::Msg { who: "ai".into(), text: q.question.clone() }];
+    }
 }
 
 /// Explicit writer constraint for any unverified methods still present in a paragraph's planned
@@ -4005,6 +4025,34 @@ mod tests {
     use super::*;
 
     /// Holds two clauses to be unsupported: the card says every interval was bootstrapped.
+    #[test]
+    fn proposed_methods_are_questions_not_premises_and_author_answers_are_preserved() {
+        use pc_core::draft::claims::unsupported_methods;
+        let q = sk::Thread {
+            anchor: "p1".into(), kind: "choice".into(), status: "open".into(),
+            question: "要維持現有斜率與截距聯合估計，還是另補數值？".into(),
+            options: vec![sk::Opt { id: "o1".into(), text: "維持現有估計".into() }],
+            ..Default::default()
+        };
+        let mut alt = q.clone();
+        alt.question = "如何分析？".into();
+        alt.options[0].text = "照舊使用改良版整合校準指標".into();
+        let mut answered = q.clone();
+        answered.messages.push(sk::Msg { who: "me".into(), text: "讓我查一下".into() });
+        let mut qs = [q.clone(), alt, answered.clone()];
+        neutral_method_questions(&mut qs, &|text| unsupported_methods(text, &[]));
+        for item in &qs[..2] {
+            assert!(item.question.contains("是否使用") && item.options.is_empty(), "{item:?}");
+            assert_eq!(item.messages[0].text, item.question);
+            assert_eq!(item.status, "open");
+            assert_eq!(item.anchor, "p1");
+        }
+        assert_eq!(qs[2], answered);
+        let mut confirmed = [q.clone()];
+        neutral_method_questions(&mut confirmed, &|_| vec![]);
+        assert_eq!(confirmed[0], q);
+    }
+
     fn wilson(text: &str) -> Vec<pc_core::draft::claims::MethodClaim> {
         ["比例另以 Wilson", "proportions used Wilson intervals"]
             .iter()
