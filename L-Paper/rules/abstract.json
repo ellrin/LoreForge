@@ -1,6 +1,6 @@
 {
   "order": "For free prose, start with the situation and specific gap. Explain why a strategy makes sense, how this study tests it, then report results, primary comparison first. Answer the opening question.",
-  "inputs": ["claims", "takeaway"],
+  "inputs": ["claims"],
   "move": "Follow the journal's structure and word limit. A structured objective can come first. Spell out every abbreviation at first use. No citations, equations or references to figures and tables.",
   "check": "Keep the model, measure, population and comparator with each number. Mark descriptive and exploratory results. Uncertainty cannot justify recommending a secondary comparator.",
   "avoid": "Anything from development data. Claims, causes or numbers not in the text. A copy of the key value sentence. Placeholders. Forced advice or future work. Give no command."

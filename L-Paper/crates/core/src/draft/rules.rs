@@ -797,21 +797,33 @@ fn abstract_setup(k: &Skeleton) -> Vec<(&'static str, String)> {
         let tail = abstract_units(&last.text);
         let aim = tail.iter().find(|s| AIM.is_match(s)).or_else(|| tail.first()).cloned().unwrap_or_default();
         let topic = stems(&aim);
-        let mut moves: [Option<(usize, String)>; 3] = Default::default();
+        // The paragraphs with the most words in common with the aim are usually late
+        // comparisons. They cannot outrank the author's explicit setup and turning point.
+        let mut moves: [Option<((bool, bool, usize), String)>; 3] = Default::default();
         for p in prior.iter().copied().chain(std::iter::once(*last)) {
             let kind = p.kind.to_lowercase();
-            for line in abstract_units(&p.text) {
+            for (at, line) in abstract_units(&p.text).into_iter().enumerate() {
                 // Legacy closing paragraphs sometimes added recommendations after the aim.
                 if p.id == last.id && line == aim { break; }
                 if line == aim || DECIMAL.is_match(&line) { continue; }
-                let (slot, explicit) = if GAP.is_match(&line) {
+                let low = line.to_lowercase();
+                let (slot, explicit) = if kind.contains("background") && at == 0 {
+                    (0, true)
+                } else if kind.contains("turn") && (at == 0 && !GAP.is_match(&line) && !low.contains("although")) {
+                    (0, false)
+                } else if kind.contains("turn") || GAP.is_match(&line) {
                     (1, kind.contains("turn"))
                 } else if kind.contains("origin") || kind.contains("design") {
-                    (2, true)
-                } else if !AIM.is_match(&line) && !line.to_lowercase().contains("we ") && !line.to_lowercase().contains("development") {
-                    (0, kind.contains("background"))
+                    (2, kind.contains("origin"))
+                } else if !AIM.is_match(&line) && !low.contains("we ") && !low.contains("development") {
+                    (0, false)
                 } else { continue };
-                let score = stems(&line).intersection(&topic).count() + usize::from(explicit);
+                let concrete = match slot {
+                    0 => at == 0,
+                    1 => !AIM.is_match(&line) && !low.contains("whether") && !low.contains("unclear"),
+                    _ => ["in principle", "because", "should help", "could help", "would allow", "may help"].iter().any(|x| low.contains(x)),
+                };
+                let score = (explicit, concrete, stems(&line).intersection(&topic).count());
                 if moves[slot].as_ref().is_none_or(|(old, _)| *old < score) {
                     moves[slot] = Some((score, line));
                 }
@@ -866,8 +878,27 @@ pub fn gather_abstract(rc: &RecordCard, k: &Skeleton, takeaway: &str, length: (u
     let clean = |text: &str| abstract_units(text).join(" ");
     let written = |role: &'static str| chapter(k, role).filter(|p| !p.text.trim().is_empty());
     let mut claims = abstract_setup(k);
-    claims.extend(paper_claims(rc, k).iter().filter_map(|c| c.split_once(": ")).map(|(what, c)| (match what { "Result" => "Result", "Other result" => "Other result", "Reading" => "Reading", _ => "Limitation" }, clean(c))));
-    claims.extend(written("conclusion").map(|p| ("Conclusion", clean(&p.text))));
+    // The abstract used to inherit every discussion paragraph and recommendations.
+    // Keep whole comparisons, including a second endpoint in the following sentence.
+    let key: Vec<_> = written("results").filter(|p| is_main(&p.kind)).collect();
+    if key.is_empty() {
+        claims.extend(paper_claims(rc, k).iter().filter_map(|s| s.strip_prefix("Other result: ").map(|line| ("Other result", clean(line)))));
+    } else {
+        for p in key {
+            let mut units = abstract_units(&p.text).into_iter();
+            let Some(first) = units.next() else { continue };
+            let mut selected = vec![first];
+            let needed = if DECIMAL.is_match(&selected[0]) { 1 } else { 2 };
+            selected.extend(units.filter(|line| DECIMAL.is_match(line)).take(needed));
+            claims.push(("Result", selected.join(" ")));
+        }
+    }
+    for p in written("discussion").filter(|p| discussion_leaf(&p.kind, "") == "discussion/limitation").take(2) {
+        if let Some(first) = abstract_units(&p.text).first() { claims.push(("Limitation", first.clone())); }
+    }
+    if let Some(p) = written("conclusion").next() {
+        if let Some(first) = abstract_units(&p.text).first() { claims.push(("Conclusion", first.clone())); }
+    }
     let claims = claims.into_iter().filter(|c| !c.1.is_empty()).map(|(what, c)| format!("{what}: {c}")).collect();
     Inputs { id: "abs".into(), say: "The abstract of this paper.".into(), claims, takeaway: takeaway.trim().to_string(), section: "Abstract", length, ..Default::default() }
 }
@@ -1057,6 +1088,9 @@ pub fn prompt(leaf: &Leaf, root: &Leaf, inputs: &Inputs) -> Prompt {
         rule_lines("Every paragraph", root),
         rule_lines("This paragraph", leaf)
     );
+    let system = if section == "Abstract" {
+        system + "These are candidate statements. Select only those needed to answer the question. In free prose, spend the opening sentences on current practice, a specific obstacle and why the proposed strategy could help before introducing our comparison. Do not start with whether the experiment succeeded. Close with the answer, leaving advice for Discussion.\n"
+    } else { system };
     let system = if matches!(section, "Results" | "Discussion" | "Abstract") { system + SCOPE } else { system };
     Prompt { system, user: body(leaf, inputs, true) }
 }
@@ -1575,6 +1609,29 @@ mod tests {
         }
         assert_eq!(a.claims.iter().filter(|s| s.starts_with("Method:")).count(), 3);
         assert_eq!(a.length, (150, 250));
+    }
+
+    #[test]
+    fn the_authors_setup_beats_a_later_comparison_and_keeps_both_endpoints() {
+        let (rc, mut k) = study();
+        let intro = &mut k.sections[0].blocks[0].paras;
+        intro.clear();
+        for (kind, text) in [
+            ("background", "Routine screening is common, yet defects escape notice."),
+            ("origin", "Transfer is popular. In principle, training should help identify surface texture."),
+            ("turn", "Although examples are abundant, their labels miss small cracks."),
+            ("comparison", "Matching widgets for public training remains unclear."),
+            ("aim", "We compared matching widgets for public training.")
+        ] {
+            intro.push(Para { id: kind.into(), kind: format!("Intro {kind}"), text: text.into(), ..Default::default() });
+        }
+        let r = k.sections.iter_mut().find(|s| s.role == "results").unwrap();
+        r.blocks[0].paras[0].text = "The directions differed. Sensitivity rose by 0.12. Precision fell by 0.14. Internal validation gave 0.999.".into();
+        let input = gather_abstract(&rc, &k, "", (150, 250)).claims.join("\n");
+        for wanted in ["Background: Routine screening", "Gap: Although examples", "Strategy: In principle", "0.12", "0.14"] {
+            assert!(input.contains(wanted), "{wanted}: {input}");
+        }
+        assert!(!input.contains("remains unclear") && !input.contains("0.999"));
     }
 
     #[test]
