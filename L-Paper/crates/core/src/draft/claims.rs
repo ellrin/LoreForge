@@ -422,11 +422,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("Bonferroni correction", "correction", r"(?i:bonferroni)"),
     ("Benjamini–Hochberg correction", "correction", r"Benjamini|(?i:false discovery rate)"),
     // Reporting a slope and intercept does not say how they were estimated.
-    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?i:intercept (?:was |is )?(?:jointly estimated|estimated jointly|jointly fitted) with (?:the )?slope)|(?:聯合|共同)(?:之|的)?(?:校準)?截距|(?:jointly|simultaneously) (?:estimated|fitted) (?:logistic )?(?:calibration )?intercept|(?:聯合|同時|共同)估計(?:之|的)?(?:邏輯)?(?:再)?(?:校準)?截距|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
+    ("joint estimation of slope and intercept", "joint fit", r"(?i:(?:jointly|simultaneously) (?:estimat\w*|fit\w*)|joint estimation of).{0,30}(?:intercept.{0,32}slope|slope.{0,32}intercept)|(?:intercept.{0,32}slope|slope.{0,32}intercept).{0,24}(?:estimated jointly|jointly estimated|fitted jointly)|(?i:intercept (?:was |is )?(?:jointly estimated|estimated jointly|jointly fitted) with (?:the )?slope)|截距(?:採用?|以|為|係以)?(?:聯合|共同)估計|(?:聯合|共同)(?:之|的)?(?:校準)?截距|(?:jointly|simultaneously) (?:estimated|fitted) (?:logistic )?(?:calibration )?intercept|(?:聯合|同時|共同)估計(?:之|的)?(?:邏輯)?(?:再)?(?:校準)?截距|(?:聯合|同時|共同)估計.{0,8}(?:截距.{0,8}斜率|斜率.{0,8}截距)|(?:截距.{0,8}斜率|斜率.{0,8}截距).{0,8}(?:聯合|同時|共同)估計"),
     // A reference to a metric cannot establish use of a modified estimator.
     ("modified integrated calibration index", "modified index", r"(?i:(?:modified|adapted|revised)(?: version of (?:the )?)? ?(?:integrated calibration index|ICI\b)|(?:integrated calibration index|ICI)(?: was)? (?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:整合校準指(?:數|標)|ICI)|(?:整合校準指(?:數|標)|ICI)(?:之|的)?(?:修正|改良|修改)版"),
     // A modified error estimator needs separate support even when the source names an index.
-    ("modified expected calibration error", "modified error", r"(?i:(?:modified|adapted|revised) (?:expected calibration error|ECE\b)|(?:expected calibration error|ECE) (?:was )?(?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:期望校準誤差|預期校準誤差|ECE)|(?:期望校準誤差|預期校準誤差|ECE)(?:之|的)?(?:修正|改良|修改)版"),
+    ("modified expected calibration error", "modified error", r"(?i:(?:modified|adapted|revised) (?:expected calibration error|ECE\b)|(?:expected calibration error|ECE) (?:was )?(?:modified|adapted|revised))|(?:改良|修正|修改)(?:版|後的|的)?\s*(?:期望校準誤差|預期校準誤差|ECE)|(?:期望校準誤差|預期校準誤差|ECE)(?:(?:之|的)?(?:修正|改良|修改)版|(?:係|為)?(?:改寫|修改|改編)自)"),
     ("Platt calibration", "calibration", r"(?-u:\b)Platt(?-u:\b)"),
     ("temperature scaling", "calibration", r"(?i:temperature scaling)|溫度縮放"),
     ("isotonic regression", "calibration", r"(?i:isotonic)"),
@@ -1021,6 +1021,25 @@ mod tests {
     }
 
     const HANDOFF: &str = "paper1_handoff.md";
+
+    #[test]
+    fn estimate_details_need_evidence_even_if_the_planned_title_was_removed() {
+        let joint = "截距採聯合估計模型，另列斜率。";
+        let adapted = "期望校準誤差改寫自另一個指標，並列各組誤差。";
+        let baseline = reported_methods(&methods_card(&["We evaluated the intercept and expected calibration error."]), &[]);
+        for (text, method) in [(joint, "joint estimation of slope and intercept"), (adapted, "modified expected calibration error")] {
+            let claims = unsupported_methods(text, &baseline);
+            assert_eq!(claims.len(), 1, "{text}");
+            assert_eq!(claims[0].method, method);
+            assert_eq!(claims[0].clause, text.split('，').next().unwrap());
+        }
+        let confirmed = reported_methods(&methods_card(&[joint, adapted]), &[]);
+        assert!(unsupported_methods("We jointly estimated slope and intercept.", &confirmed).is_empty());
+        assert!(unsupported_methods("We used a modified ECE.", &confirmed).is_empty());
+        for text in ["未採用截距聯合估計模型。", "說明期望校準誤差，圖說改寫自手冊。", "分別報告截距與斜率。"] {
+            assert!(unsupported_methods(text, &baseline).is_empty(), "{text}");
+        }
+    }
 
     #[test]
     fn reporting_calibration_does_not_confirm_a_specific_estimator() {
