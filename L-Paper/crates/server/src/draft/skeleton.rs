@@ -1687,7 +1687,7 @@ fn spawn_write_sections(
             stock_twice(sr, cr, &written.concat(), model.as_deref()).await;
             odd_prose(sr, cr, &name, &written.concat()).await;
             mend_methods(sr, cr, &stale, &written.concat(), model.as_deref()).await;
-            introduce_names(sr, cr, &written.concat(), model.as_deref()).await;
+            introduce_names(cr, &written.concat()).await;
             // last, so that what is proven is the text after every correction
             hand_over(sr, cr, &written.concat(), model.as_deref()).await;
             unmended(cr, &[written.concat(), stale].concat()).await;
@@ -2093,8 +2093,8 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
         if let Some(x) = k.para_mut(id) {
             x.busy = None;
             let typed = match &again {
-                Some(a) => x.text != a.was,
-                None => !force && !x.text.trim().is_empty() && x.text != p.text,
+                Some(a) => x.hand || x.state == sk::State::Done || x.text != a.was,
+                None => x.text != p.text || x.hand != p.hand || x.state != p.state,
             };
             if let (Ok((d, _)), false) = (&r, typed) {
                 // Preserve any leading `\label{...}` attached to the paragraph so forced rewrites never break `\ref`!
@@ -2352,7 +2352,7 @@ async fn mend_methods(s: &Shared, c: &Ctx, stale: &[String], written: &[String],
         let mut note = format!("\nThis paragraph is written:\n<<<\n{}\n>>>\nWrite it again, keeping everything else it says, with the methods as they were used.\n", p.text);
         for x in &wrong {
             let used = if x.instead.is_empty() { String::new() } else { format!(" It used {}.", x.instead.join(" and ")) };
-            note += &format!("The study did not use {}: do not say it did.{used}\n", x.method);
+            note += &format!("The records do not substantiate {}. Omit that attribution, preserving verified facts.{used}\n", x.method);
         }
         write_para(s, c, id, std::slice::from_ref(id), true, model, None, Some(Again { note, was: p.text.clone() })).await;
         recheck.entry(section).or_default().push(id.clone());
@@ -2395,37 +2395,24 @@ pub(crate) fn method_marks(paper: &Path) -> Vec<String> {
     out
 }
 
-/// A paragraph that was to introduce short names is read for them once it is written, and written once
-/// more for what is missing.
-// Both names beside the wrong descriptions read well and are false.
-async fn introduce_names(s: &Shared, c: &Ctx, written: &[String], model: Option<&str>) {
-    let para = |id: &str| load(&c.draft_dir).ok().and_then(|x| x.skeleton).and_then(|k| Some((k.section_of(id)?.id.clone(), k.para(id)?.clone())));
+// Never spend a paragraph rewrite on an alias. Unproved names keep their table notes.
+async fn introduce_names(c: &Ctx, written: &[String]) {
     let mut said = vec![];
-    // Without batching claims::check per section, each rewritten paragraph triggers its own full LLM check call.
-    let mut recheck: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for id in written {
-        let facts = super::table_loop::names_of(&c.draft_dir, id);
-        let Some((section, p)) = para(id).filter(|x| !x.1.hand && x.1.state == sk::State::Text) else { continue };
-        let missing = super::table_loop::names_missing(&facts, &p.text);
-        if missing.is_empty() {
-            continue;
+    let _ = with_sk(&c.draft_dir, |sess| {
+        let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
+        for id in written {
+            let facts = super::table_loop::names_of(&c.draft_dir, id);
+            if facts.is_empty() { continue; }
+            let Some(p) = k.para_mut(id).filter(|p| !p.hand && p.state == sk::State::Text) else { continue };
+            p.text = super::table_loop::add_names(&facts, &p.text);
+            let missing = super::table_loop::names_missing(&facts, &p.text);
+            if !missing.is_empty() {
+                said.push(format!("{id}：短名 {} 沒有在內文和全名一起寫出，表下的註保留", missing.join("、")));
+            }
         }
-        if s.llm.limit.take_rewrite() {
-            let note = format!("\nThis paragraph is written:\n<<<\n{}\n>>>\nA short name was not introduced with its description: {}. Write the paragraph again, keeping its sentences, and introduce each as told.\n", p.text, missing.join(", "));
-            write_para(s, c, id, written, true, model, None, Some(Again { note, was: p.text.clone() })).await;
-            recheck.entry(section).or_default().push(id.clone());
-        }
-        let still = para(id).map(|x| super::table_loop::names_missing(&facts, &x.1.text)).unwrap_or_default();
-        if !still.is_empty() {
-            said.push(format!("{id}：短名 {} 沒有在內文和全名一起寫出，表下的註保留", still.join("、")));
-        }
-    }
-    for (section, ids) in recheck {
-        claims::check(s, c, &section, &ids).await;
-    }
-    if !said.is_empty() {
-        keep_warnings(c, said).await;
-    }
+        Ok(())
+    }).await;
+    if !said.is_empty() { keep_warnings(c, said).await; }
 }
 
 /// What the tables' notes still need the text to say is worked into the paragraphs this job wrote. The

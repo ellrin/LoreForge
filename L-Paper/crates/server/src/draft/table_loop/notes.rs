@@ -339,6 +339,36 @@ pub(in crate::draft) fn names_missing(facts: &[NoteFact], paragraph: &str) -> Ve
     facts.iter().filter(|f| stated(f, facts, "", paragraph).is_none()).map(|f| f.subject.clone()).collect()
 }
 
+/// A full rewrite to add a short name undid a correction to the strength of a claim.
+/// Only insert brackets after a unique, verbatim description in ordinary prose.
+pub(in crate::draft) fn add_names(facts: &[NoteFact], text: &str) -> String {
+    let mut current = text.to_owned();
+    for f in facts {
+        let (name, description) = (f.subject.trim(), f.identity.trim());
+        if f.kind != NoteKind::Name || f.target_para != "models" || name.is_empty()
+            || !name.chars().all(|c| c.is_alphanumeric() || " -.".contains(c))
+            || description.is_empty() || description.contains(['{', '}', '\\', '$', '\n'])
+            || current.contains(&format!("({name})")) || stated(f, facts, "", &current).is_some() {
+            continue;
+        }
+        let mut hits = current.match_indices(description);
+        let Some((start, _)) = hits.next() else { continue };
+        let end = start + description.len();
+        let before = &current[..start];
+        let after = &current[end..];
+        if hits.next().is_some() || before.chars().last().is_some_and(|c| !c.is_whitespace())
+            || after.starts_with(|c: char| !c.is_whitespace() && !",.;:".contains(c))
+            || after.trim_start().starts_with('(') || before.matches('{').count() != before.matches('}').count()
+            || before.matches('$').count() % 2 != 0 || before.rsplit_once("\\(").is_some_and(|(_, t)| !t.contains("\\)")) {
+            continue;
+        }
+        let mut candidate = current.clone();
+        candidate.insert_str(end, &format!(" ({name})"));
+        if stated(f, facts, "", &candidate).is_some() { current = candidate; }
+    }
+    current
+}
+
 /// The facts as lines of data: the writer composes the sentences.
 // A sentence handed over whole reads like a note pasted into the Methods.
 fn fact_lines(facts: &[NoteFact]) -> String {
@@ -954,6 +984,20 @@ mod tests {
     }
 
     // two names in one sentence: each stands at its own description, or it is not introduced
+    #[test]
+    fn a_name_repair_cannot_rewrite_the_claim_or_guess_the_description() {
+        let facts = [NoteFact { subject: "Dax net".into(), identity: "model pretrained on public wug scans".into(),
+            ..name(1, "Dax net, model pretrained on public wug scans.") }];
+        let old = "A model pretrained on public wug scans was intended to isolate the effect at 512 pixels~\\cite{source}.";
+        let fixed = add_names(&facts, old);
+        assert_eq!(fixed, old.replace("scans", "scans (Dax net)"));
+        assert_eq!(add_names(&facts, &fixed), fixed);
+        for keep in [format!("{old} {old}"), old.replace("public", "private"), old.replace("A model", "No model"),
+            format!("\\textit{{{old}}}"), old.replace("scans", "scans (Other net)")] {
+            assert_eq!(add_names(&facts, &keep), keep);
+        }
+    }
+
     #[test]
     fn swapped_primary_aliases_fail() {
         let said = |id: u32, name: &str, what: &str| NoteFact { id, kind: NoteKind::Name, target_section: "methods".into(), target_para: "models".into(), subject: name.into(), identity: what.into(), full_text: format!("{name}, {what}."), ..Default::default() };

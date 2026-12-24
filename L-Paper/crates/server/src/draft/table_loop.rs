@@ -1747,7 +1747,7 @@ pub(crate) fn export_warnings(paper: &Path) -> Vec<String> {
 
 mod notes;
 pub(crate) use notes::{ask_evidence, finalize_table_notes};
-pub(super) use notes::{brief_names, facts_for_writing, handover_note, handover_proved, name_brief, names_missing, names_of, record_handover, worth_a_rewrite};
+pub(super) use notes::{add_names, brief_names, facts_for_writing, handover_note, handover_proved, name_brief, names_missing, names_of, record_handover, worth_a_rewrite};
 
 // ── the finished product ─────────────────────────────────
 
