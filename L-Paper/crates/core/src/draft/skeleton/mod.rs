@@ -803,7 +803,12 @@ pub fn compute_evidence_hash(sess: &crate::draft::session::Session, p: &Para) ->
     for id in &ids {
         buf.push_str(id);
         buf.push('|');
-        if let Some(e) = sess.experiments.iter().find(|e| e.id == *id) {
+        if id.starts_with('C') {
+            if let Some(e) = sess.record_card.as_ref().filter(|r| r.confirmed).and_then(|r| r.entries.iter().find(|e| e.evidence_id() == *id)) {
+                buf.push_str(&e.text);
+                buf.push_str(&e.sources.join("\t"));
+            }
+        } else if let Some(e) = sess.experiments.iter().find(|e| e.id == *id) {
             buf.push_str(&e.title);
             buf.push('|');
             buf.push_str(&e.metrics);

@@ -71,6 +71,13 @@ pub(super) fn prompt_session(sess: &Session) -> Cow<'_, Session> {
     Cow::Owned(s)
 }
 
+/// Only planning needs IDs. They must not appear in finished prose.
+pub(super) fn plan_block(draft_dir: &Path, sess: &Session) -> Option<String> {
+    let card = confirmed(sess)?;
+    let tables = rc::source_tables(&files(draft_dir, &sess.records));
+    Some(rc::plan_block(card, &tables, &ds::records_text_in(draft_dir, &sess.records, usize::MAX)))
+}
+
 /// [`rc::writer_block`] of a confirmed card: what replaces the raw record in a writing prompt.
 pub(super) fn block(draft_dir: &Path, sess: &Session) -> Option<String> {
     let card = confirmed(sess)?;

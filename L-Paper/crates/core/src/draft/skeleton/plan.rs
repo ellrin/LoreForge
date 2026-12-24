@@ -61,7 +61,8 @@ const OUTLINE_RULES: &str = concat!(
     // An aim alone leaves the abstract without the problem or the reason for this comparison.
     "19. Plan the Introduction and the eventual abstract around the same question. Choose the relevant moves, combining them when useful. Use the dominant move as `kind`: Intro background (current practice), Intro origin (why a strategy is plausible), Intro turn (what remains unknown), Intro design (why this comparison), Intro aim (the contribution that answers the gap). Expand the opening with cited evidence. Group Related Work by the specific question and compare findings, settings and limits on that question. When integrated in Introduction, use Intro comparison for that move. Give each block a distinct `purpose` and each paragraph a new step in `points`. Do not write an abstract here.\n",
     // Links refer to planned blocks, so a moved paragraph needs no copied prose or guessed evidence.
-    "20. Where a specific design tests that question, link the Introduction block via `of` to its Methods block and the Methods block via `of` to the Results block it serves. Otherwise leave `of` empty. Keep study sources, cited findings and author answers distinct. Leave an unsupported rationale as an open question. Close the Introduction on what the design can establish, without previewing results or recommending a winner.\n",
+    "20. For a fact supported by a confirmed study entry [C… kind], copy its exact C… ID into that point's `sources`. Use only IDs that support that specific claim. Cite literature separately via `cites`, tables via `floats` and author statements via `answers`. Transitions can have empty sources.\\n",
+    "21. Where a specific design tests that question, link the Introduction block via `of` to its Methods block and the Methods block via `of` to the Results block it serves. Otherwise leave `of` empty. Keep study sources, cited findings and author answers distinct. Leave an unsupported rationale as an open question. Close the Introduction on what the design can establish, without previewing results or recommending a winner.\n",
 );
 
 pub fn schema() -> Value {
@@ -242,7 +243,7 @@ fits, else \"\"; `say` = ultra-concise paragraph headline (6–14 Chinese charac
 `link_prev` / `link_next` = in a few words how it follows the paragraph before and what it hands to the next (\"\" at the \
 ends of the paper; kept in the detail layer); `floats` = labels of the author's list below that it cites (each label cited once, in the paragraph whose \
 claim it proves; one that proves no Results claim goes to the Methods or Discussion paragraph it serves; a workflow figure in Methods; a comparison figure in Related Work when planned); `cites` = keys of the paper's references it cites (only keys listed, \
-within the author's note on each reference); `sources` = record ids it draws on (E…, T…, H…, R…, P…; only ids listed); \
+within the author's note on each reference); `sources` = record ids it draws on (C…, E…, T…, H…, R…, P…; only ids listed); \
 `pending` = pending result ids (P…) whose value it states or concludes from; `answers` = ids of the interview groups whose \
 answers it uses (only when interview answers are listed, else []); `keywords` = 2 to 4 concise English retrieval keywords \
 describing the paragraph's academic move or technical focus (e.g. [\"baseline\", \"ablation\", \"limitation\"], for phrase-bank matching).\n\

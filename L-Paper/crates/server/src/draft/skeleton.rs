@@ -560,7 +560,7 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     let shown = super::card::prompt_session(sess);
     let mut context = dp::context(&c.key_value, &shown, &mtext);
     context += &ask::takeaway_line(&sess.takeaway, false);
-    if let Some(block) = super::card::block(&c.draft_dir, sess) {
+    if let Some(block) = super::card::plan_block(&c.draft_dir, sess) {
         context += &block;
     } else {
         let raw_record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
@@ -597,7 +597,9 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     let known = skp::Known {
         labels: k.kept_labels().into_iter().collect(),
         cites: ref_keys(&mat).into_iter().collect(),
-        sources: ca::known_ids(sess),
+        sources: ca::known_ids(sess).into_iter()
+            .chain(super::card::confirmed(sess).into_iter().flat_map(|rc| &rc.entries).map(|e| e.evidence_id()))
+            .collect(),
         pending: sess.pending.iter().map(|p| p.id.clone()).collect(),
         groups: if answers { sk::convert::group_threads(sess, &turns).into_iter().map(|(g, _)| g).collect() } else { Default::default() },
     };
@@ -2048,6 +2050,24 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
         }
     }
     more += &claims::for_para(c, &sess, &k, id);
+    if let Some(card) = super::card::confirmed(&sess) {
+        let ids = sk::collect_evidence_ids(&p);
+        for e in &card.entries {
+            if !ids.contains(&e.evidence_id()) || (!e.paras.is_empty() && !e.paras.contains(&p.id)) { continue; }
+            let role = k.section_of(id).map(|s| s.role.as_str()).unwrap_or("");
+            // An Introduction must never inherit study results through a mistaken point link.
+            if !matches!((role, e.kind.as_str()),
+                ("methods", "method" | "metric" | "population" | "limit" | "disclosure") |
+                ("results", "finding" | "limit" | "metric") |
+                ("discussion", "finding" | "limit") |
+                ("introduction", "method")) { continue; }
+            let r = nm::Renamer::of(card);
+            let fact = r.text(&e.text);
+            if !env.rules.as_ref().is_some_and(|prompt| prompt.user.contains(&fact)) {
+                more += &format!("\nConfirmed {} for this paragraph only: {}\n", e.kind, fact);
+            }
+        }
+    }
     more += &unverified_methods_note(&c.draft_dir, &sess, &p);
     more += &super::table_loop::name_brief(&super::table_loop::names_of(&c.draft_dir, id));
     if let Some(a) = &again {

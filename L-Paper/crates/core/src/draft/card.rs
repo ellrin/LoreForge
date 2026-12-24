@@ -518,12 +518,31 @@ pub fn resolve(card: &Card, tables: &[SourceTable], records_text: &str) -> Resul
     if bad.is_empty() { Ok(grid) } else { Err(bad) }
 }
 
+impl Entry {
+    /// Content identity survives reordering. A changed fact invalidates the previous binding.
+    pub fn evidence_id(&self) -> String {
+        let key = format!("{}\0{}", self.kind.trim(), self.text.trim());
+        format!("C{}", &super::session::content_hash(key.as_bytes())[..16])
+    }
+}
+
+/// The planner needs the original entry ID even when paper wording replaces lab names.
+pub fn plan_block(rc: &RecordCard, tables: &[SourceTable], records_text: &str) -> String {
+    let plain = super::names::renamed(rc);
+    render_record(&plain, tables, records_text, rc.confirmed.then_some(&rc.entries))
+}
+
 /// What the writing models read instead of the raw record: the shared entries, the word list,
 /// and each card's fields 1–6. The row and column reasons stay with the author.
 pub fn writer_block(rc: &RecordCard, tables: &[SourceTable], records_text: &str) -> String {
+    render_record(rc, tables, records_text, None)
+}
+
+fn render_record(rc: &RecordCard, tables: &[SourceTable], records_text: &str, originals: Option<&[Entry]>) -> String {
     let mut out = String::from("\n## Study record (paper wording; the only source of facts and numbers)\n");
-    for e in &rc.entries {
-        out += &format!("- [{}] {}\n", e.kind, e.text.trim());
+    for (index, e) in rc.entries.iter().enumerate() {
+        let id = originals.and_then(|entries| entries.get(index)).map(|x| format!("{} ", x.evidence_id())).unwrap_or_default();
+        out += &format!("- [{id}{}] {}\n", e.kind, e.text.trim());
     }
     if !rc.terms.is_empty() {
         out += "\nUse the paper's word, never the lab's:\n";
@@ -1384,6 +1403,28 @@ mod tests {
         assert_eq!(h, ["a.md#One", "a.md#Two", "b.csv#"]);
         assert_eq!(TableLimits::parse("[table_limits]\nrows = 4\n"), TableLimits { rows: 4, cols: 7, cell_words: 6 });
         assert_eq!(TableLimits::parse("x = [\"a\"]"), TableLimits::default());
+    }
+
+    #[test]
+    fn confirmed_entry_ids_survive_reordering_and_expire_on_correction() {
+        use crate::draft::{session::Session, skeleton::{compute_evidence_hash, Para, Point}};
+        let mut rc = RecordCard { entries: vec![
+            Entry { kind: "method".into(), text: "We sampled widgets.".into(), ..Default::default() },
+            Entry { kind: "limit".into(), text: "One site.".into(), ..Default::default() },
+        ], ..Default::default() };
+        let id = rc.entries[0].evidence_id();
+        assert!(!plan_block(&rc, &[], "").contains(&id));
+        rc.confirmed = true;
+        let p = Para { points: vec![Point { sources: vec![id.clone()], ..Default::default() }], ..Default::default() };
+        let hash = |r: &RecordCard| compute_evidence_hash(&Session { record_card: Some(r.clone()), ..Default::default() }, &p);
+        let before = hash(&rc);
+        rc.entries.reverse();
+        assert_eq!(before, hash(&rc));
+        assert!(plan_block(&rc, &[], "").contains(&format!("[{id} method] We sampled widgets.")));
+        assert!(!writer_block(&rc, &[], "").contains(&id));
+        rc.entries[1].text = "We sampled tools.".into();
+        assert_ne!(before, hash(&rc));
+        assert!(!plan_block(&rc, &[], "").contains(&id));
     }
 
     #[test]
