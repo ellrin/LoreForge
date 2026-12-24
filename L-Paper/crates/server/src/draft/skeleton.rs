@@ -572,11 +572,14 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     let answers_text = if answers { sk::convert::answers_block(&shown, &turns) } else { String::new() };
     let venue_obj = topaper::venue_of(c);
     let ranges = crate::guard::paragraph_ranges(&c.ws);
-    let mut style = style_text(&c.ws);
+    let profile = doc_profile(c);
+    let mut style = match &profile {
+        skp::DocProfile::ResearchPaper => pc_core::draft::research_plan_style(&c.ws),
+        skp::DocProfile::BookChapter { .. } => style_text(&c.ws),
+    };
     style += &para_budget_block(&venue_obj, &ranges);
     let venue = venue_obj.outline();
     let inv = inventory::block(&super::card::carded_skeleton(sess, &k));
-    let profile = doc_profile(c);
     let mut prompt = skp::prompt(&skp::Input { context: &context, inventory: &inv, style: &style, venue: &venue, answers: &answers_text, profile: Some(&profile) });
     if crate::kb::rag_enabled(&c.ws) {
         let extra_q = match &profile {
@@ -4082,6 +4085,44 @@ mod tests {
         sk.threads.push(Thread { id: "q4".into(), anchor: "b2".into(), kind: "choice".into(), status: "open".into(), question: "?".into(), ..Default::default() });
 
         assert_eq!(pregen_ready_ids(&sk), vec!["p1".to_string(), "p7".to_string()]);
+    }
+
+    #[test]
+    fn only_paper_plans_use_the_structural_examples() {
+        let ws = tempfile::tempdir().unwrap();
+        let paper = ws.path().join("papers/demo");
+        let style = ws.path().join("style");
+        std::fs::create_dir_all(&paper).unwrap();
+        std::fs::create_dir_all(&style).unwrap();
+        let mut ctx = Ctx {
+            draft_dir: ds::draft_dir(&paper),
+            dir: paper,
+            scope: ds::DraftScope::Paper,
+            ws: ws.path().to_path_buf(),
+            key_value: String::new(),
+        };
+        std::fs::write(style.join("a.md"), "Keep the common rules.").unwrap();
+        std::fs::write(style.join("b.md"), "Old score 0.987").unwrap();
+        let original = style_text(&ctx.ws);
+        let session = Session::default();
+        let before = plan_input(&ctx, &session, false).0;
+        assert!(before.user.contains(&original));
+
+        let plan = style.join("research-plan");
+        std::fs::create_dir(&plan).unwrap();
+        std::fs::write(plan.join("b.md"), "Explain the missing comparison.").unwrap();
+        for convert in [false, true] {
+            let prompt = plan_input(&ctx, &session, convert).0;
+            assert_eq!(prompt.system, before.system);
+            assert_eq!(prompt.user.matches("Explain the missing comparison.").count(), 1);
+            assert!(prompt.user.contains("Keep the common rules."));
+            assert!(!prompt.user.contains("0.987"));
+        }
+        assert_eq!(style_text(&ctx.ws), original);
+        ctx.scope = ds::DraftScope::Chapter("ch1".into());
+        let chapter = plan_input(&ctx, &session, false).0;
+        assert!(chapter.user.contains(&original));
+        assert!(!chapter.user.contains("Explain the missing comparison."));
     }
 
     #[test]

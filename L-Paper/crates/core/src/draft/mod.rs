@@ -56,6 +56,16 @@ pub const STYLE_MAX_CHARS: usize = 24_000;
 /// the code checks, [`crate::stylecheck`]) and `patterns.toml` (guide sentence
 /// structures, [`crate::patterns`]: only the entries that fit a paragraph, never all).
 pub fn style_text(workspace: &Path) -> String {
+    read_style(workspace, None)
+}
+
+/// Old scores in prose examples can be mistaken for evidence in a new outline.
+/// Only the research planner substitutes same-named notes from style/research-plan/.
+pub fn research_plan_style(workspace: &Path) -> String {
+    read_style(workspace, Some(&workspace.join(STYLE_DIR).join("research-plan")))
+}
+
+fn read_style(workspace: &Path, overrides: Option<&Path>) -> String {
     let mut files: Vec<_> = std::fs::read_dir(workspace.join(STYLE_DIR))
         .into_iter()
         .flatten()
@@ -68,11 +78,22 @@ pub fn style_text(workspace: &Path) -> String {
     files.sort();
     let mut out = String::new();
     for f in files {
-        let Ok(t) = std::fs::read_to_string(&f) else { continue };
+        let Some(name) = f.file_name() else { continue };
+        let mut path = f.as_path();
+        let replacement = overrides.map(|dir| dir.join(name));
+        if let Some(note) = &replacement {
+            // Only an absent override may fall back to the original examples.
+            match note.symlink_metadata() {
+                Ok(meta) if meta.is_file() => path = note,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => continue,
+            }
+        }
+        let Ok(t) = std::fs::read_to_string(path) else { continue };
         if t.trim().is_empty() {
             continue;
         }
-        out += &format!("\n#### {}\n{}\n", f.file_name().and_then(|n| n.to_str()).unwrap_or(""), t.trim());
+        out += &format!("\n#### {}\n{}\n", name.to_str().unwrap_or(""), t.trim());
     }
     if out.chars().count() > STYLE_MAX_CHARS {
         out = out.chars().take(STYLE_MAX_CHARS).collect::<String>() + "\n[… style notes cut …]\n";
@@ -122,6 +143,26 @@ mod tests {
         std::fs::write(ws.join("style/patterns.toml"), "[[pattern]]\nid = \"g\"\nsituation = \"compare_two\"\nstructure = \"Although A and B differ, both C.\"\nsource = \"guide\"").unwrap();
         assert!(!style_text(&ws).contains("Although A and B"), "guide patterns are never sent whole");
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn plan_notes_respect_the_style_filters_and_never_restore_suppressed_examples() {
+        let ws = tempfile::tempdir().unwrap();
+        let style = ws.path().join(STYLE_DIR);
+        let plan = style.join("research-plan");
+        std::fs::create_dir_all(&plan).unwrap();
+        for name in ["_raw.md", "checks.toml", "patterns.toml", "README.md", "example.md", "other.txt"] {
+            std::fs::write(style.join(name), "omitted").unwrap();
+            std::fs::write(plan.join(name), "also omitted").unwrap();
+        }
+        std::fs::write(plan.join("example.md"), "  ").unwrap();
+        std::fs::write(plan.join("other.txt"), [0xff]).unwrap();
+        std::fs::write(plan.join("extra.md"), "unpaired").unwrap();
+        assert_eq!(research_plan_style(ws.path()), "");
+        std::fs::write(plan.join("example.md"), "文".repeat(STYLE_MAX_CHARS)).unwrap();
+        let text = research_plan_style(ws.path());
+        assert!(text.starts_with("\n#### example.md\n文"));
+        assert_eq!(text.chars().skip(STYLE_MAX_CHARS).collect::<String>(), "\n[… style notes cut …]\n");
     }
 
     #[test]
