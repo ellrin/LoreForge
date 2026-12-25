@@ -38,8 +38,8 @@ fn strings() -> Value {
 const OUTLINE_RULES: &str = concat!(
     // Planned per table or record entry, the outline gave layout tours and lists of unrelated facts.
     "8. Results paragraphs follow claims, never record entries, tables or figures. A Results paragraph exists only for a claim that supports the take-home message or its second layer (the further thing it asks the reader to do or check), or for the prespecified primary comparison and what a reader needs to trust it (the population, robustness, calibration, use at an operating point). One claim per paragraph, `say` states it, and every point of the paragraph bears on that claim: unrelated facts are never gathered into one paragraph. Test each before you return it: when the take-home message, its second layer and the primary comparison stand as well without it, it is not a Results paragraph.\n",
-    "9. Open Results with one or two sentences framing the primary comparison. In that opening paragraph cite the main table or figure when available, give the key difference and its uncertainty, then expand on secondary comparisons. Keep required cohort details concise. Within the existing paragraph and section budgets, finish quantitative results before qualitative examples. Quantitative analyses of explainability belong with the other measurements. Respect explicit author and journal requirements.\n",
-    "A table or figure supports a claim. Prefer a main_value item when it answers the primary question. No paragraph or point describes its layout. Keep the sampling protocol in Methods. Put case interpretation in Discussion beside the result it explains, or supported descriptive observations at the end of Results. A gallery alone never has a Results paragraph. For pending examples reserve the label only, never infer observations from a placeholder.\n",
+    // A paragraph about how a figure is laid out proves nothing to the reader.
+    "9. A table or figure is cited to prove a claim. No paragraph and no point describes its layout, rows, columns, panels or how its examples were picked; how they were picked belongs to Methods. A figure of examples (sample images, saliency maps) proves no claim by itself and never has a Results paragraph: cite it in the Methods paragraph that says how the examples were picked, or beside the claim it illustrates.\n",
     // Seed spread and development runs filled a whole paragraph the author would not write.
     "10. Seeds, repeated runs and single development runs never get a paragraph of their own: at most one point, one sentence, inside the paragraph whose claim they bear on; bearing on none, in the Methods paragraph that describes them. A post-hoc or exploratory analysis run once or on development data only is such a run, also when it has its own table: that table is cited in the one sentence.\n",
     // Without a named place the leftovers were either dropped or piled into one paragraph.
@@ -618,18 +618,9 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
     Ok(Planned { sections, questions, uses, left_out, dropped_ids })
 }
 
-/// Prefer the interpretation of the same finding. Only use the tail of Results
-/// when no Discussion paragraph has a matching source or explains that finding.
-fn case_anchor(sk: &Skeleton, evidence: &[String]) -> Option<String> {
-    let matches = |p: &Para| p.sources.iter().any(|src| evidence.iter().any(|ev| ev.eq_ignore_ascii_case(src)));
-    let paragraphs = |role: &'static str| sk.sections.iter().filter(move |s| s.role == role).flat_map(|s| &s.blocks).flat_map(|b| &b.paras);
-    paragraphs("discussion")
-        .find(|p| matches(p) || p.explains.iter().any(|id| sk.para(id).is_some_and(matches)))
-        .or_else(|| paragraphs("results").next_back())
-        .map(|p| p.id.clone())
-}
-
-/// Install a checked plan. Only infer a placement for unassigned kept material.
+/// A checked plan becomes the skeleton (the inventory and the counters stay; questions get ids).
+/// Kept inventory figures/tables not explicitly assigned to a paragraph by the planner are bound
+/// deterministically to the first Methods/Results paragraph sharing their evidence so prose cites them.
 pub fn install(sk: &mut Skeleton, p: Planned) {
     sk.sections = p.sections;
     let mut assigned: BTreeSet<String> = sk
@@ -639,20 +630,13 @@ pub fn install(sk: &mut Skeleton, p: Planned) {
         .flat_map(|b| b.paras.iter())
         .flat_map(|pa| pa.floats.iter().cloned())
         .collect();
-    let unattached: Vec<_> = sk
+    let unattached: Vec<(String, String, String, Vec<String>)> = sk
         .inventory
         .iter()
         .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table") && !assigned.contains(&i.label))
-        .map(|i| {
-            let case = i.kind == "figure" && i.motive == "qualitative" && i.tool != "plot";
-            (i.label.clone(), i.kind.clone(), i.title.clone(), i.evidence.clone(), case)
-        })
+        .map(|i| (i.label.clone(), i.kind.clone(), i.title.clone(), i.evidence.clone()))
         .collect();
-    for (label, kind, title, evidence, case) in unattached {
-        if case && let Some(id) = case_anchor(sk, &evidence) && let Some(p) = sk.para_mut(&id) {
-            p.floats.push(label);
-            continue;
-        }
+    for (label, kind, title, evidence) in unattached {
         let low = format!("{} {}", label.to_lowercase(), title.to_lowercase());
         let target_role = if kind == "table" {
             "results"
@@ -1475,52 +1459,6 @@ pub fn to_write(sk: &Skeleton, id: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn results_open_on_the_primary_contrast_before_case_interpretation() {
-        let p = prompt(&Input::default());
-        for rule in [
-            "one or two sentences", "primary comparison", "main table or figure", "before qualitative examples",
-            "Quantitative analyses of explainability", "case interpretation in Discussion", "sampling protocol in Methods",
-            "never infer observations", "existing paragraph and section budgets",
-        ] {
-            assert!(p.system.contains(rule), "{rule}");
-        }
-        assert!(!p.system.contains("cite it in the Methods paragraph that says how"));
-    }
-
-    #[test]
-    fn qualitative_fallback_respects_explicit_placements_and_quantitative_plots() {
-        let figure = |label: &str, motive: &str, tool: &str| Inv {
-            label: label.into(), kind: "figure".into(), title: "Grad-CAM".into(),
-            keep: true, motive: motive.into(), tool: tool.into(), evidence: vec!["E2".into()], ..Default::default()
-        };
-        let mut sk = Skeleton { inventory: vec![
-            figure("fig:case", "qualitative", "image"), figure("fig:manual", "qualitative", "image"),
-            figure("fig:metric", "comparison", "plot"),
-        ], ..Default::default() };
-        sk.inventory[0].pending = true;
-        let list = inventory::block(&sk);
-        assert!(list.contains("fig:case Grad-CAM (purpose: qualitative) (record: E2) (not made yet)"));
-        let known = Known { labels: sk.inventory.iter().map(|i| i.label.clone()).collect(), sources: ["E2".into()].into(), ..Default::default() };
-        let reply = r#"{"sections":[
-            {"role":"methods","title":"Methods","blocks":[{"paras":[{"say":"Sampling","floats":["fig:manual"]}]}]},
-            {"role":"results","title":"Results","blocks":[{"paras":[{"say":"Primary"},{"key":"r","say":"Comparison","sources":["E2"]},{"say":"Secondary"}]}]},
-            {"role":"discussion","title":"Discussion","blocks":[{"paras":[{"say":"Other"},{"say":"Interpretation","explains":["r"]}]}]}
-        ]}"#;
-        let mut plan = parse(reply, &known, &mut sk).unwrap();
-        assert_eq!(plan.sections.pop().unwrap().role, "discussion");
-        install(&mut sk, plan);
-        assert_eq!(sk.sections[0].blocks[0].paras[0].floats, ["fig:manual"]);
-        let results = &sk.sections[1].blocks[0].paras;
-        assert!(results[0].floats.is_empty());
-        assert_eq!(results[1].floats, ["fig:metric"]);
-        assert_eq!(results[2].floats, ["fig:case"]);
-        let plan = parse(reply, &known, &mut sk).unwrap();
-        install(&mut sk, plan);
-        assert_eq!(sk.sections[2].blocks[0].paras[1].floats, ["fig:case"]);
-        assert_eq!(sk.sections[1].blocks[0].paras[1].floats, ["fig:metric"]);
-    }
 
     #[test]
     fn the_planning_prompt_carries_every_rule() {

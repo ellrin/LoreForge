@@ -395,9 +395,6 @@ pub fn block(sk: &Skeleton) -> String {
     let mut s = "\n## What the paper presents (the author's list; a paragraph's `floats` may only name these labels)\n".to_string();
     for i in kept {
         s += &format!("- [{}] {}{}", i.kind, if i.label.is_empty() { String::new() } else { format!("{} ", i.label) }, i.title);
-        if matches!(i.motive.as_str(), "main_value" | "qualitative") {
-            s += &format!(" (purpose: {})", i.motive);
-        }
         if !i.note.is_empty() {
             s += &format!(" — {}", i.note);
         }
