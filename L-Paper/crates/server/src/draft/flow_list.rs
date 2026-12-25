@@ -38,11 +38,33 @@ const NOT_ARCHITECTURE: [&str; 4] = ["checkpoint", "weights", "model", "arm"];
 const TRAIN_DASH: &str = "dash";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct FlowModule {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct FlowList {
     /// Why this study cannot be written as a list without forcing a thing into the wrong kind;
     /// empty when it can.
     #[serde(default)]
     pub cannot: String,
+    /// Core scientific focus of the figure (1 concise sentence in Traditional Chinese).
+    #[serde(default)]
+    pub focus: String,
+    /// Aspect ratio (Step 1), e.g. "2:1" (default landscape) or "16:9".
+    #[serde(default)]
+    pub ratio: String,
+    /// Panel arrangement (Step 3): "left-to-right", "top-to-bottom", "one-over-two", "two-over-one".
+    #[serde(default)]
+    pub arrangement: String,
+    /// 2–3 semantic modules/panels (Steps 2 & 4).
+    #[serde(default)]
+    pub modules: Vec<FlowModule>,
     pub models: Vec<Model>,
     pub training: Vec<Training>,
     pub tests: Vec<Test>,
@@ -87,12 +109,23 @@ pub(crate) struct Metric {
 pub(crate) fn schema() -> Value {
     let s = json_string;
     let ids = || json_array(json_string());
+    let module = json_object(&[("id", s()), ("title", s()), ("role", s())]);
     let model = json_object(&[("id", s()), ("name", s()), ("prediction", s())]);
     let step = json_object(&[("model", s()), ("action", s())]);
     let training = json_object(&[("images", s()), ("count", s()), ("into", json_array(step))]);
     let test = json_object(&[("id", s()), ("images", s()), ("count", s()), ("models", ids())]);
     let metric = json_object(&[("name", s()), ("reference", s()), ("on", ids())]);
-    json_object(&[("cannot", s()), ("models", json_array(model)), ("training", json_array(training)), ("tests", json_array(test)), ("metrics", json_array(metric))])
+    json_object(&[
+        ("cannot", s()),
+        ("focus", s()),
+        ("ratio", s()),
+        ("arrangement", s()),
+        ("modules", json_array(module)),
+        ("models", json_array(model)),
+        ("training", json_array(training)),
+        ("tests", json_array(test)),
+        ("metrics", json_array(metric)),
+    ])
 }
 
 /// `material` = what is known about the study; `habits` = the author's figure preferences and
@@ -101,14 +134,20 @@ pub(crate) fn prompt(material: &str, habits: &str, again: &str) -> Prompt {
     let system = format!(
         "Fill the list that a workflow figure of this study is drawn from. A program draws it: you pick words, never blocks, line styles or places. \
 Everything you list is drawn and nothing else is. Every block is a noun (data, model, prediction, metric) and every line is a verb.\n\
+First plan the author's five-step layout structure around the paper's true scientific thesis (its core key value):\n\
+- `focus`: one concise sentence in Traditional Chinese (Taiwan) stating the scientific core this figure highlights (anchored in the paper's key value, e.g., cross-domain adaptation and evaluation, not merely an implementation detail).\n\
+- `ratio`: aspect ratio, default \"2:1\" (wide landscape) unless the author asks otherwise.\n\
+- `arrangement`: how the modules are placed — \"left-to-right\" (左右並排, default for 2:1), \"top-to-bottom\" (上下疊排), \"one-over-two\", or \"two-over-one\".\n\
+- `modules`: 2 (at most 3) semantic modules (`id`: \"a\", \"b\"[, \"c\"]; `title`: short English module heading such as \"a. Non-Trauma to Trauma Adaptation\"; `role`: one concise Traditional Chinese sentence explaining what this module covers and its visual weight). Keep auxiliary setup compact and give the core scientific argument the primary space.\n\
+Then list the verified content items:\n\
 - `models`: each model, once. `name`: only a model noun, the architecture or the published model name, exactly as the material writes it; never an action, a nickname, the data it learnt from, \"checkpoint\" or \"model\". Models that share one architecture get the same `name`: their training data tells them apart. When the material does not say the architecture, `name` is empty; never guess it. `prediction`: what is predicted, a noun (\"Fracture scores\"), never the model's name or nickname; models that predict the same thing get the same words.\n\
 - `training`: each set of images a model learns from, once, with every model it goes into and the `action` on that line, a verb ending in -ing (pretraining, fine-tuning). When the paper says what a model's starting weights were pretrained on, that set is listed too, so no model looks as if it started from nothing while another did not. Training images are not the input of inference. Weights go into a model, never into data.\n\
-- `tests`: each held-out set of images the models read where the primary comparison's results are reported, always at least one, with the ids of the models that read it. Include a held-out external validation set when the primary comparison evaluates it alongside the main test set. A set used to develop, calibrate or choose thresholds is not a test set.\n\
+- `tests`: each held-out set of images the models read where the primary comparison's results or cross-domain validation of the core key value are reported, always at least one, with the ids of the models that read it. Include a held-out external validation set when the study's core thesis evaluates it alongside the main test set. A set used to develop, calibrate or choose thresholds is not a test set.\n\
 - `metrics`: `name`: the measure and what it measures, never a bare \"Comparison\" and never an outcome or a finding. `on`: the ids of the test sets it is measured on; every test set is named by a metric. `reference`: the reference standard the predictions are compared with, saying which kind (\"radiologist reading\"), never only \"reference standard\".\n\
 The paper's core key value says what is compared. Follow the primary comparison only: baselines used for evaluation do not make a paper a comparison study, and secondary factors are left out. \
 A study of one method has one model. Steps outside the main argument (often calibration or thresholds) are not listed.\n\
 Some studies cannot be written this way: no model at all, a model whose output another model reads, or models that read something other than images. Then never force a thing into another kind: leave every list empty and say why in `cannot`, one sentence in Traditional Chinese (Taiwan). Else `cannot` is empty.\n\
-English paper wording, one or two words per name where possible, at most {MAX_WORDS}. `count`: as the record gives it (\"n = 40\"), else empty; never invent a number. At most {MAX_BLOCKS} blocks (data sets + models + their predictions + metrics).\n{habits}"
+English paper wording for models/training/tests/metrics/module titles, one or two words per name where possible, at most {MAX_WORDS} (module titles may be up to 6 words). `count`: as the record gives it (\"n = 40\"), else empty; never invent a number. At most {MAX_BLOCKS} blocks (data sets + models + their predictions + metrics).\n{habits}"
     );
     Prompt { system, user: format!("{material}{again}") }
 }
@@ -159,6 +198,50 @@ fn clean(s: &mut String) {
 }
 
 impl FlowList {
+    /// Parsed aspect ratio for Step 1 (`2:1` landscape by default).
+    pub(crate) fn ratio_pair(&self) -> [u32; 2] {
+        if let Some((a, b)) = self.ratio.trim().split_once(':')
+            && let (Ok(w), Ok(h)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
+            && w > 0
+            && h > 0
+        {
+            return [w, h];
+        }
+        [2, 1]
+    }
+
+    /// Human-readable label for Step 3 arrangement.
+    pub(crate) fn arrangement_zh(&self) -> &'static str {
+        match self.arrangement.trim().to_lowercase().as_str() {
+            "top-to-bottom" | "vertical" | "stack" | "上下" => "上下疊排",
+            "one-over-two" | "上一下二" => "上一下二",
+            "two-over-one" | "上二下一" => "上二下一",
+            _ => "左右並排",
+        }
+    }
+
+    /// Suggested lore-flow `arrange` directive for Step 3, grounded in `modules` and `arrangement`.
+    pub(crate) fn arrange_directive(&self) -> String {
+        let ids: Vec<&str> = if !self.modules.is_empty() {
+            self.modules.iter().enumerate().map(|(i, m)| {
+                if m.id.trim().is_empty() {
+                    match i { 0 => "a", 1 => "b", _ => "c" }
+                } else {
+                    m.id.trim()
+                }
+            }).collect()
+        } else {
+            vec!["a", "b"]
+        };
+        match (ids.len(), self.arrangement.trim().to_lowercase().as_str()) {
+            (2, "top-to-bottom" | "vertical" | "stack" | "上下") => format!("arrange {} / {}", ids[0], ids[1]),
+            (3, "top-to-bottom" | "vertical" | "stack" | "上下") => format!("arrange {} / {} / {}", ids[0], ids[1], ids[2]),
+            (3, "one-over-two" | "上一下二") => format!("arrange {} / {} {}", ids[0], ids[1], ids[2]),
+            (3, "two-over-one" | "上二下一") => format!("arrange {} {} / {}", ids[0], ids[1], ids[2]),
+            _ => format!("arrange {}", ids.join(" ")),
+        }
+    }
+
     /// The barred words this list uses, plurals too.
     pub(crate) fn uses(&self, barred: &BTreeSet<String>) -> Vec<String> {
         let mut found: Vec<String> = words_of(&self.text()).into_iter().filter(|w| barred.contains(w) || w.strip_suffix('s').is_some_and(|x| barred.contains(x))).collect();
@@ -202,6 +285,20 @@ impl FlowList {
         // A study forced into the wrong kinds is a figure of something that was not done.
         if !self.cannot.trim().is_empty() {
             return Ok(FlowList { cannot: self.cannot.trim().to_string(), ..Default::default() });
+        }
+        clean(&mut self.focus);
+        clean(&mut self.ratio);
+        clean(&mut self.arrangement);
+        if self.modules.len() > 3 {
+            return Err(format!("at most 3 modules (got {}): keep 2–3 semantic panels", self.modules.len()));
+        }
+        for (idx, m) in self.modules.iter_mut().enumerate() {
+            clean(&mut m.id);
+            if m.id.is_empty() {
+                m.id = match idx { 0 => "a", 1 => "b", _ => "c" }.into();
+            }
+            clean(&mut m.title);
+            clean(&mut m.role);
         }
         for m in &mut self.models {
             clean(&mut m.name);
@@ -427,7 +524,23 @@ impl FlowList {
             format!("{base}〔{}〕", own.map_or(id, |t| t.images.as_str()))
         };
         let n = |c: &str| if c.is_empty() { String::new() } else { format!("（{c}）") };
-        let mut q = String::from("流程圖還沒畫，要等你確認這份清單。\n訓練（虛線）");
+        let mut q = String::from("流程圖還沒畫，要等你確認這份設計與清單。");
+        if !self.focus.is_empty() || !self.modules.is_empty() || !self.ratio.is_empty() {
+            let [rw, rh] = self.ratio_pair();
+            q += &format!("\n版面設計（五步驟）\n・比例：{rw}:{rh}｜排列：{}", self.arrangement_zh());
+            if !self.focus.is_empty() {
+                q += &format!("\n・圖面重心：{}", self.focus);
+            }
+            for (i, m) in self.modules.iter().enumerate() {
+                let heading = if m.title.is_empty() { format!("Module {}", i + 1) } else { m.title.clone() };
+                if m.role.is_empty() {
+                    q += &format!("\n・模組 {}：{heading}", i + 1);
+                } else {
+                    q += &format!("\n・模組 {}：{heading} — {}", i + 1, m.role);
+                }
+            }
+        }
+        q += "\n訓練（虛線）";
         for t in &self.training {
             let into: Vec<String> = t.into.iter().map(|s| format!("{}：{}", name(&s.model), s.action)).collect();
             q += &format!("\n・{}{} → {}", t.images, n(&t.count), into.join("；"));
@@ -449,6 +562,8 @@ impl FlowList {
         }
         if self.unnamed() {
             q += "\n資料裡找不到模型的架構。打字告訴我，我再列一次。";
+        } else {
+            q += "\n（若要改圖面重心、比例、模組拆分或排法，直接打字告訴我即可。）";
         }
         q
     }
@@ -560,6 +675,7 @@ pub(crate) mod tests {
             ],
             tests: vec![Test { id: "t".into(), images: "Later films".into(), count: "n = 40".into(), models: vec!["a".into(), "b".into()] }],
             metrics: vec![Metric { name: "AUROC".into(), reference: "expert reading".into(), on: vec!["t".into()] }],
+            ..Default::default()
         }
     }
 
@@ -631,6 +747,7 @@ pub(crate) mod tests {
             training: vec![learns("Source pictures", "pretraining", &["a"]), learns("Target pictures", "fine-tuning", &["a"]), learns("Hard pictures", "retraining", &["a"])],
             tests: vec![Test { id: "t".into(), images: "New pictures".into(), count: "n = 7".into(), models: vec!["a".into()] }],
             metrics: vec![Metric { name: "Dice".into(), reference: "manual masks".into(), on: vec!["t".into()] }],
+            ..Default::default()
         }
     }
 
@@ -643,6 +760,7 @@ pub(crate) mod tests {
             training: vec![learns("Shared scans", "training", &["a", "b", "c"])],
             tests: vec![test("t", "Inside scans"), test("u", "Outside scans")],
             metrics: vec![Metric { name: "Accuracy".into(), reference: "expert reading".into(), on: vec!["t".into(), "u".into()] }],
+            ..Default::default()
         }
     }
 

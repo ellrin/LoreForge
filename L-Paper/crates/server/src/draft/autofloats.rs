@@ -25,6 +25,7 @@ use super::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use pc_core::draft::card::RecordCard;
 use pc_core::draft::figures::{self as dfig, PlannedFloat};
@@ -47,6 +48,22 @@ pub struct MaterializeReport {
 }
 
 // ── LLM bridges (same routing as flow.rs & plot.rs) ─────────────────────────
+
+struct AutoFlowLlm(Arc<crate::llm::Llm>);
+
+#[async_trait::async_trait]
+impl lore_flow::llm::Llm for AutoFlowLlm {
+    async fn complete_json(&self, task: &str, req: lore_llm::LlmRequest) -> Result<(Value, String), String> {
+        let route = self.0.route(task, None).await?;
+        let req = route.apply(req);
+        let v = lore_llm::complete_json(route.provider.as_ref(), &req)
+            .await
+            .map_err(|e| format!("模型沒有回答：{e}"))?;
+        let id = route.provider.id();
+        lore_llm::shared::record_used(task, &id);
+        Ok((v, id))
+    }
+}
 
 struct AutoPlotLlm(Shared);
 
@@ -1785,30 +1802,249 @@ fn draw_flow(
     Ok(((spec, fig, pt), issues))
 }
 
+fn flow_height_pt(page: crate::texmeasure::Page) -> f64 {
+    let mm = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
+    mm / crate::texmeasure::PT_MM
+}
+
+fn fit_flow_column(
+    spec: lore_flow::figure::FlowSpec,
+    cat: &lore_flow::figure::Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    page: crate::texmeasure::Page,
+    wide: bool,
+    policy: &lore_flow::fit::Policy,
+) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
+    let mm = crate::texmeasure::PT_MM;
+    let width_mm = if wide && page.text_mm > page.column_mm { page.text_mm } else { page.column_mm };
+    lore_flow::fit::column(spec, cat, notation, width_mm / mm, flow_height_pt(page), policy)
+}
+
+fn flow_notice(info: &Value) -> Option<String> {
+    let mut notes = Vec::new();
+    if let Some(flags) = info["story"]["findings"].as_array().filter(|f| !f.is_empty()) {
+        notes.push(format!("流程圖有 {} 項敘事疑點，請在編輯器核對連線與輸入輸出。", flags.len()));
+    }
+    notes.extend(review_notice(&info["review"]));
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+fn review_notice(review: &Value) -> Option<String> {
+    let issues = review["issues"].as_array()?;
+    let count = issues.len();
+    if let Some(ids) = issues.iter().find(|i| i["kind"] == "fork")
+        .and_then(|i| i["claim"].as_str())
+        .filter(|s| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || " →,_-".contains(c)))
+    {
+        return Some(format!("本機核對有 {count} 項疑點。{ids} 單獨連到多個輸出，請核對其他分支是否也應參與。"));
+    }
+    let missing = review["incomplete"] == true;
+    match (count, missing) {
+        (0, false) => None,
+        (0, true) => Some("本機核對的證據不足，請對照原文。".into()),
+        (n, _) => Some(format!("本機查證模型提出 {n} 項疑點，請核對資料流與量測值。")),
+    }
+}
+
+/// Build the five-step `lore-flow` brief from the paper context plus the author-confirmed
+/// `FlowList` facts and block-level hygiene rules.
+///
+/// Respects the author's five-step workflow design:
+/// 1. Aspect ratio (`2:1` landscape default)
+/// 2. Module/panel count (2–3 semantic panels)
+/// 3. Arrangement (`arrange` left-to-right or top-over-bottom)
+/// 4. Semantic role of each module (e.g., pretraining, fine-tuning, evaluation)
+/// 5. Objects inside each module following both `object-types.toml` / `contracts` AND
+///    noun-block / verb-line / verified-fact / no-lab-word rules.
+fn build_five_step_flow_brief(
+    kv: &str,
+    caption: &str,
+    it: &PlannedFloat,
+    sess: &Session,
+    method_text: &str,
+    list: &flow_list::FlowList,
+) -> String {
+    let mut desc = flow_description(kv, caption, it, sess, method_text);
+    if !it.rendering().is_empty() {
+        desc += &format!("\nRequested visual layout: {}\n", it.rendering());
+    }
+    let [rw, rh] = list.ratio_pair();
+    let arrange_hint = list.arrange_directive();
+    desc += &format!(
+        "\n## Five-step flowchart architecture (MANDATORY — follow in order)\n\
+1. Aspect ratio: design for the author-confirmed {rw}:{rh} landscape canvas.\n\
+2. Modules (`panel`): divide the study into 2 (at most 3) distinct top-level `panel` modules. Never collapse the whole workflow into a single ungrouped flat grid, and never exceed 3 panels.\n\
+3. Arrangement (`arrange`): use `{arrange_hint}` so the panels sit cleanly on the {rw}:{rh} canvas with balanced proportions (no oversized empty banner panel).\n\
+4. Module semantic meaning & visual weight: allocate the main visual space to the study's true scientific focus and keep auxiliary setup (such as alternative initialization weights) compact.\n"
+    );
+    if !list.focus.is_empty() {
+        desc += &format!("   - Author-confirmed scientific focus: {}\n", list.focus);
+    }
+    if !list.modules.is_empty() {
+        desc += "   - Author-confirmed modules (follow these panels and roles):\n";
+        for m in &list.modules {
+            desc += &format!("     * panel {} \"{}\": {}\n", m.id, m.title, m.role);
+        }
+    }
+    desc += "5. Objects & rules inside every module (strict visual discipline):\n\
+   - NEVER duplicate an identical pipeline across branches: when compared models share the same architecture and downstream fine-tuning/calibration/evaluation workflow (differing only in pretraining/initial weights or a single factor), show the differing origins compactly feeding ONE clean main pipeline instead of repeating the same model architecture 4–6 times.\n\
+   - Minimize cross-panel connectors and forbid overlapping lines: use at most 1–2 straight, non-crossing `: cross` edges between panels (NEVER route 3–4 tangled cross-panel dashed lines or overlap any arrow with another line, image, or text label).\n\
+   - When the study evaluates both an internal held-out test set and a cross-domain external validation set, place them as clean parallel non-crossing tracks inside the evaluation module.\n\
+   - Every block is a concrete NOUN using the library's typed objects (`image` / `image-stack` `look=photo` for radiograph datasets; one consistent model visual family such as `encoder` or `badged-network` for model architectures; `box` or labeled `icon` for predictions and evaluation metrics). NEVER draw an action verb (Pretraining, Fine-tuning, Evaluation) as a model block, and NEVER include numeric results or conclusions.\n\
+   - Every model block (`encoder`, `badged-network`, `cuboid-network`) MUST have both an incoming and an outgoing `: data` (or `: side` / `: cross`) arrow (`Input -> Model -> Output`). NEVER connect a test dataset directly to an evaluation metric bypassing the model.\n\
+   - Every edge carries a concise verb label and clear line style: training/pretraining/fine-tuning arrows into models MUST use `: data \"Pretraining\" dash=dash` / `: data \"Fine-tuning\" dash=dash` (dashed data arrows so contracts and dashed training semantics both hold); inference and prediction arrows MUST use solid `: data`; ground-truth / reference standards entering metrics use `: supervision`; panel-to-panel transitions use `: cross`. Training datasets NEVER enter as inference inputs.\n\
+   - Pin EVERY block inside its panel (`col=`, `lane=`) with short 1–3 word labels and exact sample counts (`n = ...`) in `caption=` so printed text stays >= 7 pt with zero overlap.\n";
+
+    desc += "\n## Author-confirmed content contract (include every confirmed item accurately; never invent counts or lab nicknames)\n";
+    if !list.training.is_empty() {
+        desc += "Training datasets (dashed arrows into models):\n";
+        for t in &list.training {
+            let cnt = if t.count.is_empty() { String::new() } else { format!(" ({})", t.count) };
+            let targets: Vec<String> = t.into.iter().map(|s| {
+                let mname = list.models.iter().find(|m| m.id == s.model).map_or(s.model.as_str(), |m| {
+                    if m.name.is_empty() { m.id.as_str() } else { m.name.as_str() }
+                });
+                format!("{} [{}] via {}", mname, s.model, s.action)
+            }).collect();
+            desc += &format!("- {}{} -> {}\n", t.images, cnt, targets.join("; "));
+        }
+    }
+    if !list.models.is_empty() {
+        desc += "Models (architecture noun -> prediction noun):\n";
+        for m in &list.models {
+            let arch = if m.name.is_empty() { "Model" } else { m.name.as_str() };
+            desc += &format!("- [{}] architecture: {} -> predicts: {}\n", m.id, arch, m.prediction);
+        }
+    }
+    if !list.tests.is_empty() {
+        desc += "Held-out evaluation datasets (solid inference arrows):\n";
+        for t in &list.tests {
+            let cnt = if t.count.is_empty() { String::new() } else { format!(" ({})", t.count) };
+            desc += &format!("- [{}] {}{} -> evaluated by models: {}\n", t.id, t.images, cnt, t.models.join(", "));
+        }
+    }
+    if !list.metrics.is_empty() {
+        desc += "Evaluation metrics:\n";
+        for m in &list.metrics {
+            desc += &format!("- {} (on {}; vs {})\n", m.name, m.on.join(", "), m.reference);
+        }
+    }
+    desc
+}
+
 async fn generate_flow_pdf(
+    s: &Shared,
     dir: &Path,
     ws: Option<&Path>,
+    sess: &Session,
+    it: &PlannedFloat,
+    caption: &str,
     list: flow_list::FlowList,
     stem: &str,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>, bool), String> {
     let page = figure_page(dir).await;
-    // a paper's workflow is a 16:9 landscape across both columns, never another ratio
-    let full = page.text_mm / crate::texmeasure::PT_MM;
+    // Offline mock unit tests (`shared("{}")`) have no lore-flow LLM response queued:
+    // fall back to deterministic `draw_flow` ONLY in that mock-test case.
+    let use_mock_fallback = s.llm.mock.is_some() && s.llm.route(lore_flow::llm::TASK, None).await.is_err();
+    if use_mock_fallback {
+        let full = page.text_mm / crate::texmeasure::PT_MM;
+        let dir_save = dir.to_path_buf();
+        let ws_save = ws.map(Path::to_path_buf);
+        let stem_save = stem.to_string();
+        let (saved, small, issues) = tokio::task::spawn_blocking(move || {
+            let flow = crate::flow::build_flow(crate::loreforge_home());
+            let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
+            let (best, issues) = draw_flow(&flow, notation.as_ref(), &list, full)?;
+            let (saved, small) = save_landscape(&dir_save, &stem_save, best, notation.as_ref())?;
+            Ok::<_, String>((saved, small, issues))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let checks = (!issues.is_empty()).then(|| format!("流程圖的版面檢查：{}", issues.join("；")));
+        let notice = [small, checks].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        return Ok((saved.file, (!notice.is_empty()).then_some(notice), true));
+    }
+
+    let dir_for_mat = dir.to_path_buf();
+    let method_text = tokio::task::spawn_blocking(move || crate::flow::starting_material(&dir_for_mat))
+        .await
+        .unwrap_or_default();
+    let kv = pc_core::meta::read_meta(dir).key_value;
+    let desc = build_five_step_flow_brief(&kv, caption, it, sess, &method_text, &list);
+
+    let paper_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    let ws_owned = ws.map(Path::to_path_buf);
+    let dir_owned = dir.to_path_buf();
+    let flow = crate::flow::build_flow(crate::loreforge_home())
+        .with_llm(Arc::new(AutoFlowLlm(s.llm.clone())))
+        .with_notation(Arc::new(move |_doc: &str| {
+            ws_owned.as_ref().map(|w| crate::notation::load(w, &dir_owned))
+        }));
+
+    // Step 1: default wide 2:1 landscape (or author-confirmed ratio) across full text width for multi-module workflows.
+    let wide = page.text_mm > page.column_mm * 1.25 || page.text_mm >= page.column_mm;
+    let target_width_mm = if wide && page.text_mm > 0.0 { page.text_mm } else { page.column_mm };
+    let ratio = list.ratio_pair();
+    let req = lore_flow::web::DraftRequest {
+        max_height_pt: Some(flow_height_pt(page)),
+        description: desc,
+        doc: paper_name,
+        page: Some(lore_flow::figure::PageSpec {
+            width_pt: target_width_mm / crate::texmeasure::PT_MM,
+            ratio,
+            arrangement: String::new(),
+        }),
+        ..Default::default()
+    };
+
+    let drafted = lore_flow::web::draft_with_sequence(&flow, &req, &it.supports)
+        .await
+        .map_err(|(_, msg)| format!("lore-flow draft 失敗：{msg}"))?;
+    let spec = lore_flow::figure::FlowSpec::from_value(drafted["spec"].clone())
+        .map_err(|e| format!("FlowSpec 無法解析：{e}"))?;
+
+    // Check barred/lab words on the generated DSL (borrowed from Claude's wording hygiene).
+    let mut extra_notes: Vec<String> = Vec::new();
+    if let Some(n) = flow_notice(&drafted["info"]) {
+        extra_notes.push(n);
+    }
+    if let Some(card) = &sess.record_card {
+        let banned: Vec<String> = card.odd.iter().map(|w| w.word.clone()).collect();
+        let lab = pc_core::draft::card::lab_words(&spec.dsl, card, &banned);
+        if !lab.is_empty() {
+            extra_notes.push(format!("流程圖文字含實驗室用語，請在編輯器確認：{}", lab.join("、")));
+        }
+    }
+
+    let policy = lore_flow::fit::Policy::read(flow.private_dir().as_deref())?;
+    let rules = lore_flow::contracts::Rules::read(flow.private_dir().as_deref())?;
+    let cat = flow.catalogue_arc();
     let dir_save = dir.to_path_buf();
     let ws_save = ws.map(Path::to_path_buf);
     let stem_save = stem.to_string();
-    let (saved, small, issues) = tokio::task::spawn_blocking(move || {
-        let flow = crate::flow::build_flow(crate::loreforge_home());
+    let (saved, small, contract_issues) = tokio::task::spawn_blocking(move || -> Result<(crate::flow::Saved, Option<String>, Vec<String>), String> {
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
-        let (best, issues) = draw_flow(&flow, notation.as_ref(), &list, full)?;
-        let (saved, small) = save_landscape(&dir_save, &stem_save, best, notation.as_ref())?;
-        Ok::<_, String>((saved, small, issues))
+        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, wide, &policy)?;
+        let width_pt = target_width_mm / crate::texmeasure::PT_MM;
+        let pt = lore_flow::fit::measured(&spec, &fig, width_pt).0;
+        let colours = cat.theme(&spec.theme);
+        let issues = spec.graph(&cat.library)
+            .map(|g| rules.inspect(&g, &fig, &cat.library, &colours).issues)
+            .unwrap_or_default();
+        let (saved, small) = save_landscape(&dir_save, &stem_save, (spec, fig, pt), notation.as_ref())?;
+        Ok((saved, small, issues))
     })
     .await
     .map_err(|e| e.to_string())??;
-    let checks = (!issues.is_empty()).then(|| format!("流程圖的版面檢查：{}", issues.join("；")));
-    let notice = [small, checks].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    Ok((saved.file, (!notice.is_empty()).then_some(notice)))
+
+    if let Some(msg) = small {
+        extra_notes.push(msg);
+    }
+    if !contract_issues.is_empty() {
+        extra_notes.push(format!("流程圖的版面檢查：{}", contract_issues.join("；")));
+    }
+    let notice = (!extra_notes.is_empty()).then(|| extra_notes.join(" "));
+    Ok((saved.file, notice, wide))
 }
 
 /// Save a landscape figure. Text below the floor is kept here and only here, with a warning: the
@@ -3050,9 +3286,9 @@ pub(crate) async fn materialize_figures_in(
                 Ok(Some((format!("figures/{stem}.pdf"), None, listed.is_some())))
             } else {
                 match confirmed_flow_list(s, dir, draft_dir, ws, sess, &enriched).await {
-                    Ok(Some(list)) => generate_flow_pdf(dir, ws, list, &stem).await.and_then(|(file, notice)| {
+                    Ok(Some(list)) => generate_flow_pdf(s, dir, ws, sess, &enriched, &rich_caption, list, &stem).await.and_then(|(file, notice, wide)| {
                         flow_list::mark_drawn(draft_dir, &it.label)?;
-                        Ok(Some((file, notice, true)))
+                        Ok(Some((file, notice, wide)))
                     }),
                     Ok(None) => Ok(None),
                     Err(e) => Err(e),
@@ -4046,6 +4282,39 @@ We also bootstrapped results in Fig.~\ref{fig:other}.")];
         assert!(long_methods.len() > 9500);
         let d = flow_description("Compare pretraining.", "Workflow.", &it, &sess, &long_methods);
         assert!(d.contains("ConvNeXt-Tiny"), "architecture beyond char 5000/9000 must survive into flow prompt");
+    }
+
+    #[test]
+    fn five_step_flow_brief_carries_ratio_modules_arrangement_and_block_rules() {
+        use pc_core::draft::card::{OddWord, RecordCard};
+        let it = PlannedFloat { label: "fig:flow".into(), ..Default::default() };
+        let sess = Session {
+            record_card: Some(RecordCard {
+                odd: vec![OddWord { word: "wug".into(), instead: "model".into(), why: String::new() }],
+                confirmed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut list = flow_list::tests::two_starts();
+        list.focus = "聚焦內科到外傷跨領域適應與雙層驗證".into();
+        list.ratio = "2:1".into();
+        list.arrangement = "left-to-right".into();
+        list.modules = vec![
+            flow_list::FlowModule { id: "a".into(), title: "a. Cross-Domain Adaptation".into(), role: "緊湊呈現起始權重並聚焦單一外傷微調主線".into() },
+            flow_list::FlowModule { id: "b".into(), title: "b. Two-Level Evaluation".into(), role: "內部時間外推測試與外部內科驗證".into() },
+        ];
+        let brief = build_five_step_flow_brief("Two starts are compared.", "Study workflow.", &it, &sess, "Methods.", &list);
+        assert!(brief.contains("2:1 landscape"), "step 1 ratio missing: {brief}");
+        assert!(brief.contains("2 (at most 3) distinct top-level `panel` modules"), "step 2 panel count missing: {brief}");
+        assert!(brief.contains("arrange a b"), "step 3 arrangement missing: {brief}");
+        assert!(brief.contains("a. Cross-Domain Adaptation") && brief.contains("b. Two-Level Evaluation"), "step 4 confirmed modules missing: {brief}");
+        assert!(brief.contains("NEVER duplicate an identical pipeline") && brief.contains("Minimize cross-panel connectors"), "universal anti-duplication/overlap rules missing: {brief}");
+        assert!(brief.contains("concrete NOUN") && brief.contains("dash=dash"), "step 5 block/edge rules missing: {brief}");
+        assert!(brief.contains("Web photos (n = 90)") && brief.contains("Zorp") && brief.contains("AUROC"), "confirmed facts missing: {brief}");
+        assert!(brief.contains("may contain: wug"), "barred lab words missing: {brief}");
+        let q = list.question();
+        assert!(q.contains("版面設計（五步驟）") && q.contains("比例：2:1｜排列：左右並排") && q.contains("a. Cross-Domain Adaptation"), "confirmation question must show 5-step plan: {q}");
     }
 
     #[test]

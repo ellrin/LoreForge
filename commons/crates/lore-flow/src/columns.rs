@@ -47,36 +47,6 @@ const NARROW: f64 = 0.7;
 /// A picture's side and a model's height stop growing here (text sizes): pictures outweighed the models.
 const PICTURE_MAX: f64 = 2.9;
 const MODEL_MAX: f64 = 3.4;
-/// Reserved header strip & inner padding for the three visual phase panels (`a.`, `b.`, `c.`), in text sizes.
-const PHASE_HEAD: f64 = 1.45;
-const PHASE_PAD_X: f64 = 0.40;
-const PHASE_PAD_Y: f64 = 0.35;
-
-/// Dynamic titles for the three visual phase panels (`a.` test cohorts, `b.` training & models, `c.` evaluation).
-fn phase_titles(g: &Graph) -> [String; 3] {
-    let n_tests = (0..g.nodes.len()).filter(|&i| col(g, i) == 0).count();
-    let a = if n_tests >= 2 { "a. Test Cohorts" } else { "a. Test Data" }.to_string();
-    let train_verbs: Vec<String> = g
-        .edges
-        .iter()
-        .filter(|e| e.dash.is_some())
-        .map(|e| e.label.to_ascii_lowercase())
-        .collect();
-    let has_pre = train_verbs.iter().any(|v| v.contains("pretrain") || v.contains("pre-train"));
-    let has_ft = train_verbs.iter().any(|v| v.contains("fine-tun") || v.contains("finetun"));
-    let b = if has_pre && has_ft {
-        "b. Pretraining & Fine-tuning"
-    } else if has_pre {
-        "b. Pretraining & Inference"
-    } else if !train_verbs.is_empty() {
-        "b. Training & Inference"
-    } else {
-        "b. Model Inference"
-    }
-    .to_string();
-    let c = "c. Evaluation".to_string();
-    [a, b, c]
-}
 
 pub(crate) struct Placement {
     pub graph: Graph,
@@ -110,7 +80,6 @@ struct Try {
     at: Vec<(f64, f64)>,
     routes: Vec<Route>,
     said: BTreeMap<usize, [f64; 2]>,
-    phases: [(String, crate::layout::Rect, crate::layout::Rect); 3],
     w: f64,
     h: f64,
 }
@@ -359,10 +328,6 @@ impl One<'_> {
             }
         }
 
-        let titles = phase_titles(g);
-        let pad_x = PHASE_PAD_X * t;
-        let pad_y = PHASE_PAD_Y * t;
-        let head_h = PHASE_HEAD * t;
         // columns, left to right
         let verb = |from: usize, to: usize| g.edges.iter().zip(&ends).filter(|(_, e)| cols[e.0] == from && cols[e.1] == to).map(|(e, _)| word(&e.label)).fold(0.0, f64::max);
         let width = |c: usize| (0..n).filter(|&i| cols[i] == c).map(|i| bodies[i].reserve_w.max(bodies[i].w)).fold(0.0, f64::max);
@@ -375,12 +340,11 @@ impl One<'_> {
         let step = t;
         // room for an arrowhead with some line before it
         let arrow = 0.8 * t;
-        let w0 = width(0).max(word(&titles[0]) * 1.08 + 0.5 * t);
-        let w3 = width(3).max(word(&titles[2]) * 1.08 + 0.5 * t);
+        let w0 = width(0);
         // one trunk per test set, after the stub its verb is written on
-        let stub = (verb(0, 1) + 0.8 * t).max(2.0 * pad_x + 0.8 * t);
+        let stub = verb(0, 1) + 0.8 * t;
         let trunk = |k: usize| w0 + stub + k as f64 * step;
-        let axis = trunk(sources.len().saturating_sub(1)) + arrow + extra.0 + left.max(model_half + BAND_RIM.0 * t) + pad_x;
+        let axis = trunk(sources.len().saturating_sub(1)) + arrow + extra.0 + left;
         let channel = axis + right + step;
         // a prediction's verb stands between the model and the channel where it fits, else past it
         let inside = !round || channel - (axis + model_half) >= verb(1, 2) + 0.7 * t;
@@ -388,8 +352,8 @@ impl One<'_> {
         let col2 = (if round { axis + right + step + t } else { 0.0 }).max(axis + clear + verb(1, 2) + 0.7 * t + arrow).max(if round { channel + verb(1, 1) + t } else { 0.0 }) + extra.0;
         let w2 = width(2);
         // (predictions stand level with the models, so only the lines past them clear the sets' names)
-        let merge = |k: usize| (col2 + w2 + BAND_RIM.0 * t + pad_x).max(axis + right + pad_x) + step * (k as f64 + 1.0);
-        let col3 = merge(results.len().saturating_sub(1)) + (verb(2, 3) + t / 2.0 + arrow).max(pad_x + 0.8 * t) + extra.0;
+        let merge = |k: usize| (col2 + w2).max(axis + right) + step * (k as f64 + 1.0);
+        let col3 = merge(results.len().saturating_sub(1)) + verb(2, 3) + t / 2.0 + arrow + extra.0;
 
         let mut at = vec![(0.0, 0.0); n];
         for i in 0..n {
@@ -398,7 +362,7 @@ impl One<'_> {
                 0 => (w0 - b.w) / 2.0,
                 1 => axis + off[i] - b.art.0 - b.art.2 / 2.0,
                 2 => col2 + (w2 - b.w) / 2.0,
-                _ => col3 + (w3 - b.w) / 2.0,
+                _ => col3 + (width(3) - b.w) / 2.0,
             };
             at[i] = (x, top[i]);
         }
@@ -474,11 +438,10 @@ impl One<'_> {
 
         let mut low = f64::MAX;
         let mut high = f64::MIN;
-        let mut wide = col3 + w3;
+        let mut wide = 0.0_f64;
         for i in 0..n {
-            let extra_band_y = if banded(i) { BAND_RIM.1 * t } else { 0.0 };
-            low = low.min(at[i].1 - extra_band_y);
-            high = high.max(at[i].1 + bodies[i].h + extra_band_y);
+            low = low.min(at[i].1);
+            high = high.max(at[i].1 + bodies[i].h);
             wide = wide.max(at[i].0 + (bodies[i].w + bodies[i].reserve_w.max(bodies[i].w)) / 2.0);
         }
         for (ei, c) in &said {
@@ -486,57 +449,12 @@ impl One<'_> {
             high = high.max(c[1] + 0.7 * t);
             wide = wide.max(c[0] + word(&g.edges[*ei].label) / 2.0);
         }
-        // Compute horizontal bounds of the three phase frames (`a.` col 0, `b.` col 1+2, `c.` col 3) before outer margin shift.
-        let band_dx = BAND_RIM.0 * t;
-        let a_x0 = -pad_x;
-        let a_x1 = (w0 + pad_x).max(a_x0 + word(&titles[0]) * 1.08 + 2.0 * pad_x);
-        let b_left_nodes = (0..n)
-            .filter(|&i| cols[i] == 1)
-            .map(|i| at[i].0 - if banded(i) { band_dx } else { 0.0 })
-            .fold(f64::MAX, f64::min);
-        let b_left_verbs = said
-            .iter()
-            .filter(|&(&ei, _)| cols[ends[ei].0] == 1 && cols[ends[ei].1] == 1)
-            .map(|(&ei, c)| c[0] - word(&g.edges[ei].label) / 2.0)
-            .fold(f64::MAX, f64::min);
-        let b_x0 = b_left_nodes.min(b_left_verbs) - pad_x;
-        let b_right_nodes = (0..n)
-            .filter(|&i| cols[i] == 1 || cols[i] == 2)
-            .map(|i| at[i].0 + (bodies[i].w + bodies[i].reserve_w.max(bodies[i].w)) / 2.0 + if cols[i] == 2 { band_dx } else { 0.0 })
-            .fold(col2 + w2, f64::max);
-        let b_right_verbs = said
-            .iter()
-            .filter(|&(&ei, _)| (cols[ends[ei].0] == 1 && cols[ends[ei].1] == 1) || (cols[ends[ei].0] == 1 && cols[ends[ei].1] == 2))
-            .map(|(&ei, c)| c[0] + word(&g.edges[ei].label) / 2.0)
-            .fold(b_right_nodes, f64::max);
-        let b_x1 = b_right_nodes.max(b_right_verbs) + pad_x;
-        let b_x1 = b_x1.max(b_x0 + word(&titles[1]) * 1.08 + 2.0 * pad_x);
-        let c_x0 = col3 - pad_x;
-        let c_x1 = (col3 + w3 + pad_x).max(c_x0 + word(&titles[2]) * 1.08 + 2.0 * pad_x);
-        wide = wide.max(c_x1);
-
-        // Shift everything right by `pad_x + t/2` and down by `t/2 + head_h + pad_y - low` so titles never collide with nodes/verbs.
-        let dx = pad_x + t / 2.0;
-        let dy = t / 2.0 + head_h + pad_y - low;
+        // one margin all round
+        let (dx, dy) = (t / 2.0, t / 2.0 - low);
         at.iter_mut().for_each(|p| *p = (p.0 + dx, p.1 + dy));
         routes.iter_mut().for_each(|r| r.points.iter_mut().for_each(|p| *p = (p.0 + dx, p.1 + dy)));
         said.values_mut().for_each(|c| *c = [c[0] + dx, c[1] + dy]);
-
-        let panel_y = t / 2.0;
-        let panel_h = (high - low) + head_h + 2.0 * pad_y;
-        let make_phase = |title: String, x0: f64, x1: f64| {
-            let rect = crate::layout::Rect::new(x0 + dx, panel_y, (x1 - x0).max(1.0), panel_h);
-            let trect = crate::layout::Rect::new(rect.x + pad_x, rect.y + 0.25 * t, (rect.w - 2.0 * pad_x).max(1.0), 1.1 * t);
-            (title, rect, trect)
-        };
-        let phases = [
-            make_phase(titles[0].clone(), a_x0, a_x1),
-            make_phase(titles[1].clone(), b_x0, b_x1),
-            make_phase(titles[2].clone(), c_x0, c_x1),
-        ];
-        let total_w = wide + dx + t / 2.0;
-        let total_h = panel_h + t;
-        Some(Try { graph, k, bodies, at, routes, said, phases, w: total_w, h: total_h })
+        Some(Try { graph, k, bodies, at, routes, said, w: wide + t, h: high - low + t })
     }
 
     fn fits(&self, t: f64, grow: f64, extra: (f64, f64), broken: Breaks, room: (f64, f64)) -> Option<Try> {
@@ -606,23 +524,6 @@ pub(crate) fn place(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, opt: &
     layout.legend.clear();
     layout.swatches.clear();
     layout.regions.clear();
-    // Three equal-height visual phase frames (`a.`, `b.`, `c.`) rendered as base outer regions
-    // so `contracts::inspect` panel containment stays 100% intact and every arrow stays exposed.
-    let phase_ids = ["phase-a", "phase-b", "phase-c"];
-    for (idx, (title, rect, trect)) in best.phases.into_iter().enumerate() {
-        let shift = |r: crate::layout::Rect| crate::layout::Rect::new(ox + r.x, oy + r.y, r.w, r.h);
-        layout.regions.push(crate::layout::RegionBox {
-            id: phase_ids[idx].to_string(),
-            title,
-            rect: shift(rect),
-            title_rect: Some(shift(trect)),
-            depth: 0,
-            line: "solid".into(),
-            tint: String::new(),
-            round: true,
-            title_at: "top-left".into(),
-        });
-    }
     // a compared path's model and prediction stand on one pale band; a line only passing by runs
     // beneath it, so a shared training set's line is not read as part of the path
     for e in &g.edges {
@@ -656,65 +557,6 @@ mod tests {
             assert!(contrast(&dark, &over(pale, &theme.colors.paper, BAND_FILL)) >= 4.5, "{pale} on its band");
         }
         assert_eq!(readable("1A1A1A", &theme), "1A1A1A");
-    }
-
-    #[test]
-    fn phase_panels_frame_columns_without_overlap_and_preserve_legible_size() {
-        let dsl = "\
-fig workflow
-e0: image \"Test radiographs\" caption=\"n = 2,961\" look=photo col=0 lane=2
-e1: image \"External CXR\" caption=\"n = 17,999\" look=photo col=0 lane=3
-t0: image \"Public radiographs\" caption=\"n = 561,642\" look=photo col=1 lane=0
-t1: image \"Trauma radiographs\" caption=\"n = 67,603\" look=photo col=1 lane=2
-t2: image \"ImageNet\" look=photo col=1 lane=4
-m0: encoder \"ConvNeXt-Tiny\" col=1 lane=1 fill=E3EEFA line=4A86D8
-p0: box \"Thoracic\\\\trauma\" col=2 lane=1 fill=E3EEFA line=4A86D8
-m1: encoder \"ConvNeXt-Tiny\" col=1 lane=3 fill=FDECD8 line=D9822B
-p1: box \"Thoracic\\\\trauma\" col=2 lane=3 fill=FDECD8 line=D9822B
-r0: box \"Trauma\\\\AUROC\" caption=\"on Test radiographs\\\\vs Chart review\" col=3 lane=2
-r1: box \"External\\\\AUROC\" caption=\"on External CXR\\\\vs Radiologist\" col=3 lane=3
-t0 -> m0 : data \"pretraining\" dash=dash color=4A86D8
-t1 -> m0 : data \"fine-tuning\" dash=dash
-t1 -> m1 : data \"fine-tuning\" dash=dash
-t2 -> m1 : data \"pretraining\" dash=dash color=D9822B
-e0 -> m0 : data \"inference\"
-e0 -> m1 : data \"inference\"
-e1 -> m0 : data \"inference\"
-e1 -> m1 : data \"inference\"
-m0 -> p0 : data \"predicting\" color=4A86D8
-m1 -> p1 : data \"predicting\" color=D9822B
-p0 -> r0 : data \"comparing\"
-p1 -> r0 : data \"comparing\"
-p0 -> r1 : data \"comparing\"
-p1 -> r1 : data \"comparing\"
-";
-        let g = crate::dsl::parse_with(dsl, &[]).unwrap();
-        let theme = Theme::classic_bw();
-        let vars = Vars::default();
-        let lib = Library::default();
-        // JIIM full-width 16:9 canvas (~468 pt wide)
-        let opt = LayoutOptions {
-            columns: true,
-            frame: crate::layout::Rect::new(0.0, 0.0, 468.0, 468.0 * 9.0 / 16.0),
-            ..Default::default()
-        };
-        let p = place(&g, &theme, &vars, &lib, &opt, &|_| None).expect("columns_v1 placement");
-        let phases: Vec<_> = p.layout.regions.iter().filter(|r| r.id.starts_with("phase-")).collect();
-        assert_eq!(phases.len(), 3, "three phase frames a/b/c");
-        assert_eq!(phases[0].title, "a. Test Cohorts");
-        assert_eq!(phases[1].title, "b. Pretraining & Fine-tuning");
-        assert_eq!(phases[2].title, "c. Evaluation");
-        // Phase frames are strictly ordered left-to-right with zero horizontal overlap!
-        assert!(phases[0].rect.right() < phases[1].rect.x, "a overlaps b");
-        assert!(phases[1].rect.right() < phases[2].rect.x, "b overlaps c");
-        // Every node sits strictly BELOW its phase frame's title_rect!
-        let title_bottom = phases[0].title_rect.unwrap().bottom();
-        for nd in &p.layout.nodes {
-            assert!(nd.rect.y >= title_bottom - 0.1, "node collides with phase title: nd.y={} < title_bottom={}", nd.rect.y, title_bottom);
-        }
-        // Printed font size stays >= 7.0 pt floor on full-width JIIM page!
-        let printed_pt = p.theme.font.size * p.layout.scale;
-        assert!(printed_pt >= 7.0, "printed text dropped below 7 pt: {printed_pt:.2}");
     }
 
 }
