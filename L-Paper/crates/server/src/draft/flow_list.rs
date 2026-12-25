@@ -22,8 +22,10 @@ pub(crate) const DRAW: &str = "照這樣畫";
 
 // A label of more words wraps and shrinks the whole figure below readable size.
 const MAX_WORDS: usize = 3;
-// More blocks than this cannot keep 7 pt text in a 16:9 figure two columns wide.
+// More blocks than this cannot keep 7 pt text in a single flat 16:9 grid; multi-module 2:1 layouts
+// allow up to MAX_MULTI_MODULE_BLOCKS so two-level evaluation (internal + external) fits cleanly.
 const MAX_BLOCKS: usize = 10;
+const MAX_MULTI_MODULE_BLOCKS: usize = 14;
 // An action written as a model's name reads as one more model the images pass through.
 const ACTIONS: [&str; 10] = ["pretrain", "pre-train", "finetun", "fine-tun", "train", "compar", "evaluat", "infer", "predict", "validat"];
 // Every line is a verb and says which: a bare line leaves the reader to guess what happens.
@@ -147,7 +149,7 @@ Then list the verified content items:\n\
 The paper's core key value says what is compared. Follow the primary comparison only: baselines used for evaluation do not make a paper a comparison study, and secondary factors are left out. \
 A study of one method has one model. Steps outside the main argument (often calibration or thresholds) are not listed.\n\
 Some studies cannot be written this way: no model at all, a model whose output another model reads, or models that read something other than images. Then never force a thing into another kind: leave every list empty and say why in `cannot`, one sentence in Traditional Chinese (Taiwan). Else `cannot` is empty.\n\
-English paper wording for models/training/tests/metrics/module titles, one or two words per name where possible, at most {MAX_WORDS} (module titles may be up to 6 words). `count`: as the record gives it (\"n = 40\"), else empty; never invent a number. At most {MAX_BLOCKS} blocks (data sets + models + their predictions + metrics).\n{habits}"
+English paper wording for models/training/tests/metrics/module titles, one or two words per name where possible, at most {MAX_WORDS} (module titles may be up to 6 words). `count`: as the record gives it (\"n = 40\"), else empty; never invent a number. At most {MAX_MULTI_MODULE_BLOCKS} blocks across 2–3 modules (data sets + models + their predictions + metrics).\n{habits}"
     );
     Prompt { system, user: format!("{material}{again}") }
 }
@@ -407,8 +409,9 @@ impl FlowList {
         if self.tests.iter().any(|t| !self.metrics.iter().any(|m| m.on.contains(&t.id))) {
             return Err("every test set is named by a metric".into());
         }
-        if self.blocks() > MAX_BLOCKS {
-            return Err(format!("{} blocks, at most {MAX_BLOCKS}: keep only the primary comparison", self.blocks()));
+        let max_blocks = if self.modules.is_empty() { MAX_BLOCKS } else { MAX_MULTI_MODULE_BLOCKS };
+        if self.blocks() > max_blocks {
+            return Err(format!("{} blocks, at most {max_blocks}: keep only the primary comparison", self.blocks()));
         }
         Ok(self)
     }
