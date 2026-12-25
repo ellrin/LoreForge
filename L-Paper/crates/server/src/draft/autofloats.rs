@@ -1563,10 +1563,10 @@ fn flow_description(kv: &str, caption: &str, it: &PlannedFloat, sess: &Session, 
         desc += &format!("Background on the content only, not the list of steps (names in English): {}\n", c.reading.trim());
     }
     if !method_text.trim().is_empty() {
-        let clip: String = method_text.chars().take(5000).collect();
+        let clip: String = method_text.chars().take(18000).collect();
         desc += &format!("\nPaper title, abstract, and methods:\n{clip}\n");
     } else if !sess.record_summary.trim().is_empty() {
-        let clip: String = sess.record_summary.chars().take(4000).collect();
+        let clip: String = sess.record_summary.chars().take(8000).collect();
         desc += &format!("\nStudy summary:\n{clip}\n");
     }
     // the words a figure may not use, told up front: the record card's odd words, the lab side of
@@ -4034,6 +4034,18 @@ We also bootstrapped results in Fig.~\ref{fig:other}.")];
         assert!(d.contains("may contain: wug"), "{d}");
         assert!(d.contains("Background on the content only") && d.contains("zorp stages"), "{d}");
         assert!(!d.contains("this section alone decides") && !d.contains("lane="), "{d}");
+    }
+
+    #[test]
+    fn flow_description_keeps_full_methods_architecture_beyond_5000_chars() {
+        let it = PlannedFloat { label: "fig:flow".into(), ..Default::default() };
+        let sess = Session::default();
+        // A full journal Methods section (~1,500–2,000 words = 10,000–14,000 chars) often names
+        // model architectures past char 5,000; flow_description must not truncate them away.
+        let long_methods = format!("{}\nModels and Training: ConvNeXt-Tiny backbone.\n", "Data cohort setup. ".repeat(500));
+        assert!(long_methods.len() > 9500);
+        let d = flow_description("Compare pretraining.", "Workflow.", &it, &sess, &long_methods);
+        assert!(d.contains("ConvNeXt-Tiny"), "architecture beyond char 5000/9000 must survive into flow prompt");
     }
 
     #[test]

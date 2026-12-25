@@ -300,7 +300,7 @@ pub fn starting_material(dir: &Path) -> String {
         }
         out
     };
-    out.chars().take(9000).collect::<String>().trim().to_string()
+    out.chars().take(20000).collect::<String>().trim().to_string()
 }
 
 fn docsrc_material(dir: &Path) -> String {
