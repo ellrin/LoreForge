@@ -22,6 +22,7 @@ pub mod convert;
 pub mod inventory;
 pub mod plan;
 pub mod project;
+pub mod slot;
 pub mod style;
 
 use serde::{Deserialize, Serialize};

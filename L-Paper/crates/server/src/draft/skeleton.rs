@@ -498,6 +498,61 @@ fn para_budget_block(
     s
 }
 
+/// Build the deterministic formulaic slot blueprint (`固定項 × 變動項`) from venue stats,
+/// author paragraph ranges, available references, and kept floats.
+fn slot_blueprint_block(
+    venue: &topaper::Venue,
+    ranges: &BTreeMap<String, lore_notation::punct::ParagraphRange>,
+    available_cites: usize,
+    inventory: &[sk::Inv],
+) -> String {
+    let budgets = section_para_budgets(venue, ranges);
+    if budgets.is_empty() {
+        return String::new();
+    }
+    let sections: Vec<sk::slot::SectionSpec> = budgets
+        .into_iter()
+        .map(|b| {
+            let vp_sec = venue.profile.as_ref().and_then(|vp| {
+                vp.sections
+                    .iter()
+                    .find(|s| s.role == b.role || s.label.eq_ignore_ascii_case(&b.label))
+            });
+            let citation_density = vp_sec.map(|s| s.citation_density.mean).unwrap_or(0.0);
+            let move_shares = vp_sec
+                .map(|s| s.points.iter().map(|p| (p.category.clone(), p.share.mean)).collect())
+                .unwrap_or_default();
+            sk::slot::SectionSpec {
+                role: b.role,
+                label: b.label,
+                venue_words_mean: b.venue_words_mean,
+                venue_words_max: b.venue_words_max,
+                para_target: b.para_target,
+                target_paras: b.target_paras,
+                citation_density,
+                move_shares,
+            }
+        })
+        .collect();
+    let floats: Vec<sk::slot::FloatBrief> = inventory
+        .iter()
+        .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "flow" | "table" | "figure"))
+        .map(|i| sk::slot::FloatBrief {
+            label: i.label.clone(),
+            kind: i.kind.clone(),
+            motive: i.motive.clone(),
+            tool: i.tool.clone(),
+            pending: i.pending,
+        })
+        .collect();
+    sk::slot::build_blueprint(&sk::slot::BlueprintInput {
+        sections,
+        available_cites,
+        floats,
+    })
+    .prompt_block()
+}
+
 /// Check planned paragraph counts per section against upfront budgets; returns warnings without blocking.
 // Without post-plan budget checks, an under-planned skeleton silently locks the paper below venue word counts.
 fn check_skeleton_plan(
@@ -621,6 +676,10 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
         skp::DocProfile::BookChapter { .. } => style_text(&c.ws),
     };
     style += &para_budget_block(&venue_obj, &ranges);
+    if matches!(profile, skp::DocProfile::ResearchPaper) {
+        let avail_cites = ref_keys(&mat).len();
+        style += &slot_blueprint_block(&venue_obj, &ranges, avail_cites, &k.inventory);
+    }
     let venue = venue_obj.outline();
     let inv = inventory::block(&super::card::carded_skeleton(sess, &k));
     let mut prompt = skp::prompt(&skp::Input { context: &context, inventory: &inv, style: &style, venue: &venue, answers: &answers_text, profile: Some(&profile) });
@@ -4527,6 +4586,38 @@ mod tests {
         // 800 / 110 = 8 .. 800 / 70 = 11
         assert!(block.contains("- Results (results): 8–11 paragraphs"), "{block}");
         assert!(block.contains("- Total body: 20–31 paragraphs"), "{block}");
+    }
+
+    #[test]
+    fn slot_blueprint_block_scales_with_venue_and_places_qualitative_last() {
+        let (mut venue, mut ranges) = demo_venue_and_ranges();
+        use pc_core::venueprofile::{Count, SectionProfile, Stat};
+        venue.profile.as_mut().unwrap().sections.insert(0, SectionProfile {
+            role: "introduction".into(),
+            label: "引言".into(),
+            titles: vec![Count { text: "Introduction".into(), n: 2 }],
+            present: 2,
+            words: Stat { mean: 650.0, min: 500.0, max: 900.0 },
+            citation_density: Stat { mean: 2.0, min: 1.5, max: 3.0 },
+            ..Default::default()
+        });
+        ranges.insert("Introduction".into(), lore_notation::punct::ParagraphRange { target: (110, 150), bounds: (90, 180), sentences: None });
+        let inv = vec![
+            sk::Inv { label: "fig:workflow".into(), kind: "flow".into(), motive: "workflow".into(), tool: "flow".into(), keep: true, ..Default::default() },
+            sk::Inv { label: "tab:main".into(), kind: "table".into(), motive: "main_value".into(), tool: "table".into(), keep: true, ..Default::default() },
+            sk::Inv { label: "fig:gradcam".into(), kind: "figure".into(), motive: "qualitative".into(), tool: "image".into(), keep: true, pending: true, ..Default::default() },
+        ];
+        // Sufficient references -> NO [Ref. 999]
+        let ok = slot_blueprint_block(&venue, &ranges, 30, &inv);
+        assert!(ok.contains("I1 [Intro background"), "{ok}");
+        assert!(ok.contains("I5 [Intro aim"), "{ok}");
+        assert!(ok.contains("do NOT insert [Ref. 999]"), "{ok}");
+        assert!(ok.contains("M1 [Methods routine") && ok.contains("fig:workflow"), "{ok}");
+        assert!(ok.contains("R1 [Results main") && ok.contains("tab:main"), "{ok}");
+        assert!(ok.contains("qualitative visual cases") && ok.contains("fig:gradcam"), "{ok}");
+        // Shortfall -> reserves [Ref. 999] safely without \cite{999}
+        let short = slot_blueprint_block(&venue, &ranges, 3, &inv);
+        assert!(short.contains("[Ref. 999 allowed]") && short.contains("NEVER \\cite{999}"), "{short}");
     }
 
     #[test]
