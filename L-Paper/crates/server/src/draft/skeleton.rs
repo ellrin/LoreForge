@@ -2126,7 +2126,22 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
     if let Some(card) = super::card::confirmed(&sess) {
         more += &od::avoid_line(&card.odd);
     }
-    let avoid = s.loaded.read().await.profile.as_ref().map(|p| p.vocabulary.iter().filter(|v| v.source.is_empty()).map(|v| v.avoid.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    let (avoid, voice_hint) = {
+        let l = s.loaded.read().await;
+        let avoid = l
+            .profile
+            .as_ref()
+            .map(|p| p.vocabulary.iter().filter(|v| v.source.is_empty()).map(|v| v.avoid.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let cache = if cfg!(test) { std::env::temp_dir().join("pc-test-cache") } else { crate::polish::cache_root() };
+        let voice = l
+            .profile
+            .as_ref()
+            .map(|prof| pc_core::styleprofile::load_or_build(&prof.phrases, &prof.expressions, &prof.root, &c.ws, &pc_core::styleprofile::cache_file(&cache, &c.ws)))
+            .map(|sp| sp.draft_voice_hint(&section.title))
+            .unwrap_or_default();
+        (avoid, voice)
+    };
     let mut methods_no_record = false;
     match rules_inputs(c, &sess, &k, id) {
         Some(Ok((name, leaf, mut inputs))) => match rules::leaf(&c.ws, root_leaf(name)) {
@@ -2161,6 +2176,10 @@ async fn write_para(s: &Shared, c: &Ctx, id: &str, batch: &[String], force: bool
         }
     }
     more += &evidence_notes(c, &sess, &k, &p, env.rules.as_ref().map(|x| x.user.as_str()).unwrap_or_default());
+    if !voice_hint.is_empty() {
+        more += &format!("\n{voice_hint}");
+    }
+    more += "\nSentence rhythm: vary sentence lengths naturally within the paragraph by mixing shorter sentences (<=14 words) with medium-to-longer ones; avoid consecutive sentences of nearly identical length.\n";
     if let Some(a) = &again {
         more += &a.note;
     }
