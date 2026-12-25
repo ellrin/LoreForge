@@ -678,7 +678,7 @@ struct LlmPointPatch {
     sources: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct LlmDeltaOp {
     #[serde(default, deserialize_with = "de_str")]
     id: String,
@@ -2503,6 +2503,17 @@ async fn post_propose(
         }
     }
 
+    let reusable_slots = find_reusable_placeholder_paras(sk);
+    let reusable_ctx = if reusable_slots.is_empty() {
+        "(none)".to_string()
+    } else {
+        reusable_slots
+            .iter()
+            .map(|(role, pid, say)| format!("- [{role}] {pid}: {say} (contains 999 / pending placeholder — prefer repurposing via fill_value/edit_points before adding a new paragraph)"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
     let prompt = Prompt {
         system: "You are a senior academic writing advisor producing a surgical, minimal `SkeletonDelta` proposal to integrate NEW experimental records into an AUTHOR-REFINED paper skeleton.\n\
 Core principles:\n\
@@ -2554,6 +2565,7 @@ Core principles:\n\
 Venue target balance: figures {}-{} (currently {}), tables {}-{} (currently {}). Prefer complementary plots: {}\n\
 Author note: {}\n\n\
 ## Existing Skeleton (with point IDs & metadata — DO NOT touch unrelated paragraphs)\n{}\n\n\
+## Reusable 999 / Pending Placeholder Slots (repurpose before inserting new paragraphs to preserve journal format)\n{}\n\n\
 {}\n\n\
 ## All Known Result Tables (existing + newly parsed)\n{}\n\n\
 ## Deterministic Numeric Conflicts Detected\n{}\n\n\
@@ -2568,6 +2580,7 @@ Author note: {}\n\n\
             req.prefer_plots,
             req.note.trim(),
             sk_ctx,
+            reusable_ctx,
             crate::draft::skeleton::evidence_lines(&draft_dir(&dir), &sess),
             if tables_ctx.is_empty() { "(none)" } else { &tables_ctx },
             if conflicts_ctx.is_empty() { "(none)" } else { &conflicts_ctx },
@@ -3645,6 +3658,15 @@ fn normalize_proposal(
         f.id = format!("F{}", fi + 1);
     }
 
+    // Format balance check: when inserting new paragraphs into a section that already has reusable
+    // 999 / [Ref. 999] placeholder slots, surface a clear repurposing hint so the manuscript stays
+    // aligned to its journal format even when new experiments do not match V1's original guesses.
+    for w in check_format_balance_warnings(sk, &ops, &BTreeMap::new()) {
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
+
     let delta_id = format!(
         "delta-{}",
         SystemTime::now()
@@ -4471,9 +4493,11 @@ pub(crate) fn apply_delta_in_memory(
         }
     }
 
-    // Apply accepted ops cleanly in-memory
+    // Apply accepted ops cleanly in-memory, keeping newly inserted quantitative Results paragraphs
+    // strictly BEFORE any trailing qualitative case paragraph (unless explicitly moved by author).
     let mut sk = work_sess.skeleton.take().unwrap_or_default();
-    let (mut rewrite_para_ids, op_to_para) = delta::apply_accepted_ops(&mut sk, &accepted_ops);
+    let adjusted_ops = keep_results_inserts_before_qualitative(&sk, &accepted_ops);
+    let (mut rewrite_para_ids, op_to_para) = delta::apply_accepted_ops(&mut sk, &adjusted_ops);
 
     // Round-4 P0-2 + Round-5 P0-3: For paragraphs updated by an accepted `op_sync_<pid>`, deterministically
     // update `p.text` ONLY for pairs whose `old_value` appears AT MOST ONCE in `p.text`!
@@ -5046,6 +5070,183 @@ async fn post_discard(
             .into_response();
     }
     Json(json!({ "ok": true })).into_response()
+}
+
+fn contains_placeholder_999(s: &str) -> bool {
+    if s.contains("[Ref. 999]") || s.contains("Ref. 999") {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"999" {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let right_ok = i + 3 == bytes.len() || !bytes[i + 3].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Find paragraphs carrying standalone `999` / `[Ref. 999]` / pending placeholders that can be
+/// cleanly repurposed when new experiments or reviewer references arrive without inflating length.
+pub(crate) fn find_reusable_placeholder_paras(sk: &Skeleton) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for sec in &sk.sections {
+        for b in &sec.blocks {
+            for p in &b.paras {
+                let has_999 = !p.pending.is_empty()
+                    || contains_placeholder_999(&p.say)
+                    || contains_placeholder_999(&p.text)
+                    || p.points.iter().any(|pt| contains_placeholder_999(&pt.text));
+                if has_999 {
+                    out.push((sec.role.clone(), p.id.clone(), p.say.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Check journal format balance for proposed `insert_para` ops:
+/// 1. Flags reusable `999` placeholder slots in the same section that can be repurposed instead of
+///    growing section length (when non-matching new experiments or reviewer citations arrive).
+/// 2. If `section_max_paras` is supplied and adding `insert_para` pushes a section above its
+///    journal ceiling, recommends condensing a secondary paragraph in that section.
+pub(crate) fn check_format_balance_warnings(
+    sk: &Skeleton,
+    ops: &[DeltaOp],
+    section_max_paras: &BTreeMap<String, usize>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let reusable = find_reusable_placeholder_paras(sk);
+    let targeted_paras: BTreeSet<&str> = ops
+        .iter()
+        .filter(|o| o.kind != "insert_para" && !o.para_id.is_empty())
+        .map(|o| o.para_id.as_str())
+        .collect();
+
+    let mut inserts_by_role: BTreeMap<String, usize> = BTreeMap::new();
+    for op in ops.iter().filter(|o| o.kind == "insert_para" && o.decision != "rejected") {
+        let role = sk
+            .sections
+            .iter()
+            .find(|s| s.blocks.iter().any(|b| b.id == op.block_id))
+            .map(|s| s.role.clone())
+            .unwrap_or_default();
+        if !role.is_empty() {
+            *inserts_by_role.entry(role).or_insert(0) += 1;
+        }
+    }
+
+    for (role, add_n) in inserts_by_role {
+        let unused_999: Vec<&str> = reusable
+            .iter()
+            .filter(|(r, pid, _)| r == &role && !targeted_paras.contains(pid.as_str()))
+            .map(|(_, pid, _)| pid.as_str())
+            .collect();
+        if !unused_999.is_empty() {
+            warnings.push(format!(
+                "格式平衡建議（{}）：本節已有未填的 999 預留段（{}），若新補件與原預留不符，可直接轉用該預留段而不額外增加篇幅",
+                role,
+                unused_999.join("、")
+            ));
+        }
+        if let Some(&max_p) = section_max_paras.get(&role) {
+            let cur_n: usize = sk
+                .sections
+                .iter()
+                .filter(|s| s.role == role)
+                .flat_map(|s| &s.blocks)
+                .map(|b| b.paras.len())
+                .sum();
+            if cur_n + add_n > max_p {
+                let candidate = sk
+                    .sections
+                    .iter()
+                    .filter(|s| s.role == role)
+                    .flat_map(|s| &s.blocks)
+                    .flat_map(|b| &b.paras)
+                    .rev()
+                    .find(|p| p.kind.to_ascii_lowercase().contains("secondary") || !p.hand)
+                    .map(|p| p.id.as_str())
+                    .unwrap_or("次要段落");
+                warnings.push(format!(
+                    "格式上限提醒（{}）：新增 {} 段後將達 {} 段（超過期刊建議上限 {} 段），建議同步精簡或合併 {}",
+                    role,
+                    add_n,
+                    cur_n + add_n,
+                    max_p,
+                    candidate
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+/// Keep newly inserted quantitative Results paragraphs strictly BEFORE any trailing qualitative
+/// case paragraph (unless the author explicitly moved the insert op).
+fn keep_results_inserts_before_qualitative(sk: &Skeleton, ops: &[DeltaOp]) -> Vec<DeltaOp> {
+    let qual_labels: BTreeSet<String> = sk
+        .inventory
+        .iter()
+        .filter(|i| {
+            pc_core::draft::skeleton::slot::FloatBrief {
+                label: i.label.clone(),
+                kind: i.kind.clone(),
+                motive: i.motive.clone(),
+                tool: i.tool.clone(),
+                pending: i.pending,
+            }
+            .is_qualitative_case()
+        })
+        .map(|i| i.label.clone())
+        .collect();
+    if qual_labels.is_empty() {
+        return ops.to_vec();
+    }
+    let is_qual_para = |p: &Para| {
+        p.floats.iter().any(|l| qual_labels.contains(l))
+            || p.points.iter().any(|pt| pt.floats.iter().any(|l| qual_labels.contains(l)))
+    };
+
+    ops.iter()
+        .map(|op| {
+            let mut out = op.clone();
+            if out.kind != "insert_para" || out.moved_by_author {
+                return out;
+            }
+            let Some(sec) = sk.sections.iter().find(|s| s.role == "results" && s.blocks.iter().any(|b| b.id == out.block_id)) else {
+                return out;
+            };
+            let Some(blk) = sec.blocks.iter().find(|b| b.id == out.block_id) else {
+                return out;
+            };
+            let Some(first_qual_idx) = blk.paras.iter().position(is_qual_para) else {
+                return out;
+            };
+            let insert_after_idx = if out.after_para_id.trim().is_empty() {
+                blk.paras.len().saturating_sub(1)
+            } else {
+                blk.paras
+                    .iter()
+                    .position(|p| p.id == out.after_para_id)
+                    .unwrap_or(blk.paras.len().saturating_sub(1))
+            };
+            if insert_after_idx >= first_qual_idx {
+                out.after_para_id = if first_qual_idx > 0 {
+                    blk.paras[first_qual_idx - 1].id.clone()
+                } else {
+                    String::new()
+                };
+            }
+            out
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -6792,5 +6993,273 @@ mod tests {
         }).unwrap();
         let err = apply_delta_in_memory(&sess, &d).err().expect("unaddressed 95% CI point-estimate leftover MUST 409");
         assert_eq!(err.0, StatusCode::CONFLICT);
+    }
+
+    // End-to-End Conflicting New-Experiment Restructure Stress Test:
+    // Simulates a full multi-section manuscript with:
+    //  - author hand-edited Introduction paragraph + [Ref. 999] slot,
+    //  - Methods paragraph (5-fold CV) + workflow figure,
+    //  - Results with multi-key table (Model | Cohort | AUROC), reusable 999 slot, and trailing qualitative fig:gradcam,
+    //  - Discussion + Conclusion.
+    // Uploads TWO conflicting new experiment records that contradict existing numbers, reverse the core claim,
+    // change the training protocol (5-fold -> 10-fold), and add a non-matching ablation — verifying latest-wins
+    // resolution, cascade restructuring, qualitative-stays-last invariant, 999 format balance warning,
+    // author-edit preservation (R28), and idempotency!
+    #[test]
+    fn e2e_stress_conflicting_records_restructure_preserves_format_and_qualitative_order() {
+        let mut sess = Session::default();
+        sess.tables = vec![ResultTable {
+            id: "R1".into(),
+            caption: "Cohort AUROC".into(),
+            columns: vec!["Model".into(), "Cohort".into(), "AUROC".into()],
+            rows: vec![
+                vec!["Model A".into(), "Internal".into(), "0.78".into()],
+                vec!["Model A".into(), "External".into(), "0.72".into()],
+            ],
+            ..Default::default()
+        }];
+        sess.skeleton = Some(Skeleton {
+            inventory: vec![
+                pc_core::draft::skeleton::Inv { label: "fig:workflow".into(), kind: "flow".into(), motive: "workflow".into(), tool: "flow".into(), keep: true, ..Default::default() },
+                pc_core::draft::skeleton::Inv { label: "tab:main".into(), kind: "table".into(), motive: "main_value".into(), tool: "table".into(), keep: true, ..Default::default() },
+                pc_core::draft::skeleton::Inv { label: "fig:gradcam".into(), kind: "figure".into(), motive: "qualitative".into(), tool: "image".into(), keep: true, pending: true, ..Default::default() },
+            ],
+            sections: vec![
+                SkSection {
+                    id: "s_intro".into(), title: "Introduction".into(), role: "introduction".into(),
+                    blocks: vec![Block {
+                        id: "b_intro".into(), title: "前言".into(), heading: None, raw_headings: vec![], purpose: "".into(), of: None,
+                        paras: vec![
+                            Para {
+                                id: "p_intro_hand".into(), kind: "Intro background".into(), say: "急診胸片痛點".into(),
+                                text: "Supine chest radiography frequently misses occult pneumothorax in trauma care.".into(),
+                                hand: true,
+                                points: vec![Point { id: "pt_i1".into(), text: "交代急診外傷胸片漏診痛點".into(), ..Default::default() }],
+                                ..Default::default()
+                            },
+                            Para {
+                                id: "p_intro_999".into(), kind: "Intro origin".into(), say: "既有遷移研究 [Ref. 999]".into(),
+                                text: "Prior transfer learning studies evaluated medical pretraining [Ref. 999].".into(),
+                                points: vec![Point { id: "pt_i2".into(), text: "待補遷移學習對照文獻 [Ref. 999]".into(), ..Default::default() }],
+                                ..Default::default()
+                            },
+                        ],
+                    }],
+                },
+                SkSection {
+                    id: "s_meth".into(), title: "Materials and Methods".into(), role: "methods".into(),
+                    blocks: vec![Block {
+                        id: "b_meth".into(), title: "模型與訓練".into(), heading: Some("Models and Training".into()), raw_headings: vec![], purpose: "".into(), of: None,
+                        paras: vec![Para {
+                            id: "p_meth".into(), kind: "Methods decision".into(), say: "五折交叉驗證流程".into(),
+                            floats: vec!["fig:workflow".into()],
+                            text: "We trained Model A using 5-fold cross-validation as shown in Fig. 1.".into(),
+                            points: vec![Point { id: "pt_m1".into(), text: "採用 5-fold 交叉驗證訓練".into(), ..Default::default() }],
+                            ..Default::default()
+                        }],
+                    }],
+                },
+                SkSection {
+                    id: "s_res".into(), title: "Results".into(), role: "results".into(),
+                    blocks: vec![Block {
+                        id: "b_res".into(), title: "主要與次要結果".into(), heading: Some("Primary and Secondary Findings".into()), raw_headings: vec![], purpose: "".into(), of: None,
+                        paras: vec![
+                            Para {
+                                id: "p_res_main".into(), kind: "Results main".into(), say: "內部主驗證 AUROC".into(),
+                                floats: vec!["tab:main".into()],
+                                text: "Model A achieved 0.78 AUROC on Internal trauma validation.".into(),
+                                points: vec![Point { id: "pt_r1".into(), text: "Model A 在內部驗證達 0.78 AUROC".into(), ..Default::default() }],
+                                ..Default::default()
+                            },
+                            Para {
+                                id: "p_res_ext".into(), kind: "Results secondary".into(), say: "外部跨院驗證".into(),
+                                text: "On External validation, Model A reached 0.72 AUROC.".into(),
+                                points: vec![Point { id: "pt_r2".into(), text: "Model A 外部驗證為 0.72 AUROC".into(), ..Default::default() }],
+                                ..Default::default()
+                            },
+                            Para {
+                                id: "p_res_999".into(), kind: "Results secondary".into(), say: "待補穩健性分析 999".into(),
+                                text: "Subgroup robustness across trauma strata yielded 999.".into(),
+                                points: vec![Point { id: "pt_r3".into(), text: "待補次族群穩健性數值 999".into(), ..Default::default() }],
+                                ..Default::default()
+                            },
+                            Para {
+                                id: "p_res_qual".into(), kind: "Results secondary".into(), say: "定性視覺案例".into(),
+                                floats: vec!["fig:gradcam".into()],
+                                text: "Representative qualitative Grad-CAM cases are shown in Fig. 5.".into(),
+                                points: vec![Point { id: "pt_r4".into(), text: "展示四象限定性視覺案例".into(), floats: vec!["fig:gradcam".into()], ..Default::default() }],
+                                ..Default::default()
+                            },
+                        ],
+                    }],
+                },
+                SkSection {
+                    id: "s_disc".into(), title: "Discussion".into(), role: "discussion".into(),
+                    blocks: vec![Block {
+                        id: "b_disc".into(), title: "討論".into(), heading: None, raw_headings: vec![], purpose: "".into(), of: None,
+                        paras: vec![Para {
+                            id: "p_disc".into(), kind: "Discussion main".into(), say: "遷移表現穩定".into(),
+                            text: "Medical pretraining consistently transferred to external cohorts.".into(),
+                            ..Default::default()
+                        }],
+                    }],
+                },
+                SkSection {
+                    id: "s_conc".into(), title: "Conclusions".into(), role: "conclusion".into(),
+                    blocks: vec![Block {
+                        id: "b_conc".into(), title: "結論".into(), heading: None, raw_headings: vec![], purpose: "".into(), of: None,
+                        paras: vec![Para {
+                            id: "p_conc".into(), kind: "Conclusion".into(), say: "結論".into(),
+                            text: "Model A demonstrated superior cross-domain robustness.".into(),
+                            ..Default::default()
+                        }],
+                    }],
+                },
+            ],
+            ..Default::default()
+        });
+
+        let files = vec![
+            RawIntakeFile {
+                filename: "v25_latest.md".into(),
+                content: "Protocol updated to 10-fold CV. Mask ablation improved pneumothorax AUROC by 0.068.\n### Cohort AUROC\n| Model | Cohort | AUROC |\n|---|---|---|\n| Model A | Internal | 0.84 |\n| Model A | External | 0.61 |\n".into(),
+            },
+            RawIntakeFile {
+                filename: "v25_reviewer_alt.md".into(),
+                content: "### Cohort AUROC\n| Model | Cohort | AUROC |\n|---|---|---|\n| Model A | Internal | 0.86 |\n".into(),
+            },
+        ];
+
+        // Dry-run merge across BOTH conflicting files
+        let mut dry = sess.clone();
+        let mut all_conflicts = Vec::new();
+        let mut all_tables = Vec::new();
+        for f in &files {
+            let tabs = extract_structured_tables(&f.filename, &f.content);
+            let rep = merge_record_delta_resolved(&mut dry, vec![], tabs.clone(), &f.filename, &BTreeMap::new());
+            all_conflicts.extend(rep.conflicts);
+            all_tables.extend(tabs);
+        }
+        assert_eq!(all_conflicts.len(), 3, "expected 2 Internal conflicts (0.84, 0.86) + 1 External conflict (0.61): {all_conflicts:?}");
+
+        let sk = sess.skeleton.as_ref().unwrap();
+        let llm_out = LlmDeltaOut {
+            summary: "新版實驗推翻外部跨院穩定主張，改採 10-fold 並新增遮罩消融分析。".into(),
+            key_value_verdict: "reversed".into(),
+            facts: vec![],
+            ops: vec![LlmDeltaOp {
+                id: "op_ablation".into(),
+                kind: "insert_para".into(),
+                para_id: String::new(),
+                block_id: "b_res".into(),
+                // LLM tries to append at the very end (after qualitative p_res_qual!) -> MUST be kept BEFORE p_res_qual!
+                after_para_id: "p_res_qual".into(),
+                section_title: "Results".into(),
+                after_say: Some("遮罩消融定量分析".into()),
+                after_points: vec![serde_json::from_value(json!({ "text": "加入遮罩後氣胸 AUROC 提升 0.068" })).unwrap()],
+                why: "新增非原先預留的消融實驗結果".into(),
+                ..Default::default()
+            }],
+            questions: vec![DeltaQuestion {
+                id: "q_meth".into(),
+                anchor: "p_meth".into(),
+                kind: "conflict".into(),
+                conflict_category: "method".into(),
+                question: "新實驗改用 10-fold 交叉驗證，與原稿 5-fold 牴觸，請問如何處理？".into(),
+                options: vec![],
+                ..Default::default()
+            }],
+            seam_warnings: vec![],
+            record_entries: vec![],
+            experiments: vec![],
+        };
+
+        let mut delta = normalize_proposal(
+            sk, &sess, &dry, llm_out, &files,
+            vec!["v25_latest.md".into(), "v25_reviewer_alt.md".into()],
+            vec![], vec![], vec![], all_conflicts, all_tables, vec![],
+            BTreeSet::new(), "Opus".into(), String::new(),
+        );
+
+        // 1. Format balance warning MUST surface the reusable 999 placeholder slot (`p_res_999`)!
+        assert!(
+            delta.warnings.iter().any(|w| w.contains("格式平衡建議") && w.contains("p_res_999")),
+            "expected reusable 999 slot hint in warnings: {:?}", delta.warnings
+        );
+        // Also check section ceiling balance helper directly
+        let mut caps = BTreeMap::new();
+        caps.insert("results".into(), 4usize);
+        let cap_warns = check_format_balance_warnings(sk, &delta.ops, &caps);
+        assert!(cap_warns.iter().any(|w| w.contains("格式上限提醒") && w.contains("5 段")), "{cap_warns:?}");
+
+        // 2. Expect 4 conflict/stance questions: 2 numeric (Internal multi-file + External) + 1 method + 1 claim reversal!
+        assert!(delta.questions.len() >= 4, "expected >=4 questions, got {:?}", delta.questions);
+        let q_ids: Vec<(String, String, String)> = delta
+            .questions
+            .iter()
+            .map(|q| (q.id.clone(), q.conflict_category.clone(), q.question.clone()))
+            .collect();
+        for (qid, cat, _) in q_ids {
+            let pick = if cat == "claim" {
+                "narrow_scope".to_string()
+            } else {
+                // Pick the latest version (`v25_latest.md` -> `0.84` / `0.61` / `use_new`)!
+                let q = delta.questions.iter().find(|x| x.id == qid).unwrap();
+                q.options
+                    .iter()
+                    .find(|o| o.resolution == "use_new" && (o.chosen_file == "v25_latest.md" || o.chosen_file.is_empty()))
+                    .or_else(|| q.options.iter().find(|o| o.resolution == "use_new"))
+                    .unwrap()
+                    .id
+                    .clone()
+            };
+            apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+                question_id: Some(qid),
+                picked: Some(pick),
+                ..Default::default()
+            }).unwrap();
+        }
+        // Accept the newly inserted ablation paragraph too
+        let abl_op_id = delta.ops.iter().find(|o| o.kind == "insert_para").unwrap().id.clone();
+        apply_decision_to_delta(&mut delta, Some(sk), &DecideReq {
+            op_id: Some(abl_op_id),
+            decision: Some("accepted".into()),
+            ..Default::default()
+        }).unwrap();
+
+        // 3. Apply in memory!
+        let out = apply_delta_in_memory(&sess, &delta).expect("conflicting stress restructure MUST apply cleanly");
+        let new_sk = out.work_sess.skeleton.as_ref().unwrap();
+
+        // Invariant A: Multi-key table carries exact latest chosen values (`0.84`, `0.61`)!
+        assert_eq!(out.work_sess.tables[0].rows[0][2], "0.84");
+        assert_eq!(out.work_sess.tables[0].rows[1][2], "0.61");
+
+        // Invariant B: Results prose synchronized to latest values without leaving old `0.78` or `0.72` behind!
+        assert!(new_sk.para("p_res_main").unwrap().text.contains("0.84"));
+        assert!(!new_sk.para("p_res_main").unwrap().text.contains("0.78"));
+        assert!(new_sk.para("p_res_ext").unwrap().text.contains("0.61"));
+        assert!(!new_sk.para("p_res_ext").unwrap().text.contains("0.72"));
+
+        // Invariant C: Cascade restructure schedules Methods (`p_meth`), Discussion (`p_disc`), and Conclusion (`p_conc`)!
+        assert!(out.rewrite_para_ids.contains(&"p_meth".to_string()), "method conflict MUST schedule p_meth rewrite");
+        assert!(out.rewrite_para_ids.contains(&"p_conc".to_string()), "reversed claim MUST schedule Conclusion rewrite");
+        assert!(out.rewrite_para_ids.contains(&"p_disc".to_string()), "reversed claim MUST schedule Discussion rewrite");
+
+        // Invariant D: Qualitative `p_res_qual` (`fig:gradcam`) STILL sits strictly LAST in Results after inserting ablation!
+        let res_paras = &new_sk.sections[2].blocks[0].paras;
+        assert_eq!(res_paras.last().unwrap().id, "p_res_qual", "qualitative para MUST remain LAST in Results: {:?}", res_paras.iter().map(|p| &p.id).collect::<Vec<_>>());
+        assert!(res_paras.iter().any(|p| p.say == "遮罩消融定量分析"));
+
+        // Invariant E: Untouched author hand-edited Introduction paragraph is byte-for-byte identical (R28)!
+        assert_eq!(
+            new_sk.para("p_intro_hand").unwrap(),
+            sess.skeleton.as_ref().unwrap().para("p_intro_hand").unwrap(),
+            "untouched author paragraph MUST stay byte-identical"
+        );
+
+        // Invariant F: Re-applying the same delta is blocked with 409 already_applied!
+        let dup = apply_delta_in_memory(&out.work_sess, &delta).err().expect("duplicate apply MUST 409");
+        assert_eq!(dup.0, StatusCode::CONFLICT);
     }
 }
