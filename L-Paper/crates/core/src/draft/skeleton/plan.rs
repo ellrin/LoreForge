@@ -39,7 +39,7 @@ const OUTLINE_RULES: &str = concat!(
     // Planned per table or record entry, the outline gave layout tours and lists of unrelated facts.
     "8. Results paragraphs follow claims, never record entries, tables or figures. A Results paragraph exists only for a claim that supports the take-home message or its second layer (the further thing it asks the reader to do or check), or for the prespecified primary comparison and what a reader needs to trust it (the population, robustness, calibration, use at an operating point). One claim per paragraph, `say` states it, and every point of the paragraph bears on that claim: unrelated facts are never gathered into one paragraph. Test each before you return it: when the take-home message, its second layer and the primary comparison stand as well without it, it is not a Results paragraph.\n",
     // A paragraph about how a figure is laid out proves nothing to the reader.
-    "9. A table or figure is cited to prove a claim. No paragraph and no point describes its layout, rows, columns, panels or how its examples were picked; how they were picked belongs to Methods. A figure of examples (sample images, saliency maps) proves no claim by itself and never has a Results paragraph: cite it in the Methods paragraph that says how the examples were picked, or beside the claim it illustrates.\n",
+    "9. A table or figure is cited to prove a claim. No paragraph and no point describes its layout, rows, columns, panels or how its examples were picked; keep sampling protocol in Methods without citing case figures there. A figure of examples (sample images, saliency maps) proves no claim by itself and never has a Results paragraph of its own: place it at the end of Results strictly after all quantitative findings, or in Discussion beside the finding it illustrates.\n",
     // Seed spread and development runs filled a whole paragraph the author would not write.
     "10. Seeds, repeated runs and single development runs never get a paragraph of their own: at most one point, one sentence, inside the paragraph whose claim they bear on; bearing on none, in the Methods paragraph that describes them. A post-hoc or exploratory analysis run once or on development data only is such a run, also when it has its own table: that table is cited in the one sentence.\n",
     // Without a named place the leftovers were either dropped or piled into one paragraph.
@@ -618,11 +618,138 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
     Ok(Planned { sections, questions, uses, left_out, dropped_ids })
 }
 
+fn is_qualitative_case_inv(i: &Inv) -> bool {
+    super::slot::FloatBrief {
+        label: i.label.clone(),
+        kind: i.kind.clone(),
+        motive: i.motive.clone(),
+        tool: i.tool.clone(),
+        pending: i.pending,
+    }
+    .is_qualitative_case()
+}
+
+/// Deterministic guard: qualitative non-plot case figures (e.g. Grad-CAM) never stay in Methods
+/// and never precede quantitative tables/figures in Results (unless author-locked).
+fn enforce_qualitative_after_quantitative(sk: &mut Skeleton) {
+    let qual_labels: BTreeSet<String> = sk
+        .inventory
+        .iter()
+        .filter(|i| i.keep && !i.author_locked && !i.label.is_empty() && is_qualitative_case_inv(i))
+        .map(|i| i.label.clone())
+        .collect();
+    if qual_labels.is_empty() {
+        return;
+    }
+
+    // Locate the last Results paragraph index (flattened across Results blocks) and the last Results
+    // paragraph that holds any quantitative float.
+    let mut results_para_ids: Vec<String> = Vec::new();
+    let mut last_quant_idx: Option<usize> = None;
+    for sec in sk.sections.iter().filter(|s| s.role == "results") {
+        for b in &sec.blocks {
+            for pa in &b.paras {
+                let idx = results_para_ids.len();
+                let has_quant = pa.floats.iter().any(|l| !qual_labels.contains(l))
+                    || pa.points.iter().any(|pt| pt.floats.iter().any(|l| !qual_labels.contains(l)));
+                if has_quant {
+                    last_quant_idx = Some(idx);
+                }
+                results_para_ids.push(pa.id.clone());
+            }
+        }
+    }
+    let Some(last_results_id) = results_para_ids.last().cloned() else {
+        return;
+    };
+
+    let mut to_relocate: Vec<String> = Vec::new();
+
+    // 1. Strip any qualitative case figure placed in Methods (sampling stays in Methods, figure goes after quant Results).
+    for sec in sk.sections.iter_mut().filter(|s| s.role == "methods") {
+        for b in &mut sec.blocks {
+            for pa in &mut b.paras {
+                pa.floats.retain(|l| {
+                    if qual_labels.contains(l) {
+                        if !to_relocate.contains(l) {
+                            to_relocate.push(l.clone());
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for pt in &mut pa.points {
+                    pt.floats.retain(|l| {
+                        if qual_labels.contains(l) {
+                            if !to_relocate.contains(l) {
+                                to_relocate.push(l.clone());
+                            }
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Strip any qualitative case figure placed in Results strictly BEFORE a later quantitative float.
+    if let Some(lq_idx) = last_quant_idx {
+        let mut r_idx = 0usize;
+        for sec in sk.sections.iter_mut().filter(|s| s.role == "results") {
+            for b in &mut sec.blocks {
+                for pa in &mut b.paras {
+                    if r_idx < lq_idx {
+                        pa.floats.retain(|l| {
+                            if qual_labels.contains(l) {
+                                if !to_relocate.contains(l) {
+                                    to_relocate.push(l.clone());
+                                }
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        for pt in &mut pa.points {
+                            pt.floats.retain(|l| {
+                                if qual_labels.contains(l) {
+                                    if !to_relocate.contains(l) {
+                                        to_relocate.push(l.clone());
+                                    }
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                        }
+                    }
+                    r_idx += 1;
+                }
+            }
+        }
+    }
+
+    if to_relocate.is_empty() {
+        return;
+    }
+    if let Some(target) = sk.para_mut(&last_results_id) {
+        for lbl in to_relocate {
+            if !target.floats.contains(&lbl) {
+                target.floats.push(lbl);
+            }
+        }
+    }
+}
+
 /// A checked plan becomes the skeleton (the inventory and the counters stay; questions get ids).
 /// Kept inventory figures/tables not explicitly assigned to a paragraph by the planner are bound
-/// deterministically to the first Methods/Results paragraph sharing their evidence so prose cites them.
+/// deterministically to the first Methods/Results paragraph sharing their evidence so prose cites them,
+/// while qualitative case figures are deterministically placed after quantitative Results.
 pub fn install(sk: &mut Skeleton, p: Planned) {
     sk.sections = p.sections;
+    enforce_qualitative_after_quantitative(sk);
     let mut assigned: BTreeSet<String> = sk
         .sections
         .iter()
@@ -630,13 +757,37 @@ pub fn install(sk: &mut Skeleton, p: Planned) {
         .flat_map(|b| b.paras.iter())
         .flat_map(|pa| pa.floats.iter().cloned())
         .collect();
-    let unattached: Vec<(String, String, String, Vec<String>)> = sk
+    let unattached: Vec<(String, String, String, Vec<String>, bool)> = sk
         .inventory
         .iter()
         .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table") && !assigned.contains(&i.label))
-        .map(|i| (i.label.clone(), i.kind.clone(), i.title.clone(), i.evidence.clone()))
+        .map(|i| (i.label.clone(), i.kind.clone(), i.title.clone(), i.evidence.clone(), is_qualitative_case_inv(i)))
         .collect();
-    for (label, kind, title, evidence) in unattached {
+    for (label, kind, title, evidence, is_qual) in unattached {
+        if is_qual {
+            // Qualitative case figures always land at the END of Results (never Results paragraph 1 or Methods).
+            let qual_target_id = sk
+                .sections
+                .iter()
+                .filter(|s| s.role == "results")
+                .flat_map(|s| s.blocks.iter())
+                .flat_map(|b| b.paras.iter())
+                .next_back()
+                .or_else(|| {
+                    sk.sections
+                        .iter()
+                        .filter(|s| s.role == "discussion")
+                        .flat_map(|s| s.blocks.iter())
+                        .flat_map(|b| b.paras.iter())
+                        .next()
+                })
+                .map(|p| p.id.clone());
+            if let Some(pid) = qual_target_id && let Some(pa) = sk.para_mut(&pid) {
+                pa.floats.push(label.clone());
+                assigned.insert(label);
+            }
+            continue;
+        }
         let low = format!("{} {}", label.to_lowercase(), title.to_lowercase());
         let target_role = if kind == "table" {
             "results"
@@ -1526,5 +1677,65 @@ mod tests {
         for bad in ["E99", "ghost2025", "tab:missing", "E404", "fig:nope"] {
             assert!(planned.dropped_ids.contains(&bad.to_string()), "expected {bad} in {:?}", planned.dropped_ids);
         }
+    }
+
+    #[test]
+    fn qualitative_case_figure_is_moved_out_of_methods_and_after_quantitative_results() {
+        let mut sk = Skeleton {
+            inventory: vec![
+                Inv { label: "tab:main".into(), kind: "table".into(), title: "Main AUROC".into(), keep: true, motive: "main_value".into(), tool: "table".into(), ..Default::default() },
+                Inv { label: "fig:subgroups".into(), kind: "figure".into(), title: "Subgroups".into(), keep: true, motive: "comparison".into(), tool: "plot".into(), ..Default::default() },
+                Inv { label: "fig:gradcam".into(), kind: "figure".into(), title: "Grad-CAM".into(), keep: true, motive: "qualitative".into(), tool: "image".into(), pending: true, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        // Verify inventory block surfaces purposes cleanly.
+        let inv_txt = super::inventory::block(&sk);
+        assert!(inv_txt.contains("tab:main Main AUROC (purpose: main_value)"), "{inv_txt}");
+        assert!(inv_txt.contains("fig:gradcam Grad-CAM (purpose: qualitative)"), "{inv_txt}");
+
+        let known = Known {
+            labels: ["tab:main", "fig:subgroups", "fig:gradcam"].into_iter().map(String::from).collect(),
+            ..Default::default()
+        };
+        // Even if the planner mistakenly cites fig:gradcam in Methods, install() MUST relocate it to the END of Results!
+        let reply = r#"{"sections":[
+            {"role":"methods","title":"Methods","blocks":[{"paras":[{"say":"Sampling","floats":["fig:gradcam"]}]}]},
+            {"role":"results","title":"Results","blocks":[{"paras":[
+                {"say":"Primary","floats":["tab:main"]},
+                {"say":"Subgroups","floats":["fig:subgroups"]},
+                {"say":"Qualitative summary"}
+            ]}]}
+        ]}"#;
+        let planned = parse(reply, &known, &mut sk).unwrap();
+        install(&mut sk, planned);
+        assert!(sk.sections[0].blocks[0].paras[0].floats.is_empty(), "Methods MUST NOT hold qualitative case figure");
+        let r_paras = &sk.sections[1].blocks[0].paras;
+        assert_eq!(r_paras[0].floats, vec!["tab:main"]);
+        assert_eq!(r_paras[1].floats, vec!["fig:subgroups"]);
+        assert_eq!(r_paras[2].floats, vec!["fig:gradcam"], "qualitative case figure MUST follow all quantitative Results");
+
+        // Also test when qualitative figure is mistakenly put in Results para 0 BEFORE tab:main & fig:subgroups:
+        let reply_early = r#"{"sections":[
+            {"role":"results","title":"Results","blocks":[{"paras":[
+                {"say":"Early qual","floats":["fig:gradcam"]},
+                {"say":"Primary","floats":["tab:main"]},
+                {"say":"Subgroups","floats":["fig:subgroups"]}
+            ]}]}
+        ]}"#;
+        let planned2 = parse(reply_early, &known, &mut sk).unwrap();
+        install(&mut sk, planned2);
+        let r2 = &sk.sections[0].blocks[0].paras;
+        assert!(r2[0].floats.is_empty(), "qualitative figure MUST NOT stay before quantitative floats");
+        assert_eq!(r2[2].floats, vec!["fig:subgroups", "fig:gradcam"]);
+
+        // Unassigned qualitative figure MUST land at the LAST Results paragraph (never para 0!), while Discussion placement stays intact:
+        let reply_disc = r#"{"sections":[
+            {"role":"results","title":"Results","blocks":[{"paras":[{"say":"Primary","floats":["tab:main"]},{"say":"Secondary"}]}]},
+            {"role":"discussion","title":"Discussion","blocks":[{"paras":[{"say":"Case review","floats":["fig:gradcam"]}]}]}
+        ]}"#;
+        let planned3 = parse(reply_disc, &known, &mut sk).unwrap();
+        install(&mut sk, planned3);
+        assert_eq!(sk.sections[1].blocks[0].paras[0].floats, vec!["fig:gradcam"], "explicit Discussion placement stays intact");
     }
 }
