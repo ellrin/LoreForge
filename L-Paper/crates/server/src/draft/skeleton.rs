@@ -412,21 +412,25 @@ fn section_para_budgets(
             }
             let label = s.titles.first().map(|t| t.text.as_str()).unwrap_or(&s.label);
             let Some(r) = find_para_range(ranges, &s.role, label) else { continue };
-            if r.target.0 == 0 || r.target.1 == 0 {
+            let para_target = match s.paragraph_words {
+                Some([lo, hi]) if lo > 0 && hi >= lo => (lo, hi),
+                _ => r.target,
+            };
+            if para_target.0 == 0 || para_target.1 == 0 {
                 continue;
             }
             // Respect explicit template `[word_limits.sections]` cap when stricter than venue profile stats.
             let cap = section_word_cap(venue, &s.role, label).map(|c| c as f64);
             let mean = cap.map_or(s.words.mean, |c| s.words.mean.min(c));
             let max = cap.map_or(s.words.max, |c| if s.words.max > 0.0 { s.words.max.min(c) } else { c });
-            let min_p = (mean / r.target.1 as f64).ceil().max(1.0) as usize;
-            let max_p = (mean / r.target.0 as f64).floor().max(min_p as f64) as usize;
+            let min_p = (mean / para_target.1 as f64).ceil().max(1.0) as usize;
+            let max_p = (mean / para_target.0 as f64).floor().max(min_p as f64) as usize;
             out.push(SectionBudget {
                 role: s.role.clone(),
                 label: label.to_string(),
                 venue_words_mean: mean,
                 venue_words_max: max,
-                para_target: r.target,
+                para_target,
                 para_bounds: r.bounds,
                 target_paras: (min_p, max_p),
             });
@@ -3038,6 +3042,9 @@ fn chapter_more(sess: &Session, k: &Skeleton, p: &sk::Para, section: &str, notat
     if !avoid.is_empty() {
         x += &format!("Avoid these words: {}.\n", avoid.join(", "));
     }
+    if section == "Methods" {
+        x += "End procedural Methods paragraphs on the last concrete step; do not add a generic closing sentence.\n";
+    }
     // Without it a symbol of the equations or the workflow figure is never defined in the text.
     if section == "Methods" && !notation.entries.is_empty() {
         x += "\nDefine every symbol at its first use. Registered notation:\n";
@@ -4763,6 +4770,32 @@ mod tests {
         let sess = Session::default();
         let out = chapter_more(&sess, &k, &p, "Introduction", &lore_notation::Notation::default(), &[]);
         assert_eq!(out.matches(skp::NUMBER_RULE).count(), 1, "NUMBER_RULE must appear exactly once: {out}");
+        assert!(!out.contains("End procedural Methods paragraphs"), "non-Methods must not get Methods rule: {out}");
+        let m_out = chapter_more(&sess, &k, &p, "Methods", &lore_notation::Notation::default(), &[]);
+        assert!(m_out.contains("End procedural Methods paragraphs"), "Methods must include end-on-content rule: {m_out}");
+    }
+
+    #[test]
+    fn section_para_budgets_honors_optional_venue_paragraph_words_override() {
+        let mut vp = pc_core::venueprofile::Profile::default();
+        vp.sections.push(pc_core::venueprofile::SectionProfile {
+            role: "methods".into(),
+            label: "Methods".into(),
+            present: 1,
+            words: pc_core::venueprofile::Stat { mean: 600.0, min: 500.0, max: 700.0 },
+            paragraph_words: Some([50, 75]),
+            ..Default::default()
+        });
+        let venue = topaper::Venue { profile: Some(vp), ..Default::default() };
+        let mut ranges = BTreeMap::new();
+        ranges.insert(
+            "Methods".into(),
+            lore_notation::punct::ParagraphRange { target: (100, 150), bounds: (70, 200), sentences: None },
+        );
+        let budgets = section_para_budgets(&venue, &ranges);
+        assert_eq!(budgets.len(), 1);
+        assert_eq!(budgets[0].para_target, (50, 75), "venue paragraph_words override must take precedence");
+        assert_eq!(budgets[0].target_paras, (8, 12));
     }
 
     #[test]
