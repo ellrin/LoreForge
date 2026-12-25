@@ -1817,7 +1817,20 @@ fn fit_flow_column(
 ) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
     let mm = crate::texmeasure::PT_MM;
     let width_mm = if wide && page.text_mm > page.column_mm { page.text_mm } else { page.column_mm };
-    lore_flow::fit::column(spec, cat, notation, width_mm / mm, flow_height_pt(page), policy)
+    let width_pt = width_mm / mm;
+    let max_h = flow_height_pt(page);
+    // Honor the author-confirmed aspect ratio (e.g., default 2:1) across all typography/spacing
+    // trials so the figure stays strictly 2:1 instead of silently stretching into a 1:1 square.
+    if let Some([rx, ry]) = spec.page.as_ref().map(|p| p.ratio).filter(|&[x, y]| x > 0 && y > 0) {
+        let h = width_pt * f64::from(ry) / f64::from(rx);
+        if h <= max_h
+            && let Ok((fitted_spec, fitted_fig, _pt)) =
+                lore_flow::fit::landscape_with_ratio(&spec, cat, notation, width_pt, [rx, ry], policy)
+        {
+            return Ok((fitted_spec, fitted_fig));
+        }
+    }
+    lore_flow::fit::column(spec, cat, notation, width_pt, max_h, policy)
 }
 
 fn flow_notice(info: &Value) -> Option<String> {
@@ -1886,14 +1899,17 @@ fn build_five_step_flow_brief(
             desc += &format!("     * panel {} \"{}\": {}\n", m.id, m.title, m.role);
         }
     }
-    desc += "5. Objects & rules inside every module (strict visual discipline):\n\
+    desc += &format!("5. Objects & rules inside every module (strict visual discipline):\n\
    - NEVER duplicate an identical pipeline across branches: when compared models share the same architecture and downstream fine-tuning/calibration/evaluation workflow (differing only in pretraining/initial weights or a single factor), show the differing origins compactly feeding ONE clean main pipeline instead of repeating the same model architecture 4–6 times.\n\
    - Minimize cross-panel connectors and forbid overlapping lines: use at most 1–2 straight, non-crossing `: cross` edges between panels (NEVER route 3–4 tangled cross-panel dashed lines or overlap any arrow with another line, image, or text label).\n\
    - When the study evaluates both an internal held-out test set and a cross-domain external validation set, place them as clean parallel non-crossing tracks inside the evaluation module.\n\
+   - Keep the layout compact vertically (at most 2–3 lanes per panel) so the figure sits naturally in the exact {rw}:{rh} wide landscape frame without needing to stretch taller.\n\
+   - Use restrained, harmonious academic colour (never leave the whole diagram plain black-and-white): give each panel a distinct subtle tint (e.g., `tint=blue` or `tint=teal` on panel a, `tint=purple` or `tint=green` on panel b), and colour compared branches and domains consistently (`fill=blue` + `color=blue` vs `fill=orange` + `color=orange` for compared model branches; `fill=teal` / `fill=purple` for distinct evaluation tracks; keep shared datasets neutral).\n\
+   - In a training/adaptation module, the output of a trained model is trained/frozen weights (e.g., `Frozen weights`), NEVER test predictions (`Trauma scores`) — predictions belong inside the Evaluation module.\n\
    - Every block is a concrete NOUN using the library's typed objects (`image` / `image-stack` `look=photo` for radiograph datasets; one consistent model visual family such as `encoder` or `badged-network` for model architectures; `box` or labeled `icon` for predictions and evaluation metrics). NEVER draw an action verb (Pretraining, Fine-tuning, Evaluation) as a model block, and NEVER include numeric results or conclusions.\n\
    - Every model block (`encoder`, `badged-network`, `cuboid-network`) MUST have both an incoming and an outgoing `: data` (or `: side` / `: cross`) arrow (`Input -> Model -> Output`). NEVER connect a test dataset directly to an evaluation metric bypassing the model.\n\
    - Every edge carries a concise verb label and clear line style: training/pretraining/fine-tuning arrows into models MUST use `: data \"Pretraining\" dash=dash` / `: data \"Fine-tuning\" dash=dash` (dashed data arrows so contracts and dashed training semantics both hold); inference and prediction arrows MUST use solid `: data`; ground-truth / reference standards entering metrics use `: supervision`; panel-to-panel transitions use `: cross`. Training datasets NEVER enter as inference inputs.\n\
-   - Pin EVERY block inside its panel (`col=`, `lane=`) with short 1–3 word labels and exact sample counts (`n = ...`) in `caption=` so printed text stays >= 7 pt with zero overlap.\n";
+   - Pin EVERY block inside its panel (`col=`, `lane=`) with short 1–3 word labels and exact sample counts (`n = ...`) in `caption=` so printed text stays >= 7 pt with zero overlap.\n");
 
     desc += "\n## Author-confirmed content contract (include every confirmed item accurately; never invent counts or lab nicknames)\n";
     if !list.training.is_empty() {
@@ -4310,6 +4326,7 @@ We also bootstrapped results in Fig.~\ref{fig:other}.")];
         assert!(brief.contains("arrange a b"), "step 3 arrangement missing: {brief}");
         assert!(brief.contains("a. Cross-Domain Adaptation") && brief.contains("b. Two-Level Evaluation"), "step 4 confirmed modules missing: {brief}");
         assert!(brief.contains("NEVER duplicate an identical pipeline") && brief.contains("Minimize cross-panel connectors"), "universal anti-duplication/overlap rules missing: {brief}");
+        assert!(brief.contains("exact 2:1 wide landscape frame") && brief.contains("harmonious academic colour") && brief.contains("trained/frozen weights"), "2:1 ratio, colour, and trained-weight semantics missing: {brief}");
         assert!(brief.contains("concrete NOUN") && brief.contains("dash=dash"), "step 5 block/edge rules missing: {brief}");
         assert!(brief.contains("Web photos (n = 90)") && brief.contains("Zorp") && brief.contains("AUROC"), "confirmed facts missing: {brief}");
         assert!(brief.contains("may contain: wug"), "barred lab words missing: {brief}");

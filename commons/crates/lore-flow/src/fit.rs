@@ -190,6 +190,20 @@ const LANDSCAPE_TRIALS: [(f64, f64, f64); 5] = [(0.8, 95.0, 1.0), (1.35, 95.0, 0
 /// sheet wins; else the smallest text above that, else the largest below the floor. Returns the smallest text in points, which may be below the
 /// floor: the caller decides. `Err`: not a diagram that can be drawn.
 pub fn landscape(spec: &FlowSpec, cat: &Catalogue, notation: Option<&lore_notation::Notation>, width: f64, policy: &Policy) -> Result<(FlowSpec, Figure, f64), String> {
+    landscape_with_ratio(spec, cat, notation, width, [16, 9], policy)
+}
+
+/// Same as [`landscape`], honoring an explicit aspect ratio `[rw, rh]` (such as `[2, 1]`)
+/// without ever relaxing to a taller square frame.
+pub fn landscape_with_ratio(
+    spec: &FlowSpec,
+    cat: &Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    width: f64,
+    ratio: [u32; 2],
+    policy: &Policy,
+) -> Result<(FlowSpec, Figure, f64), String> {
+    let [rx, ry] = [ratio[0].max(1), ratio[1].max(1)];
     let mut g = spec.graph(&cat.library)?;
     if spec.timeline.is_some() {
         return Err("時間軸不是流程圖".into());
@@ -210,12 +224,12 @@ pub fn landscape(spec: &FlowSpec, cat: &Catalogue, notation: Option<&lore_notati
     s.other.remove("auto_ports_v1");
     // the arrangement is named by its rows, or the plate picks its own and ignores the `arrange` line
     let arrangement = g.arrange.iter().map(|row| row.join(" ")).collect::<Vec<_>>().join(" / ");
-    s.page = Some(crate::figure::PageSpec { width_pt: width, ratio: [16, 9], arrangement });
-    s.frame = Some([width, width * 9.0 / 16.0]);
+    s.page = Some(crate::figure::PageSpec { width_pt: width, ratio: [rx, ry], arrangement });
+    s.frame = Some([width, width * f64::from(ry) / f64::from(rx)]);
     let (fig, graph) = render(&s, cat, notation, &NoMath, s.frame_rect(), 2)?;
     // readable first; then fuller, or while unreadable larger
     let grade = |pt: f64, f: &Figure| {
-        let cover = crate::look::page_cover(&f.layout, (16, 9));
+        let cover = crate::look::page_cover(&f.layout, (rx, ry));
         if pt > LANDSCAPE_MAX_PT { (1, -pt, cover) } else if pt >= LANDSCAPE_MIN_PT { (2, cover, pt) } else { (0, pt, cover) }
     };
     let warnings = fig.built.warnings.len();
