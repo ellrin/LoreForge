@@ -351,7 +351,7 @@ fn material_of(c: &Ctx) -> (Material, String) {
 }
 
 fn ref_keys(m: &Material) -> Vec<String> {
-    m.refs.iter().map(|r| r.key.clone()).collect()
+    m.refs.iter().filter(|r| r.is_citable()).map(|r| r.key.clone()).collect()
 }
 
 fn load(draft_dir: &Path) -> Result<Session, Resp> {

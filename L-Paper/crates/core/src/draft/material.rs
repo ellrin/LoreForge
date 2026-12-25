@@ -53,6 +53,20 @@ pub struct RefInfo {
     /// Already cited in the paper's LaTeX.
     #[serde(default)]
     pub cited: bool,
+    /// True when a matching BibTeX entry exists in `refs/library.bib` or a paper-local `.bib` file.
+    #[serde(default)]
+    pub in_bib: bool,
+}
+
+impl RefInfo {
+    /// True when this reference has a real BibTeX entry (or explicit bibliographic metadata) and
+    /// can safely be cited via `\cite{key}` without producing undefined `?` citations.
+    pub fn is_citable(&self) -> bool {
+        self.in_bib
+            || !self.title.trim().is_empty()
+            || !self.authors.trim().is_empty()
+            || !self.year.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -137,6 +151,31 @@ pub fn floats(paper: &Path) -> Vec<Float> {
     out
 }
 
+fn bib_entries(workspace: &Path, paper: &Path) -> BTreeMap<String, bib::Entry> {
+    let mut entries: BTreeMap<String, bib::Entry> = BTreeMap::new();
+    // Paper-local `.bib` files (e.g. `pc-refs.bib`, `refs.bib`, `sn-bibliography.bib`) first,
+    // then workspace `refs/library.bib` so workspace metadata takes precedence when both exist.
+    if let Ok(rd) = std::fs::read_dir(paper) {
+        let mut bib_files: Vec<std::path::PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("bib")))
+            .collect();
+        bib_files.sort();
+        for bf in bib_files {
+            if let Ok(raw) = std::fs::read_to_string(&bf) {
+                for e in bib::parse(&raw).0 {
+                    entries.entry(e.key.clone()).or_insert(e);
+                }
+            }
+        }
+    }
+    for e in bib::parse(&std::fs::read_to_string(workspace.join("refs/library.bib")).unwrap_or_default()).0 {
+        entries.insert(e.key.clone(), e);
+    }
+    entries
+}
+
 /// The paper's references: every key in `citations.csv` or cited in the
 /// LaTeX, with the library's title, year, DOI, one-liner and tag labels.
 pub fn refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
@@ -147,11 +186,7 @@ pub fn refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
         .collect::<Vec<_>>()
         .join("\n");
     let cited = bib::cited_keys(&tex);
-    let entries: BTreeMap<String, bib::Entry> = bib::parse(&std::fs::read_to_string(workspace.join("refs/library.bib")).unwrap_or_default())
-        .0
-        .into_iter()
-        .map(|e| (e.key.clone(), e))
-        .collect();
+    let entries = bib_entries(workspace, paper);
     let notes: BTreeMap<String, bib::Note> = bib::read_notes(&workspace.join("refs/notes.csv")).into_iter().map(|n| (n.key.clone(), n)).collect();
     let labels: BTreeMap<String, String> = bib::read_tags(&workspace.join("profile/tags.csv")).into_iter().map(|t| (t.id, t.label)).collect();
     let mut keys: Vec<String> = purposes.keys().cloned().collect();
@@ -176,6 +211,7 @@ pub fn refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
                 tags: n.map(|n| n.tags.iter().map(|t| labels.get(t).cloned().unwrap_or_else(|| t.clone())).collect()).unwrap_or_default(),
                 purpose: purposes.get(&key).cloned().unwrap_or_default(),
                 cited: cited.contains(&key),
+                in_bib: e.is_some(),
                 key,
             }
         })
@@ -193,11 +229,11 @@ pub fn workspace_refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
         .join("\n");
     let cited = bib::cited_keys(&tex);
     let parsed = bib::parse(&std::fs::read_to_string(workspace.join("refs/library.bib")).unwrap_or_default()).0;
-    let entries: BTreeMap<String, bib::Entry> = parsed.iter().cloned().map(|e| (e.key.clone(), e)).collect();
+    let entries = bib_entries(workspace, paper);
     let notes: BTreeMap<String, bib::Note> = bib::read_notes(&workspace.join("refs/notes.csv")).into_iter().map(|n| (n.key.clone(), n)).collect();
     let labels: BTreeMap<String, String> = bib::read_tags(&workspace.join("profile/tags.csv")).into_iter().map(|t| (t.id, t.label)).collect();
     let mut keys: Vec<String> = parsed.into_iter().map(|e| e.key).collect();
-    for k in purposes.keys().chain(cited.iter()) {
+    for k in entries.keys().chain(purposes.keys()).chain(cited.iter()) {
         if !keys.contains(k) {
             keys.push(k.clone());
         }
@@ -218,6 +254,7 @@ pub fn workspace_refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
                 tags: n.map(|n| n.tags.iter().map(|t| labels.get(t).cloned().unwrap_or_else(|| t.clone())).collect()).unwrap_or_default(),
                 purpose: purposes.get(&key).cloned().unwrap_or_default(),
                 cited: cited.contains(&key),
+                in_bib: e.is_some(),
                 key,
             }
         })
@@ -336,9 +373,10 @@ pub fn describe(m: &Material) -> String {
             }
         }
     }
-    if !m.refs.is_empty() {
+    let (citable, missing_bib): (Vec<&RefInfo>, Vec<&RefInfo>) = m.refs.iter().partition(|r| r.is_citable());
+    if !citable.is_empty() {
         s += "\n## The paper's references (key — authors, year, venue; title; tags; the author's note on what it is for)\n";
-        for r in &m.refs {
+        for r in &citable {
             let meta = [r.authors.as_str(), r.year.as_str(), r.venue.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
             s += &format!(
                 "- {} ({}) — {}; tags: {}; {}{}\n",
@@ -348,6 +386,16 @@ pub fn describe(m: &Material) -> String {
                 if r.tags.is_empty() { "-".into() } else { r.tags.join(", ") },
                 if r.purpose.is_empty() { "no note" } else { r.purpose.as_str() },
                 if r.one_liner.is_empty() { String::new() } else { format!("; gist: {}", r.one_liner) }
+            );
+        }
+    }
+    if !missing_bib.is_empty() {
+        s += "\n## Notes without BibTeX entries (DO NOT cite these keys with \\cite{...}; use plain-text [Ref. 999] until added to .bib)\n";
+        for r in &missing_bib {
+            s += &format!(
+                "- {} (missing from .bib): {}\n",
+                r.key,
+                if r.purpose.is_empty() { "no note" } else { r.purpose.as_str() }
             );
         }
     }
@@ -387,6 +435,9 @@ mod tests {
         assert!(!k.cited && m.refs[1].cited);
         let d = describe(&m);
         assert!(d.contains("| Fuzzy | 0.720 |") && d.contains("支撐「排除難影像」"));
+        assert!(k.in_bib && k.is_citable(), "kim2019 is in library.bib");
+        assert!(!m.refs[1].in_bib && !m.refs[1].is_citable(), "lee2020 has no bib entry");
+        assert!(d.contains("Notes without BibTeX entries") && d.contains("lee2020 (missing from .bib)"));
         let _ = std::fs::remove_dir_all(&ws);
     }
 }
