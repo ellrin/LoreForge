@@ -51,7 +51,7 @@ const PCDraft = (() => {
   const cardWaits = () => { const rc = sess().record_card; return !!rc && (rc.running || ((rc.cards?.length || rc.entries?.length) && !rc.confirmed)); };
   const cardActions = () => ({
     again: () => run("整理公版紀錄", () => call("/card", modelBody("record")), true),
-    accept: () => run("確認公版紀錄", () => call("/card/confirm"), true),
+    accept: (body) => run("確認公版紀錄", () => call("/card/confirm", body?.force ? { force: true } : undefined), true),
     save: (body) => run("儲存公版紀錄", () => call("/card", body, "PUT"), true),
   });
   /** Where a session opens: audit and revision where they were, everything between at the skeleton
@@ -565,7 +565,7 @@ const PCDraft = (() => {
       queueMicrotask(cardActions().again);
     }
     const figuring = !!sess().figures?.running && !hasSkeleton();
-    const skReady = key === "skeleton" && !gated && !D.busy && !D.err && !figuring && (hasSkeleton() || (recordRead() && !cardWaits()));
+    const skReady = key === "skeleton" && !gated && !D.busy && !D.err && !figuring && !cardWaits() && (hasSkeleton() || recordRead());
     refsChip();
     showSk(skReady);
     if (skReady) { $("#dlgDraft").classList.remove("with-side"); return; }

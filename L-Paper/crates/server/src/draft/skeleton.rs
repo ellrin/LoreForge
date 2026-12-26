@@ -493,11 +493,11 @@ fn para_budget_block(
     if let Some(profile) = &venue.profile {
         let w = &profile.body_words;
         if w.max > 0.0 {
-            s.push_str(&format!("Check the sum of paragraph target midpoints against the observed body range {:.0}–{:.0} words ({} sample articles, descriptive). Name uncovered claims before adding paragraphs. Never pad.\\n", w.min, w.max, profile.articles.len()));
+            s.push_str(&format!("Check the sum of paragraph target midpoints against the observed body range {:.0}–{:.0} words ({} sample articles, descriptive). Name uncovered claims before adding paragraphs. Never pad.\n", w.min, w.max, profile.articles.len()));
         }
     }
     if let Some(limit) = venue.total_words_max {
-        s.push_str(&format!("The template caps total words at {limit}. Allow room for other counted material.\\n"));
+        s.push_str(&format!("The template caps total words at {limit}. Allow room for other counted material.\n"));
     }
     s
 }
@@ -599,7 +599,7 @@ fn check_skeleton_plan(
     let mut total = 0;
     let mut complete = true;
     for sec in sections.iter().filter(|s| !matches!(s.role.as_str(), "abstract" | "statements" | "appendix")) {
-        let Some(range) = find_para_range(ranges, &sec.role, &sec.title) else { complete = false; continue };
+        let Some(range) = topaper::apply_venue_para_words(find_para_range(ranges, &sec.role, &sec.title).copied(), venue, &sec.role, &sec.title) else { complete = false; continue };
         let estimate: usize = sec.blocks.iter().flat_map(|b| &b.paras).enumerate().map(|(i, _)| {
             let (lo, hi) = range.aim(i);
             (lo + hi) / 2
@@ -1770,7 +1770,9 @@ fn spawn_write_sections(
             keep_warnings(cr, warnings).await;
         }
         let by_role: Vec<String> = by_section.iter().filter_map(|(sec, _)| k.sections.iter().find(|x| x.id == *sec).map(|x| x.role.clone())).collect();
-        let (last, first): (Vec<_>, Vec<_>) = by_section.into_iter().partition(|(sec, _)| k.sections.iter().any(|x| x.id == *sec && x.role == "conclusion"));
+        // Write Results first to lock numbers, then remaining body sections concurrently, then Conclusion last.
+        let (results_secs, rest): (Vec<_>, Vec<_>) = by_section.into_iter().partition(|(sec, _)| k.sections.iter().any(|x| x.id == *sec && x.role == "results"));
+        let (last, middle): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(sec, _)| k.sections.iter().any(|x| x.id == *sec && x.role == "conclusion"));
         let round = |sections: Vec<(String, Vec<String>)>| {
             futures_util::stream::iter(sections.into_iter().map(|(sec, ids)| {
                 let model_ref = model.clone();
@@ -1781,7 +1783,7 @@ fn spawn_write_sections(
         };
         let refused = sr.llm.limit.refused();
         let methods = by_role.iter().any(|r| r == "methods");
-        let mut asked: Vec<String> = first.iter().chain(&last).flat_map(|(_, ids)| ids.clone()).collect();
+        let mut asked: Vec<String> = results_secs.iter().chain(&middle).chain(&last).flat_map(|(_, ids)| ids.clone()).collect();
         // only a paragraph of the Methods or the Results takes over a table's notes
         let tables = by_role.iter().any(|r| r == "methods" || r == "results");
         let work = async {
@@ -1801,7 +1803,8 @@ fn spawn_write_sections(
                     super::table_loop::brief_names(sr, cr, &sess, &asked).await;
                 }
             }
-            let mut done = round(first).await;
+            let mut done = round(results_secs).await;
+            done.extend(round(middle).await);
             done.extend(round(last).await);
             let (errors, written): (Vec<_>, Vec<_>) = done.into_iter().unzip();
             stock_twice(sr, cr, &written.concat(), model.as_deref()).await;
@@ -2898,7 +2901,7 @@ pub(super) fn cited_lines(c: &Ctx, keys: &[String]) -> Vec<String> {
     // Titles are often only in the paper's own .bib: a note without one reads as the finding.
     let own: Vec<pc_core::bib::Entry> = std::fs::read_dir(&c.dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|x| x == "bib")).filter_map(|f| std::fs::read_to_string(f.path()).ok()).flat_map(|t| pc_core::bib::parse(&t).0).collect();
     keys.iter()
-        .filter_map(|key| mat.refs.iter().find(|r| &r.key == key))
+        .filter_map(|key| mat.refs.iter().find(|r| &r.key == key && r.is_citable()))
         .map(|r| {
             let mine = own.iter().find(|e| e.key == r.key);
             let name = mine.filter(|_| r.title.is_empty()).map(|e| (e.title(), e.get("year").unwrap_or_default().to_string())).unwrap_or_else(|| (r.title.clone(), r.year.clone()));

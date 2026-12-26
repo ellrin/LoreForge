@@ -218,9 +218,9 @@ agy = true
 label = "公版紀錄"
 class = "create"
 needs = { json = true }
-# the format is fixed, so the rewrite thinks little; the review is the careful pass
-default = "agy:gemini-4-neon-low"
-fallback = "tier:fallback-strong"
+# the format is fixed, so balanced tier is enough; the review is the careful pass
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 max_tokens = 32000
 
 [task.pc-record-card-review]
@@ -241,8 +241,8 @@ agy = true
 label = "用詞檢查"
 class = "create"
 needs = { json = true }
-default = "agy:gemini-4-neon-low"
-fallback = "tier:fallback-strong"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 max_tokens = 8000
 
 # 結果段的「為什麼」: one question per main result, its reasons drafted from the card.
@@ -289,7 +289,7 @@ label = "流程圖清單"
 class = "create"
 needs = { json = true }
 default = "tier:balanced"
-fallback = "tier:fallback-strong"
+fallback = "tier:fallback-balanced"
 max_tokens = 4000
 
 # Words typed on one of those questions: an answer, or a reason to ask again.

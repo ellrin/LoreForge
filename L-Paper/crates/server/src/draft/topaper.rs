@@ -88,6 +88,42 @@ the para where it belongs (or \"\"), and why in Traditional Chinese; never one f
             habits.join("\n")
         )
     }
+
+    /// Optional per-section `[lo, hi]` paragraph word target override from the venue profile.
+    pub fn section_para_words(&self, role: &str, title: &str) -> Option<(usize, usize)> {
+        let vp = self.profile.as_ref()?;
+        let sec = vp.sections.iter().find(|s| {
+            s.role == role
+                || s.label.eq_ignore_ascii_case(title)
+                || vp::canonical_role(&s.label) == role
+        })?;
+        match sec.paragraph_words {
+            Some([lo, hi]) if lo > 0 && hi >= lo => Some((lo, hi)),
+            _ => None,
+        }
+    }
+}
+
+/// Apply a venue profile's optional `paragraph_words` override onto a workspace [`ParagraphRange`].
+pub(crate) fn apply_venue_para_words(
+    base: Option<lore_notation::punct::ParagraphRange>,
+    venue: &Venue,
+    role: &str,
+    title: &str,
+) -> Option<lore_notation::punct::ParagraphRange> {
+    let Some((lo, hi)) = venue.section_para_words(role, title) else {
+        return base;
+    };
+    let mut r = base.unwrap_or(lore_notation::punct::ParagraphRange {
+        target: (lo, hi),
+        bounds: ((lo * 3 / 4).max(20), (hi * 5 / 4).max(hi + 20)),
+        sentences: None,
+    });
+    r.target = (lo, hi);
+    if r.bounds.0 > lo || r.bounds.1 < hi {
+        r.bounds = ((lo * 3 / 4).max(20), (hi * 5 / 4).max(hi + 20));
+    }
+    Some(r)
 }
 
 // ── 摘要 ─────────────────────────────────────────────────

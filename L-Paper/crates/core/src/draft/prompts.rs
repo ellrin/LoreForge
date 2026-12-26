@@ -998,7 +998,7 @@ Do NOT copy-paste or literally translate the paper's key_value thesis statement.
             x += &format!("- {}\n", c.en);
         }
     }
-    let cites: Vec<&super::material::RefInfo> = para.cites.iter().filter_map(|k| refs.iter().find(|r| &r.key == k)).collect();
+    let cites: Vec<&super::material::RefInfo> = para.cites.iter().filter_map(|k| refs.iter().find(|r| &r.key == k && r.is_citable())).collect();
     if !cites.is_empty() {
         x += "Cite these references with \\cite{key} right after the statement each supports (and nowhere else):\n";
         for r in cites {

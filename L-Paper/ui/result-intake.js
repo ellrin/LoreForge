@@ -128,12 +128,20 @@ if (!window.PCResultIntake) window.PCResultIntake = (() => {
       const r = await fetch("/api/engines", { cache: "no-store" });
       if (r.ok) {
         const d = await r.json();
-        const models = d?.models || d?.choices || [];
-        for (const m of models) {
-          const val = m.ref || m.id || m.value || "";
-          const lbl = m.label || m.name || val;
-          if (val && !opts.some((x) => x.value === val)) opts.push({ value: val, label: lbl });
+        const addOpt = (val, lbl) => {
+          if (val && !opts.some((x) => x.value === val)) opts.push({ value: val, label: lbl || val });
+        };
+        const agyModels = (d?.google?.available !== false ? d?.google?.models ?? [] : []).filter((m) => !/^claude/i.test(m.id));
+        for (const m of agyModels) addOpt(`agy:${m.id}`, m.label || m.name || m.id);
+        const claudeModels = d?.claude?.models?.length
+          ? d.claude.models
+          : [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }];
+        for (const m of claudeModels) addOpt(`claude:${m.id}`, `Claude ${m.label || m.id}`);
+        if (d?.local?.state && d.local.state !== "missing") {
+          addOpt("local:current", d.local.label ? `本機 ${d.local.label}` : "本機模型");
         }
+        const legacy = d?.models || d?.choices || [];
+        for (const m of legacy) addOpt(m.ref || m.id || m.value || "", m.label || m.name);
       }
     } catch { /* keep real default only; never fabricate unverified models */ }
     engineOptions = opts;

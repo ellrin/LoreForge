@@ -2611,7 +2611,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
     const act = nextThread() === id;
     const openQ = isOpenQ(t);
     // (a figure waits on its list: the list stands open, not folded to its first line)
-    const full = act || (openQ && t.anchor.startsWith("flow:")) || S.openThreads.has(id) || ((t.kind === "refine" || t.kind === "verify" || t.kind === "note") && t.changes.some((c) => c.state === "proposed"));
+    const full = act || ((openQ || t.status === "answered") && t.anchor.startsWith("flow:")) || S.openThreads.has(id) || ((t.kind === "refine" || t.kind === "verify" || t.kind === "note") && t.changes.some((c) => c.state === "proposed"));
     const d = leaf(h("div", "sk-thread"), `t:${id}`, [t, act, full, S.refsTick, S.citeMode]);
     d.dataset.thread = id;
     d.dataset.anchor = t.anchor;
@@ -2657,7 +2657,8 @@ const PCSkeleton = window.PCSkeleton = (() => {
         else if (!ta.value && /^[1-9]$/.test(e.key) && t.options[e.key - 1]) { e.preventDefault(); answer(id, "", [t.options[e.key - 1].id]); }
       };
       const row = h("div", "sk-acts");
-      row.append(btn("略過", () => answer(id, "", [], true), "ghost"), h("span", "sk-grow"));
+      if (!t.anchor.startsWith("flow:")) row.append(btn("略過", () => answer(id, "", [], true), "ghost"));
+      row.append(h("span", "sk-grow"));
       const m = mic(ta);
       if (m) row.append(m);
       row.append(ico("send", "送出 Enter", () => answer(id, ta.value, []), "ico small sk-send"));
@@ -3086,7 +3087,10 @@ const PCSkeleton = window.PCSkeleton = (() => {
         const res = await post("/place", { auto_floats: true }, "放進論文");
         if (res) {
           if (typeof PCDraft !== "undefined" && PCDraft.syncPlacedFloats) await PCDraft.syncPlacedFloats();
-          toast(res.job?.kind === "floats" ? "已放進論文，背景生成圖表中…" : "已放進論文");
+          const baseMsg = res.job?.kind === "floats" ? "已放進論文，背景生成圖表中…" : "已放進論文";
+          const warns = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
+          if (warns.length) toast(`${baseMsg}（${warns.length} 則提醒：${warns[0]}）`, { warn: true });
+          else toast(baseMsg);
         }
       }, "btn small");
       place.disabled = !written || busy;

@@ -2595,14 +2595,8 @@ async fn export_paper(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
     {
         return Json(r).into_response();
     }
-    // before the paper is sent out, the author goes through the compounds he has not kept yet
-    if b.submission || b.kind == "latex" {
-        let coined = guard::coined_places(&ws, &dir);
-        if !coined.is_empty() {
-            let errors: Vec<_> = coined.iter().map(|(at, w)| serde_json::json!({ "message": format!("自造複合詞還沒確認：{w}（{at}）。在稿子上點標記，保留或改掉") })).collect();
-            return Json(serde_json::json!({ "ok": false, "errors": errors })).into_response();
-        }
-    }
+    // Coined compounds are constrained via prompt and highlighted in the UI; they warn in preflight
+    // without blocking export.
     // a draft with 待補 marks compiles with them shown (pending.tex)
     // (and, once none is left, the preamble's \input{pending} goes)
     if let Err(e) = pc_core::draft::pending::ensure_tex(&dir).and_then(|_| pc_core::draft::pending::release_tex(&dir)) {

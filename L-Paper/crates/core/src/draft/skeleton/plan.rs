@@ -61,7 +61,7 @@ const OUTLINE_RULES: &str = concat!(
     // An aim alone leaves the abstract without the problem or the reason for this comparison.
     "19. Plan the Introduction and the eventual abstract around the same question. Choose the relevant moves, combining them when useful. Use the dominant move as `kind`: Intro background (current practice), Intro origin (why a strategy is plausible), Intro turn (what remains unknown), Intro design (why this comparison), Intro aim (the contribution that answers the gap). Expand the opening with cited evidence. Group Related Work by the specific question and compare findings, settings and limits on that question. When integrated in Introduction, use Intro comparison for that move. Give each block a distinct `purpose` and each paragraph a new step in `points`. Do not write an abstract here.\n",
     // Links refer to planned blocks, so a moved paragraph needs no copied prose or guessed evidence.
-    "20. For a fact supported by a confirmed study entry [C… kind], copy its exact C… ID into that point's `sources`. Use only IDs that support that specific claim. Cite literature separately via `cites`, tables via `floats` and author statements via `answers`. Transitions can have empty sources.\\n",
+    "20. For a fact supported by a confirmed study entry [C… kind], copy its exact C… ID into that point's `sources`. Use only IDs that support that specific claim. Cite literature separately via `cites`, tables via `floats` and author statements via `answers`. Transitions can have empty sources.\n",
     "21. Where a specific design tests that question, link the Introduction block via `of` to its Methods block and the Methods block via `of` to the Results block it serves. Otherwise leave `of` empty. Keep study sources, cited findings and author answers distinct. Leave an unsupported rationale as an open question. Close the Introduction on what the design can establish, without previewing results or recommending a winner.\n",
 );
 
@@ -701,7 +701,7 @@ fn enforce_qualitative_after_quantitative(sk: &mut Skeleton) {
         for sec in sk.sections.iter_mut().filter(|s| s.role == "results") {
             for b in &mut sec.blocks {
                 for pa in &mut b.paras {
-                    if r_idx < lq_idx {
+                    if r_idx < lq_idx || (r_idx == lq_idx && pa.id != last_results_id) {
                         pa.floats.retain(|l| {
                             if qual_labels.contains(l) {
                                 if !to_relocate.contains(l) {
@@ -749,7 +749,6 @@ fn enforce_qualitative_after_quantitative(sk: &mut Skeleton) {
 /// while qualitative case figures are deterministically placed after quantitative Results.
 pub fn install(sk: &mut Skeleton, p: Planned) {
     sk.sections = p.sections;
-    enforce_qualitative_after_quantitative(sk);
     let mut assigned: BTreeSet<String> = sk
         .sections
         .iter()
@@ -818,6 +817,9 @@ pub fn install(sk: &mut Skeleton, p: Planned) {
             }
         }
     }
+    // Enforce qualitative-last AFTER all unattached quantitative floats are bound so an attached
+    // quantitative table/figure can never land after an earlier qualitative case figure.
+    enforce_qualitative_after_quantitative(sk);
     // the take-home question and its answer are not about any planned paragraph
     sk.threads.retain(|t| t.anchor == crate::draft::ask::TAKEAWAY_ANCHOR);
     sk.undo.clear();

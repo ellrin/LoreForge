@@ -2711,7 +2711,13 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     // the author's punctuation, sentence and paragraph rules (style/checks.toml; off by default)
     let rules = s.loaded.read().await.profile.as_ref().map(|p| p.rules.clone()).unwrap_or_default();
     let guard = crate::guard::load(&c.ws, Some(&c.dir), &rules);
-    let range = if is_abstract { None } else { crate::guard::paragraph_ranges(&c.ws).get(section).copied() };
+    let range = if is_abstract {
+        None
+    } else {
+        let base = crate::guard::paragraph_ranges(&c.ws).get(section).copied();
+        let role = pc_core::venueprofile::canonical_role(section);
+        topaper::apply_venue_para_words(base, &venue, role, section)
+    };
     // the journal's habits for this section (期刊寫法), and the abstract's own rules
     let mut venue_extra = venue.section(section) + &if is_abstract { topaper::abstract_rules(&venue) } else { String::new() };
     if is_abstract && c.scope.chapter_id().is_none() {

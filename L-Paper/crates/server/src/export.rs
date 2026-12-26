@@ -912,17 +912,16 @@ pub(crate) fn preflight_check(paper: &Path, ws: Option<&Path>, report: &mut Repo
         report.ok = false;
     }
 
-    // 3. Coined compounds (blocking), common compounds (highlighted for review), and near-verbatim copies.
+    // 3. Coined compounds (highlighted & warned, never blocking), common compounds, and near-verbatim copies.
     if let Some(ws) = ws {
         let strict_coined = crate::guard::coined_strict_places(ws, paper);
         if !strict_coined.is_empty() {
             let preview: Vec<String> = strict_coined.iter().map(|(at, w)| format!("{w}（{at}）")).collect();
             report.warnings.push(format!(
-                "發現 {} 處生造複合詞（{}）；請改寫或確認保留後再匯出",
+                "標記 {} 處疑為自造複合詞供確認（{}）；不阻擋匯出",
                 strict_coined.len(),
                 preview.join("、")
             ));
-            report.ok = false;
         }
         // Without listing common compounds separately, the author either misses them or gets blocked by standard terms.
         let all_compounds = crate::guard::coined_places(ws, paper);
@@ -1833,7 +1832,7 @@ Output written on /tmp/b/main.pdf (5 pages, 12345 bytes).
         assert!(joined.contains("段落問題"), "{joined}");
         assert!(joined.contains("待補實驗或圖表"), "{joined}");
         assert!(joined.contains("審閱註解"), "{joined}");
-        assert!(joined.contains("生造複合詞") && joined.contains("zorp-bank-sorted"), "{joined}");
+        assert!(joined.contains("自造複合詞") && joined.contains("zorp-bank-sorted"), "{joined}");
         assert!(joined.contains("交叉引用") && joined.contains("fig:missing"), "{joined}");
     }
 
@@ -2133,14 +2132,14 @@ max = 30.0
             rep_skel.warnings
         );
 
-        // 3. Genuinely coined compound still blocks export.
+        // 3. Genuinely coined compound warns clearly for review without blocking export.
         std::fs::write(paper.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nA zorp-bank-sorted baseline.\n\\end{document}\n").unwrap();
         let _ = std::fs::remove_file(paper.join("draft/session.json"));
         let mut rep_coined = Report { ok: true, file: Some("export/p6.pdf".into()), ..Default::default() };
         preflight_check(&paper, Some(ws.path()), &mut rep_coined);
-        assert!(!rep_coined.ok, "coined compound must block export");
+        assert!(rep_coined.ok, "coined compound warns without blocking export");
         assert!(
-            rep_coined.warnings.iter().any(|w| w.contains("生造複合詞") && w.contains("zorp-bank-sorted")),
+            rep_coined.warnings.iter().any(|w| w.contains("自造複合詞") && w.contains("zorp-bank-sorted")),
             "coined compound must be flagged: {:?}",
             rep_coined.warnings
         );

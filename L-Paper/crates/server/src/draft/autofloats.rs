@@ -1781,13 +1781,14 @@ fn draw_flow(
     let rules = lore_flow::contracts::Rules::read(flow.private_dir().as_deref())?;
     let colours = cat.theme(theme);
     let paths: Vec<(String, String)> = PATH_TINTS.iter().filter_map(|t| colours.tint(t)).collect();
+    let [rw, rh] = list.ratio_pair();
     let mut spec = lore_flow::figure::FlowSpec {
         lore_flow: lore_flow::figure::VERSION,
         dsl: list.dsl(&paths),
         theme: theme.into(),
-        // Refitting to a column turned the two-column main figure square: always 16:9 at full width.
-        page: Some(lore_flow::figure::PageSpec { width_pt: width, ratio: [16, 9], arrangement: String::new() }),
-        frame: Some([width, width * 9.0 / 16.0]),
+        // Match the 5-step workflow ratio (default 2:1) at full width so pre-check agrees with final rendering.
+        page: Some(lore_flow::figure::PageSpec { width_pt: width, ratio: [rw, rh], arrangement: String::new() }),
+        frame: Some([width, width * (rh as f64) / (rw as f64).max(1.0)]),
         ..Default::default()
     };
     // test data left, training above and below its model, one computation (lore-flow `columns`)

@@ -145,8 +145,20 @@ window.PCRecordCard = (() => {
     head.append(el("span", "df-grow"), button("重做公版", "ghost small", () => act.again?.()));
     if (rc.confirmed) head.append(el("span", "df-note ok", "已確認"));
     else {
-      const ok = button("確認", "primary small", () => act.accept?.());
-      ok.disabled = all.some((f) => BLOCKS.includes(f.check));
+      const hardBlocked = all.some((f) => BLOCKS.includes(f.check));
+      const softBlockers = all.filter((f) => !BLOCKS.includes(f.check) && f.check !== "review_failed");
+      const label = !hardBlocked && softBlockers.length ? "強制確認" : "確認";
+      const ok = button(label, "primary small", () => {
+        if (softBlockers.length) {
+          if (!window.confirm(`公版紀錄還有 ${softBlockers.length} 處檢查或審查提醒尚未處理，確定仍要強制確認嗎？`)) return;
+          act.accept?.({ force: true });
+        } else {
+          act.accept?.();
+        }
+      });
+      ok.disabled = hardBlocked;
+      if (hardBlocked) ok.title = "表格有讀不到的格子或手打的數字，請修正或重做公版後再確認";
+      else if (softBlockers.length) ok.title = `還有 ${softBlockers.length} 處提醒；確認看過沒問題後可強制確認`;
       head.append(ok);
     }
     const n = { table: 0, figure: 0 };
