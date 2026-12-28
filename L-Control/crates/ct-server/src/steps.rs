@@ -10,11 +10,20 @@ pub struct App {
     toml: &'static [&'static str],
 }
 
+/// The tools several apps carry are no app: each of their steps is shown once, in the app where the user meets it.
+struct Tool {
+    app: &'static str,
+    group: &'static str,
+    /// Only the steps whose id starts with this.
+    prefix: &'static str,
+    toml: &'static str,
+}
+
 macro_rules! tasks {
     ($($p:literal),+) => { &[$(include_str!(concat!("../../../../", $p, "/tasks.toml"))),+] };
 }
 
-/// In the order of the website. `shared`: the tools several apps carry (figures, plots, wording, cards).
+/// In the order of the website.
 pub const APPS: &[App] = &[
     App { id: "pc", name: "L-Paper", toml: tasks!("L-Paper/crates/server") },
     App { id: "sc", name: "L-Slide", toml: tasks!("L-Slide/crates/server") },
@@ -26,7 +35,15 @@ pub const APPS: &[App] = &[
     App { id: "lc", name: "L-Council", toml: tasks!("L-Council/crates/server") },
     App { id: "crs", name: "L-Course", toml: tasks!("L-Course/crates/crs-server/src") },
     App { id: "lb", name: "L-Lab", toml: tasks!("L-Lab/crates/lb-server") },
-    App { id: "shared", name: "共用工具", toml: tasks!("commons/crates/lore-flow", "commons/crates/lore-plot", "commons/crates/lore-polish", "commons/crates/lore-cards") },
+];
+
+const FLOW: &str = include_str!("../../../../commons/crates/lore-flow/tasks.toml");
+const TOOLS: &[Tool] = &[
+    Tool { app: "sc", group: "流程圖", prefix: "sc-", toml: FLOW },
+    Tool { app: "pc", group: "流程圖", prefix: "flow-", toml: FLOW },
+    Tool { app: "pc", group: "繪圖", prefix: "", toml: include_str!("../../../../commons/crates/lore-plot/tasks.toml") },
+    Tool { app: "pc", group: "修稿", prefix: "", toml: include_str!("../../../../commons/crates/lore-polish/tasks.toml") },
+    Tool { app: "kb", group: "", prefix: "", toml: include_str!("../../../../commons/crates/lore-cards/tasks.toml") },
 ];
 
 /// Steps whose model is kept in the app itself and wins over the shared file: a menu here would change nothing.
@@ -34,7 +51,7 @@ const OWN: &[&str] = &["le-chat", "lc-ghost", "lc-search", "lc-scribe"];
 
 /// All steps in one table. An app's own definition wins over a shared one of the same id.
 pub fn table() -> TaskTable {
-    APPS.iter().rev().flat_map(|a| a.toml).fold(TaskTable::default(), |t, s| t.merge(TaskTable::parse(s).expect("the app's tasks.toml parses")))
+    TOOLS.iter().map(|t| t.toml).chain(APPS.iter().rev().flat_map(|a| a.toml.iter().copied())).fold(TaskTable::default(), |t, s| t.merge(TaskTable::parse(s).expect("the app's tasks.toml parses")))
 }
 
 /// `[{ id, name, steps: [{ id, group, order, own, image }] }]`. `group` and `order` (the flow a step belongs to and
@@ -42,13 +59,14 @@ pub fn table() -> TaskTable {
 pub fn list() -> Value {
     let apps = APPS.iter().map(|a| {
         let mut steps: Vec<(i64, Value)> = Vec::new();
-        for text in a.toml {
+        let own = a.toml.iter().map(|t| (*t, "", ""));
+        for (text, group, prefix) in own.chain(TOOLS.iter().filter(|t| t.app == a.id).map(|t| (t.toml, t.group, t.prefix))) {
             let t: toml::Table = text.parse().expect("the app's tasks.toml parses");
-            for (id, s) in t.get("task").and_then(toml::Value::as_table).into_iter().flatten() {
+            for (id, s) in t.get("task").and_then(toml::Value::as_table).into_iter().flatten().filter(|(id, _)| id.starts_with(prefix)) {
                 let order = s.get("order").and_then(toml::Value::as_integer);
                 steps.push((order.unwrap_or(i64::MAX), json!({
                     "id": id,
-                    "group": s.get("group").and_then(toml::Value::as_str),
+                    "group": s.get("group").and_then(toml::Value::as_str).or((!group.is_empty()).then_some(group)),
                     "order": order,
                     "own": OWN.contains(&id.as_str()),
                     "image": s.get("image").and_then(toml::Value::as_bool).unwrap_or(false),
@@ -77,6 +95,7 @@ mod tests {
                 assert!(seen.insert(id.to_string()), "{id} is in two apps");
             }
         }
+        assert_eq!(seen.len(), t.task.len(), "a step is in no app: {:?}", t.task.keys().filter(|k| !seen.contains(*k)).collect::<Vec<_>>());
         assert!(OWN.iter().all(|o| seen.contains(*o)), "a step was renamed");
     }
 

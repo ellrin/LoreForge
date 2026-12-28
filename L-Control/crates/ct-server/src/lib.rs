@@ -31,6 +31,7 @@ pub struct App {
     pub web: PathBuf,
     /// Tests: no keychain, no CLI, no network, no other app.
     pub isolated: bool,
+    pub gh: backup::Gh,
 }
 type Shared = Arc<App>;
 
@@ -56,7 +57,9 @@ pub fn router(s: Shared) -> Router {
     let mut r = Router::new()
         .route("/api/apps", get(|| async { Json(steps::list()) }))
         .route("/api/backup", get(backup_get))
-        .route("/api/backup/{id}", post(backup_run))
+        .route("/api/backup/login", post(backup_login))
+        .route("/api/backup/login/page", post(login_page))
+        .route("/api/backup/{id}", post(backup_run).put(backup_bind))
         .route("/api/echo", get(echo_get).put(echo_put))
         .route("/prefs.css", get(|State(s): State<Shared>| async move { text(CSS, s.home.prefs().fonts.css()) }))
         .route("/theme.css", get(|| async { text(CSS, lore_home::theme::CSS) }))
@@ -86,18 +89,38 @@ async fn theme_put(State(s): State<Shared>, Json(b): Json<Value>) -> Response {
 }
 
 async fn backup_get(State(s): State<Shared>) -> Json<Value> {
-    let who = async { if s.isolated { None } else { backup::account().await } };
-    let (account, repos) = tokio::join!(who, backup::list(&s.home));
-    Json(json!({ "account": account, "repos": repos }))
+    let who = async { if s.isolated { vec![] } else { s.gh.accounts().await } };
+    let (accounts, repos) = tokio::join!(who, backup::list(&s.home));
+    Json(json!({ "accounts": accounts, "repos": repos }))
 }
 
-async fn backup_run(State(s): State<Shared>, Path(id): Path<String>) -> Response {
-    // its own task: a page closed in the middle must not stop git between commit and push
-    match tokio::spawn(async move { backup::run(&s.home, &id).await }).await {
+/// In its own task: a page closed in the middle must not stop git between commit and push.
+async fn finish(work: impl Future<Output = Result<Value, String>> + Send + 'static) -> Response {
+    match tokio::spawn(work).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => bad(e),
         Err(e) => bad(e),
     }
+}
+
+async fn backup_run(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    finish(async move { backup::run(&s.home, &s.gh, &id).await }).await
+}
+
+async fn backup_bind(State(s): State<Shared>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+    let of = |k: &str| b[k].as_str().unwrap_or_default().to_string();
+    let (account, repo) = (of("account"), of("repo"));
+    finish(async move { backup::bind(&s.home, &s.gh, &id, &account, &repo).await }).await
+}
+
+async fn backup_login(State(s): State<Shared>) -> Response {
+    finish(async move { s.gh.login().await }).await
+}
+
+/// The page the code is typed on, in the user's browser (the app's own window opens no other site).
+async fn login_page() -> Response {
+    let ok = cfg!(target_os = "macos") && std::process::Command::new("/usr/bin/open").arg(backup::LOGIN_PAGE).status().is_ok_and(|s| s.success());
+    if ok { Json(json!({ "ok": true })).into_response() } else { bad("打不開瀏覽器") }
 }
 
 /// L-Echo's answer; its settings stay in L-Echo, so it has to be running.
@@ -137,7 +160,12 @@ async fn echo_put(State(s): State<Shared>, Json(b): Json<Value>) -> Response {
 
 /// The page folder and the private data of a checkout or an installed app.
 pub fn app(home: Home, web: PathBuf) -> Shared {
-    Arc::new(App { home, web, isolated: false })
+    let mut gh = backup::Gh::default();
+    // a walk through the pages with a stand-in for GitHub
+    if let (Some(bin), Some(hub)) = (std::env::var_os("LOREFORGE_TEST_GH"), std::env::var_os("LOREFORGE_TEST_HUB")) {
+        gh = backup::Gh { bin: bin.into(), git: vec![(format!("url.{}/.insteadOf", hub.to_string_lossy()), "https://github.com/".into())] };
+    }
+    Arc::new(App { home, web, isolated: false, gh })
 }
 
 #[cfg(test)]
@@ -167,7 +195,7 @@ mod tests {
         std::fs::write(&file, before).unwrap();
         let read = || std::fs::read_to_string(&file).unwrap().parse::<toml::Table>().unwrap();
         let mut want = read();
-        let r = router(Arc::new(App { home: home.clone(), web: d.path().into(), isolated: true }));
+        let r = router(Arc::new(App { home: home.clone(), web: d.path().into(), isolated: true, gh: Default::default() }));
 
         let (c, v) = ask(&r, "GET", "/api/engines", None).await;
         assert_eq!(c, StatusCode::OK);
@@ -191,7 +219,7 @@ mod tests {
     #[tokio::test]
     async fn the_pages_routes_answer() {
         let d = tempfile::tempdir().unwrap();
-        let r = router(Arc::new(App { home: Home::at(d.path()), web: d.path().into(), isolated: true }));
+        let r = router(Arc::new(App { home: Home::at(d.path()), web: d.path().into(), isolated: true, gh: Default::default() }));
         for u in ["/theme.css", "/theme.js", "/prefs.css", "/shell.js", "/base.css", "/icons.js", "/api/apps", "/api/backup", "/api/echo", "/api/theme"] {
             assert_eq!(ask(&r, "GET", u, None).await.0, StatusCode::OK, "{u}");
         }

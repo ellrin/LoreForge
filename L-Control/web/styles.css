@@ -1,5 +1,5 @@
-/* L-Control: light and colour say it, words only where the user chooses. The author chose the level lines (模型) and the
-   rings (各 app) from pictures: labels with counts on every row were too many words. Colours come from theme.css only. */
+/* L-Control: light and colour say it, words only where the user chooses. The author chose the rings
+   from pictures: labels with counts on every row were too many words. Colours come from theme.css only. */
 :root { --l-fast: color-mix(in srgb, var(--muted) 80%, var(--bg)); --l-balanced: var(--accent); --l-strong: var(--accent-2); --l-deep: var(--accent-3); --l-other: var(--line-strong);
   --t-fast: var(--muted); --t-balanced: var(--accent-text); --t-strong: var(--accent-2-text); --t-deep: var(--accent-3-text); --t-other: var(--muted); }
 .fast { --c: var(--l-fast); --t: var(--t-fast); } .balanced { --c: var(--l-balanced); --t: var(--t-balanced); } .strong { --c: var(--l-strong); --t: var(--t-strong); }
@@ -26,7 +26,6 @@ header.top { display: none; }
 @keyframes ct-wait { from { opacity: 0; } to { opacity: .9; } }
 .ct-page { max-width: 1180px; min-height: 100%; margin: 0 auto; padding: 48px 48px 48px 32px; box-sizing: border-box; display: flex; flex-direction: column; }
 .ct-page.wide { max-width: 1700px; }
-.ct-page.mid { justify-content: center; }
 .ct-act { display: flex; justify-content: flex-end; margin-bottom: 20px; }
 .ct-main .btn { min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; }
 /* a control that is a whole picture: the model button lies over it */
@@ -34,90 +33,112 @@ header.top { display: none; }
 .ct-main .over .engine-chip { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; opacity: 0; cursor: pointer; }
 .over:hover .mod, .over:focus-within .mod { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 5px; }
 
-/* 模型: a line for each level, a column for each app */
-.ct-grid { flex: 1; display: grid; grid-template-columns: 184px repeat(var(--n), minmax(0, 1fr)); grid-template-rows: repeat(4, minmax(96px, 1fr)) 64px 84px; }
-.ct-level { grid-column: 1; align-self: center; padding: 4px 8px 4px 18px; }
-.ct-level::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 3px; background: var(--c); box-shadow: 0 0 14px var(--c); }
-.ct-level .lab { font-size: 14px; color: var(--t); }
-.ct-level .mod { font-size: 23px; font-weight: 500; line-height: 1.3; color: var(--text); }
-.ct-level .mod small { font-size: 15px; font-weight: 400; color: var(--muted); margin-left: 8px; }
-.ct-level.other::before { box-shadow: none; }
-.ct-col { grid-row: 1 / -1; display: grid; grid-template-rows: subgrid; padding: 0; border: 0; background: none; position: relative; border-radius: 14px; min-width: 0; }
-.ct-col::before { content: ""; position: absolute; top: 0; bottom: 84px; left: 50%; width: 1px; background: var(--line); }
-.ct-col:is(:hover, :focus-visible)::before { background: var(--accent-text); }
-.ct-col i { position: relative; display: grid; place-items: center; }
-.ct-col i::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line-strong); }
-.ct-col i.other::before { background: var(--line); }
-.ct-col i::after { content: ""; position: relative; width: var(--s, 5px); height: var(--s, 5px); border-radius: 50%; background: var(--l-other); }
-.ct-col i.on::after { background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--c) 70%, white), var(--c) 60%); box-shadow: 0 0 22px color-mix(in srgb, var(--c) 55%, transparent); }
-.ct-col i.other.on::after { background: var(--bg); border: 1.5px solid var(--muted); box-shadow: none; box-sizing: border-box; }
-.ct-col span { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; color: var(--muted); }
-.ct-col:hover span { color: var(--text); }
-.ct-col .pic { width: 42px; height: 42px; }
+/* 各 app: the four levels, then a ring for each app with its parts in the colours of the levels */
 .pic { flex: none; }
-svg.pic { fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-
-/* 各 app: a ring for each app, its parts in the colours of the levels */
-.ct-key { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px 32px; font-size: 14px; color: var(--muted); margin-bottom: 12px; }
-.ct-key span { display: flex; align-items: center; gap: 9px; }
-.lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px var(--c); flex: none; box-sizing: border-box; }
-.lamp.other { background: none; border: 1.5px solid var(--muted); box-shadow: none; }
-.ct-key .lamp.other { background: var(--c); border: 0; }
-.ct-rings { flex: 1; display: flex; flex-wrap: wrap; justify-content: center; align-content: space-evenly; gap: 28px 20px; }
-.ct-rings button { width: 176px; border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; font-size: 15px; }
-.ring { position: relative; width: 146px; height: 146px; display: grid; place-items: center; transition: transform .2s; }
+.lamp { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px var(--c); flex: none; box-sizing: border-box; }
+.lamp.other, .lamp.none { background: none; border: 1.5px solid var(--muted); box-shadow: none; }
+.lamp.ok { --c: var(--ok); } .lamp.wait { --c: var(--warn); }
+.ct-levels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(100%, 1000px); margin: 0 auto 12px; }
+.ct-level { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px 4px; }
+.ct-level .lamp { width: 13px; height: 13px; box-shadow: 0 0 18px var(--c); }
+.ct-level .lab { font-size: 14px; color: var(--t); }
+.ct-level .mod { font-size: 22px; font-weight: 500; line-height: 1.3; color: var(--text); white-space: nowrap; }
+.ct-level .mod small { font-size: 14px; font-weight: 400; color: var(--muted); margin-left: 7px; }
+.ct-rings { flex: 1; width: min(100%, 1240px); margin: 0 auto; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-content: space-evenly; justify-items: center; gap: 28px 8px; }
+.ct-rings button { border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; font-size: 15px; }
+.ring { --d: clamp(112px, min(13vw, 21vh), 220px); position: relative; width: var(--d); height: var(--d); display: grid; place-items: center; transition: transform .2s; }
 .ct-rings button:hover .ring { transform: scale(1.04); }
-.ring > svg:first-child { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
-.ring > svg:first-child circle { fill: none; stroke: var(--c); stroke-width: 6; stroke-linecap: round; }
-.ring .pic { width: 66px; height: 66px; }
+.ring > svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
+.ring circle { fill: none; stroke: var(--c); stroke-width: 6; stroke-linecap: round; }
+.ring .pic { width: 45%; height: 45%; }
 @media (prefers-reduced-motion: reduce) { .ring { transition: none; } }
 
-/* one app: its ring, then its steps */
-.ct-app { display: flex; align-items: center; gap: 24px; margin-bottom: 34px; }
-.ct-app .ring { width: 104px; height: 104px; } .ct-app .ring .pic { width: 48px; height: 48px; }
-.ct-app h1 { font-size: 26px; font-weight: 500; margin: 0; flex: 1; }
-.ct-app .btns { display: flex; gap: 8px; }
-.ct-back { width: 40px; height: 44px; border: 0; background: none; display: grid; place-items: center; }
+/* one app: its ring on the left, its steps on the right */
+.ct-page.ct-app { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 56px; align-items: start; align-content: start; }
+.ct-side { align-self: start; position: sticky; top: 48px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.ct-side .ring { --d: 150px; }
+.ct-side h1 { font-size: 24px; font-weight: 500; margin: 6px 0 4px; }
+.ct-side .btn { width: 120px; justify-content: center; }
+.ct-side .btn.ghost { background: none; border-color: transparent; color: var(--muted); }
+.ct-back { align-self: flex-start; width: 44px; height: 44px; margin-left: -10px; border: 0; background: none; display: grid; place-items: center; }
 .ct-back::before { content: ""; width: 10px; height: 10px; border: solid var(--muted); border-width: 0 0 1.8px 1.8px; transform: rotate(45deg); }
 .ct-back:hover::before { border-color: var(--text); }
-.ct-flow { list-style: none; margin: 0 0 36px; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
-.ct-flow li { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 6px 4px; }
+.ct-body { padding-top: 34px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mod { font-size: 14px; color: var(--muted); }
+.set .mod { color: var(--accent-text); }
+.ct-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.ct-tile { display: flex; gap: 16px; padding: 15px 14px; border-radius: 14px; min-width: 0; }
+.ct-tile .lamp { margin-top: 6px; }
+.ct-tile .name { font-size: 15px; line-height: 1.45; }
+.ct-tile .mod { display: block; margin-top: 2px; }
+.ct-tile .own { padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: 4px; }
+.ct-tile:hover { background: var(--surface-hover); }
+.ct-flow { list-style: none; margin: 0 0 28px; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.ct-flow li { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 6px 2px; }
 .ct-flow li::before { content: ""; width: 22px; height: 22px; margin-bottom: 8px; border-radius: 50%; background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--c) 70%, white), var(--c) 60%); box-shadow: 0 0 18px color-mix(in srgb, var(--c) 55%, transparent); position: relative; z-index: 1; }
 .ct-flow li:not(:last-child)::after { content: ""; position: absolute; left: calc(50% + 17px); width: calc(100% - 34px); top: 16px; height: 1.5px; background: var(--line-strong); }
 .ct-flow b { font-size: 14px; font-weight: 500; }
-.mod { font-size: 13px; color: var(--muted); }
-.set .mod { color: var(--accent-text); }
-.ct-row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 6px 8px; box-sizing: border-box; border-top: 1px solid var(--line); }
-.ct-list > :first-child, .ct-list > :first-child > summary { border-top: 0; }
-.ct-row .name { width: 220px; flex: none; font-size: 15px; }
-.ct-row .rest { flex: 1; min-width: 0; font-size: 15px; }
-.dim { color: var(--muted); font-size: 13px; }
-.ct-row.over:hover { background: var(--surface-hover); }
-.ct-row .mod { font-size: 14px; }
+.ct-flow .mod { font-size: 13px; }
+.ct-row { display: flex; align-items: center; gap: 16px; min-height: 50px; padding: 4px 14px; box-sizing: border-box; border-radius: 12px; }
+.ct-row .name { width: 150px; flex: none; font-size: 15px; }
 details.ct-group > summary { list-style: none; cursor: pointer; }
 details.ct-group > summary::-webkit-details-marker { display: none; }
 details.ct-group > summary:hover { background: var(--surface-hover); }
 details.ct-group > summary::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-left: auto; margin-right: 6px; flex: none; }
 details.ct-group[open] > summary::after { transform: rotate(135deg); }
-details.ct-group > .ct-row:not(summary) { padding-left: 28px; border-top: 0; min-height: 44px; }
+details.ct-group > .ct-tiles { padding: 4px 0 18px; }
 .ct-lamps { display: flex; flex-wrap: wrap; gap: 9px; }
+.ct-echo { display: flex; align-items: center; gap: 36px; padding: 0 14px 20px; font-size: 15px; height: auto !important; }
+.ct-echo label { display: flex; align-items: center; gap: 12px; }
+.ct-echo.lore-settings .sw { margin: 0; gap: 12px; font-size: 15px; color: var(--text); }
 
-/* 備份 */
-.lamp.ok { --c: var(--ok); } .lamp.wait { --c: var(--warn); }
-.lamp.none { background: none; border: 1.5px solid var(--muted); box-shadow: none; }
-.ct-row.big { min-height: 62px; }
-.ct-row .num { font-size: 21px; font-weight: 500; }
+/* 備份: one set of columns for every line */
+.dim { color: var(--muted); }
+.ct-table { display: grid; grid-template-columns: 10px 130px minmax(0, 1fr) 110px 96px 104px; column-gap: 20px; }
+.ct-line { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; min-height: 58px; font-size: 15px; }
+.ct-line.head { margin-bottom: 14px; }
+.ct-line .to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 14px; }
+.ct-line .link { border: 0; background: none; padding: 8px 0; color: var(--muted); }
+.ct-line .link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 5px; }
+.ct-line .num { font-size: 19px; font-weight: 500; text-align: right; white-space: nowrap; }
+.ct-line .num small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 5px; }
+.ct-line .time { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.ct-line .btn { width: 104px; justify-content: center; }
+.ct-act { display: flex; justify-content: flex-end; margin-top: 26px; }
+.ct-act .btn { width: 104px; justify-content: center; }
+.ct-code { font: 600 34px/1.4 var(--mono); letter-spacing: .08em; text-align: center; padding: 14px 0 4px; user-select: all; }
+.ct-move { display: flex; justify-content: space-between; gap: 20px; min-height: 30px; align-items: center; font-size: 14px; }
+.ct-move.done { color: var(--ok); }
 
-/* AI 服務: the shared connections panel, without its frame */
+/* AI 服務: the shared connections panel on one set of columns: name, model, how it is connected, more, 自動更新, button */
 .ct-conn { height: auto !important; }
-.ct-conn .set-label { display: none; }
+.ct-conn .set-label, .ct-conn .set-val > :is(.yes, .no) { display: none; }
 .ct-conn .set-sec { gap: 0; }
-.ct-conn .set-row { min-height: 76px; padding: 8px; box-sizing: border-box; }
-.ct-conn .set-row + .set-row { border-top: 1px solid var(--line); }
-.ct-conn .set-row > .k { width: 156px; font-size: 17px; color: var(--text); display: flex; align-items: center; gap: 14px; }
+.ct-conn .set-sec::before { content: "自動更新"; align-self: flex-end; width: 64px; margin-right: 124px; text-align: center; font-size: 13px; color: var(--muted); }
+.ct-conn .set-row { display: grid; grid-template-columns: 150px 200px minmax(0, 1fr) auto 64px 104px; column-gap: 20px; align-items: center; min-height: 70px; padding: 0; box-sizing: border-box; }
+.ct-conn .set-row > * { grid-row: 1; }
+.ct-conn .set-val { display: contents; }
+.ct-conn .set-val > * { grid-row: 1; }
+.ct-conn .set-val > :is(select, input, .v) { grid-column: 2; width: 100%; box-sizing: border-box; min-height: 36px; border-radius: 10px; font: 14px var(--sans); }
+.ct-conn .set-val > .v { min-height: 0; padding: 0; }
+.ct-conn .set-val > :is(.seg, .chip) { grid-column: 3; justify-self: start; }
+.ct-conn .set-val > .chip { border: 0; background: none; padding: 0; font: 14px var(--sans); color: var(--muted); max-width: 100%; }
+.ct-conn .set-val > .seg { border-radius: 10px; } .ct-conn .set-val > .seg button { padding: 6px 12px; font-size: 13px; }
+.ct-conn .set-row > :is(.btn, .ico):not(:last-child) { grid-column: 4; justify-self: end; }
+.ct-conn .set-row > .btn:not(:last-child) { border-color: transparent; background: none; color: var(--muted); }
+.ct-conn .set-row > .sw { grid-column: 5; justify-self: center; font-size: 0; gap: 0; margin: 0; padding: 0; }
+.ct-conn .set-row > .btn:last-child { grid-column: 6; width: 104px; justify-content: center; position: relative; }
+/* a newer version: a light on the button, not one more word */
+.ct-conn .new-mark { font-size: 0; margin: 0; position: absolute; top: -4px; right: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+.ct-conn .set-row > .k { width: auto; font-size: 16px; color: var(--text); display: flex; align-items: center; gap: 16px; white-space: nowrap; }
 .ct-conn .set-row > .k::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; flex: none; }
 .ct-conn .set-row:has(select, .chip.ok, .v.mono, [role="switch"]) > .k::before { background: var(--ok); border-color: var(--ok); box-shadow: 0 0 12px var(--ok); }
+/* the hollow light says it already */
+.ct-conn .set-row:not(:has(select, input, .chip.ok, .v, [role="switch"])) .chip { display: none; }
+.ct-conn .set-row:has(input[type="number"]) > .k { font-size: 14px; color: var(--muted); }
 .ct-conn .set-row:has(input[type="number"]) > .k::before { visibility: hidden; }
+.ct-conn .set-row:has(input[type="number"]) .set-val { display: flex; grid-column: 2; gap: 10px; align-items: center; }
+.ct-conn .set-row:has(input[type="number"]) .set-val > * { width: auto; }
 
 /* 外觀 */
 .ct-look h4, .ct-look h5 { display: none; }
@@ -130,13 +151,16 @@ details.ct-group > .ct-row:not(summary) { padding-left: 28px; border-top: 0; min
 .ct-look .theme-card[aria-pressed="true"] .theme-sw { outline: 2px solid var(--accent-text); outline-offset: 4px; }
 
 .ct-empty { display: flex; flex-direction: column; align-items: center; gap: 18px; text-align: center; color: var(--muted); }
-.ct-empty .pic { width: 88px; height: 88px; }
 
 @media (max-width: 900px) {
   .ct { grid-template-columns: 76px minmax(0, 1fr); }
   .ct-page { padding: 32px 20px 32px 12px; }
-  .ct-grid { grid-template-columns: 128px repeat(var(--n), minmax(0, 1fr)); }
-  .ct-col { --k: .62; } .ct-col .pic { width: 34px; height: 34px; } .ct-col span { font-size: 11.5px; }
-  .ct-level .mod { font-size: 19px; } .ct-level { padding-left: 14px; }
-  .ct-row .name { width: 170px; }
+  .ct-rings { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ring { --d: 150px; }
+  .ct-level { gap: 11px; } .ct-level .mod { font-size: 18px; }
+  .ct-page.ct-app { grid-template-columns: minmax(0, 1fr); gap: 26px; align-content: start; }
+  .ct-side { position: static; flex-direction: row; justify-content: flex-start; } .ct-side .ring { --d: 96px; } .ct-side h1 { flex: 1; margin: 0 0 0 10px; } .ct-back { align-self: center; }
+  .ct-side { align-self: stretch; } .ct-body { padding-top: 0; }
+  .ct-table { grid-template-columns: 10px 84px minmax(0, 1fr) 90px 84px 104px; column-gap: 12px; }
+  .ct-conn .set-row { grid-template-columns: 126px 160px minmax(0, 1fr) auto 56px 96px; column-gap: 12px; }
+  .ct-conn .set-sec::before { margin-right: 104px; } .ct-conn .set-row > .btn:last-child { width: 96px; }
 }
