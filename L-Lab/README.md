@@ -6,19 +6,24 @@
 
 [LoreForge](../README.md)
 
-![Five experiments compared, one of them running](../docs/assets/readme/l-lab.png)
+![A study: its data, method and experiments, with the agent below](../docs/assets/readme/l-lab.png)
 
 ## What you do with it
 
 - Add this Mac, a GPU server or a NAS through a guided form, create SSH keys, and run a connection check.
-- Browse and edit files on a host, see git changes, commit and push.
+- See a study on one page of blocks (data, method, experiments, test set, metrics, timeline, notes). Drag them, add your own, or ask the agent to fill one in; what it writes waits for you to confirm.
+- Keep the reasons: the timeline holds what was done, when, by whom and why.
+- Browse the project folder, open and edit code on the host, see git changes, commit and push.
+- Open several real terminals on a host. They run in `tmux` and survive closing the app.
 - Plan experiments and fork the next one from an earlier one.
 - Start a run in `tmux` on a Mac or Linux machine (over SSH for a remote one), then watch it, read its log and stop it from the page. It goes on after the app is closed.
 - Have the run's status, log and `$LORELAB_OUT/metrics.json` read back without copying; a run that could not start is not recorded.
 - Compare runs with numbers computed by the program (mean, SD, confidence interval, paired tests), never by a model.
 - Keep a map of where each dataset lives on each machine; preview an `rsync` before copying.
-- Ask `claude`, `codex` or `agy` on a host, with the plan and data paths attached.
-- Export LaTeX or Markdown tables, training curves (SVG) and a `.lore.json` record.
+- Talk with `claude`, `codex` or `agy` on a host: choose the model and depth and see what is left of the plan. Change the CLI halfway, and the next one gets the reasons and progress so far.
+- Check which of these CLIs a host has, and install them at this Mac's version.
+- Get the results of every finished run back on this Mac when you open the study.
+- Export LaTeX or Markdown tables, training curves (SVG) and a `.lore.json` record. It is checked first, and every gap is filled with 999 and listed.
 
 ## With the other apps
 
@@ -50,7 +55,8 @@ No model is needed to run and compare experiments. Remote hosts need `ssh`; runs
 
 ## Limits
 
-- The editor is a plain text box and the terminal runs one command at a time in a session; neither is a full IDE yet.
+- The editor is a plain text box with colours, not a full IDE.
+- `claude` does not report how much of the plan is used; the page opens a terminal where you can ask it.
 - Runs are tested against fake hosts only, never yet against a real remote one.
 - A run's state is read while the page or the L-Deck widget asks for it; with both closed nothing checks until you come back.
 - Real SSH servers, NAS sync, GitHub sign-in and the agents are not verified on real hardware.
