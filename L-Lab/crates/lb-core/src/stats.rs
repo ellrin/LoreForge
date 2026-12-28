@@ -54,9 +54,16 @@ pub struct StudyStatsReport {
     pub experiments: Vec<ExperimentStats>,
 }
 
+/// `base` decimals, more when a value is so small that they would hide it (0.0012 is not 0.00):
+/// the smallest one keeps two digits, six decimals at most.
+pub fn enough_decimals(base: usize, vals: &[f64]) -> usize {
+    let small = vals.iter().map(|v| v.abs()).filter(|v| *v > 0.0 && v.is_finite()).fold(f64::INFINITY, f64::min);
+    if !small.is_finite() || small >= 10f64.powi(-(base as i32)) { base } else { base.max((1 - small.log10().floor() as i32).clamp(0, 6) as usize) }
+}
+
 /// Format a number with fixed decimals preserving trailing zeros (e.g. `14.20`).
 pub fn fmt_fixed(v: f64, decimals: usize) -> String {
-    let val = if v.abs() < 0.5 * 10f64.powi(-(decimals as i32) - 2) {
+    let val = if v.abs() < 0.5 * 10f64.powi(-(decimals as i32)) {
         0.0
     } else {
         v
@@ -66,7 +73,7 @@ pub fn fmt_fixed(v: f64, decimals: usize) -> String {
 
 /// Format a signed delta with trailing zeros preserved (e.g. `+2.40`, `-0.35`).
 pub fn fmt_signed(v: f64, decimals: usize, unit: &str) -> String {
-    let val = if v.abs() < 0.5 * 10f64.powi(-(decimals as i32) - 2) {
+    let val = if v.abs() < 0.5 * 10f64.powi(-(decimals as i32)) {
         0.0
     } else {
         v
@@ -102,6 +109,7 @@ pub fn summarize_values(metric: &str, raw: &[f64], decimals: usize) -> Option<Me
     } else {
         None
     };
+    let decimals = enough_decimals(decimals, &vals);
     let median = percentile_sorted(&vals, 0.5);
     let q1 = percentile_sorted(&vals, 0.25);
     let q3 = percentile_sorted(&vals, 0.75);

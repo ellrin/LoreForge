@@ -1,8 +1,8 @@
 //! Strict `.lore.json` exporter & validator aligned 100% with
 //! `L-Paper/crates/server/src/record_import.rs` and `pc_core::draft::prompts::record_schema`.
 
-use crate::stats::{fmt_fixed, summarize_values};
-use crate::types::{RunStatus, StudyBundle};
+use crate::stats::{enough_decimals, fmt_fixed, summarize_values};
+use crate::types::{Experiment, MetricColumnSpec, RunStatus, StudyBundle, TableSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,6 +70,57 @@ pub struct LoreExportBundle {
     pub pending_count: usize,
 }
 
+/// The metric and unit an experiment is judged by: its own, else the study's (the first experiment that
+/// names one), else the first metric its runs left, as the page shows it.
+/// 主指標 may be left empty: without this a finished run went out as 「?」.
+fn judged_by(bundle: &StudyBundle, exp: &Experiment) -> (String, String) {
+    let has = |k: &str| exp.runs.iter().any(|r| r.status == RunStatus::Done && r.final_metrics.contains_key(k));
+    let own = exp.primary_metric.trim();
+    if !own.is_empty() {
+        return (own.into(), exp.primary_unit.trim().into());
+    }
+    let shared = bundle.experiments.iter().find(|e| has(e.primary_metric.trim()));
+    let key = shared.map(|e| e.primary_metric.trim().to_string()).or_else(|| {
+        exp.runs.iter().filter(|r| r.status == RunStatus::Done).find_map(|r| r.final_metrics.keys().next().cloned())
+    });
+    let key = key.unwrap_or_default();
+    let unit = unit_of(bundle, &key);
+    (key, unit)
+}
+
+/// The unit somebody gave this metric; empty when nobody did (never guessed).
+fn unit_of(bundle: &StudyBundle, metric: &str) -> String {
+    bundle.experiments.iter().find(|e| e.primary_metric.trim() == metric && !e.primary_unit.trim().is_empty()).map(|e| e.primary_unit.trim().to_string()).unwrap_or_default()
+}
+
+/// Every metric of every experiment in one table. An experiment's `result` holds one metric only:
+/// without this table the others never reached the paper, and nothing said so.
+fn all_results(bundle: &StudyBundle) -> Option<TableSpec> {
+    let done = || bundle.experiments.iter().flat_map(|e| &e.runs).filter(|r| r.status == RunStatus::Done);
+    let mut keys: Vec<String> = Vec::new();
+    let first = bundle.experiments.iter().map(|e| judged_by(bundle, e).0).filter(|k| !k.is_empty());
+    for k in first.chain(done().flat_map(|r| r.final_metrics.keys().cloned())) {
+        if !keys.contains(&k) && done().any(|r| r.final_metrics.contains_key(&k)) {
+            keys.push(k);
+        }
+    }
+    let base = bundle.experiments.first().map_or(2, |e| e.decimals);
+    let metric_columns: Vec<_> = keys
+        .into_iter()
+        .map(|k| {
+            let vals: Vec<f64> = done().filter_map(|r| r.final_metrics.get(&k).copied()).collect();
+            MetricColumnSpec { header: k.clone(), unit: unit_of(bundle, &k), decimals: enough_decimals(base, &vals), show_sd: true, metric_key: k }
+        })
+        .collect();
+    (!metric_columns.is_empty()).then(|| TableSpec {
+        id: "all".into(),
+        caption: "Results".into(),
+        note: String::new(),
+        exp_ids: bundle.experiments.iter().map(|e| e.id.clone()).collect(),
+        metric_columns,
+    })
+}
+
 /// Export a `StudyBundle` into a strictly validated L-Paper `.lore.json` record.
 pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
     if bundle.experiments.is_empty() {
@@ -91,32 +142,33 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
         let new_id = format!("E{}", idx + 1);
         id_map.insert(exp.id.clone(), new_id.clone());
 
+        let (metric, unit) = judged_by(bundle, exp);
         let done_vals: Vec<f64> = exp
             .runs
             .iter()
             .filter(|r| r.status == RunStatus::Done)
-            .filter_map(|r| r.final_metrics.get(&exp.primary_metric).copied())
+            .filter_map(|r| r.final_metrics.get(&metric).copied())
             .collect();
 
         let result = if let Some(manual) = exp.manual_result.as_deref().filter(|s| !s.trim().is_empty()) {
             manual.trim().to_string()
-        } else if let Some(sum) = summarize_values(&exp.primary_metric, &done_vals, exp.decimals) {
-            if exp.primary_unit.is_empty() {
+        } else if let Some(sum) = summarize_values(&metric, &done_vals, exp.decimals) {
+            if unit.is_empty() {
                 sum.formatted_mean_sd
-            } else if exp.primary_unit == "%" {
+            } else if unit == "%" {
                 format!("{}%", sum.formatted_mean_sd)
             } else {
-                format!("{} {}", sum.formatted_mean_sd, exp.primary_unit)
+                format!("{} {unit}", sum.formatted_mean_sd)
             }
         } else {
             pending_count += 1;
             "?".to_string()
         };
 
-        let metrics = if exp.primary_unit.is_empty() {
-            exp.primary_metric.clone()
+        let metrics = if unit.is_empty() {
+            metric
         } else {
-            format!("{} ({})", exp.primary_metric, exp.primary_unit)
+            format!("{metric} ({unit})")
         };
 
         let git_shas: Vec<String> = exp
@@ -201,7 +253,8 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
     // Tables: deterministic computation from StudyBundle TableSpecs
     let mut tables = Vec::new();
     let mut used_captions = BTreeSet::new();
-    for spec in &bundle.tables {
+    let own = if bundle.tables.is_empty() { all_results(bundle).into_iter().collect() } else { bundle.tables.clone() };
+    for spec in &own {
         if spec.caption.trim().is_empty() || spec.metric_columns.is_empty() {
             continue;
         }
@@ -255,9 +308,8 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
                     } else {
                         fmt_fixed(sum.mean, col.decimals)
                     }
-                } else if matches!(exp.status, RunStatus::Planned | RunStatus::Running)
-                    && done_runs.is_empty()
-                {
+                } else if done_runs.is_empty() {
+                    // planned, running, failed or stopped: no result yet, the same 「?」 as in `result`
                     "?".to_string()
                 } else {
                     "—".to_string()
@@ -365,5 +417,29 @@ mod tests {
         assert!(!exported.record.tables.is_empty());
         assert_eq!(exported.record.tables[0].rows[2].last().unwrap(), "?");
         validate_lore_record(&exported.record).unwrap();
+    }
+
+    #[test]
+    fn every_number_leaves_with_its_sign_and_unit() {
+        let mut b = sample_study_bundle();
+        b.tables.clear();
+        let run = b.experiments[0].runs[0].clone();
+        let mut set = |i: usize, metric: &str, unit: &str, status: RunStatus, vals: &[[f64; 3]]| {
+            let e = &mut b.experiments[i];
+            (e.primary_metric, e.primary_unit, e.manual_result, e.status) = (metric.into(), unit.into(), None, status);
+            e.runs = vals.iter().map(|v| crate::types::RunRecord { status: RunStatus::Done, final_metrics: [("success", v[0]), ("bias", v[1]), ("tiny", v[2])].map(|(k, x)| (k.to_string(), x)).into(), ..run.clone() }).collect();
+        };
+        set(0, "", "", RunStatus::Done, &[[61.2, -0.11, 0.0012], [60.8, -0.13, 0.0014]]); // 主指標 left empty
+        set(1, "success", "%", RunStatus::Done, &[[88.9, 0.02, 0.0009]]);
+        set(2, "success", "%", RunStatus::Failed, &[]);
+        let x = export_study(&b).unwrap();
+        let r = &x.record;
+        assert_eq!((r.experiments[0].metrics.as_str(), r.experiments[0].result.as_str()), ("success (%)", "61.00 ± 0.28%"));
+        assert_eq!((r.experiments[1].result.as_str(), r.experiments[2].result.as_str(), x.pending_count), ("88.90%", "?", b.experiments.len() - 2));
+        let t = &r.tables[0];
+        assert_eq!(t.columns, ["Experiment", "Change", "success (%)", "bias", "tiny"]);
+        assert_eq!(t.rows[0][2..], ["61.00 ± 0.28", "-0.12 ± 0.01", "0.00130 ± 0.00014"]);
+        assert_eq!(t.rows[1][3..], ["0.02", "0.00090"]);
+        assert_eq!(t.rows[2][2..], ["?", "?", "?"]);
     }
 }
