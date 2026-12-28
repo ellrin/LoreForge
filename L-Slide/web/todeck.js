@@ -854,6 +854,7 @@ const TDJ = (() => {
       J.id = null;
       J.snap = null;
       syncPill();
+      if (document.body.classList.contains("at-home")) showHome();   // the new deck under 最近
       LoreShell.toast("論文報告已完成", { action: { label: "打開簡報", run: () => openReport(deck) }, ms: 10000 });
     } else if (snap.state === "failed" && J.live) {
       J.live = false;

@@ -270,7 +270,8 @@ async fn list(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>)
     let out: Vec<Value> = js
         .list()
         .iter()
-        .filter(|j| !unfinished || matches!(j.status().as_str(), jobs::status::INTERRUPTED | jobs::status::STOPPED | jobs::status::FAILED | jobs::status::REVIEW))
+        // a running one too: left out, the home showed nothing of a deck being made and it was started twice
+        .filter(|j| !unfinished || j.status() != jobs::status::DONE)
         .map(|j| js.view(j))
         .collect();
     Json(json!({ "jobs": out })).into_response()

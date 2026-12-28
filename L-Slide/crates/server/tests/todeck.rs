@@ -700,6 +700,9 @@ async fn a_job_waits_for_the_review_and_applies_it() {
     let (st, v, _) = call(&app, "POST", "/api/todeck", Some(body), Some("http://127.0.0.1:7878")).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let id = v["job"].as_str().unwrap().to_string();
+    // a running job is listed: the home shows that a deck is being made
+    let (_, l, _) = call(&app, "GET", "/api/todeck/jobs?unfinished=1", None, None).await;
+    assert_eq!(l["jobs"][0]["id"], id.as_str());
     let v = job_until(&app, &id, "review", |v| v["state"] == "review").await;
     assert_eq!(v["step"], 6);
     // 語氣: the author's own lines reach the outline prompt (never footers, marks, presenter
