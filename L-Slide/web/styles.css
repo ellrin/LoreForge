@@ -241,6 +241,8 @@ dialog textarea { min-height: 80px; font: 13px var(--mono); }
 .tile:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--line-strong); }
 .tile:hover:not(:disabled) svg.i { color: var(--accent-text); }
 .tile:disabled { opacity: .35; cursor: default; }
+.tile.first { border-color: var(--accent-text); }
+.tile.first svg.i { color: var(--accent-text); }
 .tile.over { border: 1.5px dashed var(--accent-text); background: var(--accent-soft); }
 .recent { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
 .deck-card { display: flex; flex-direction: column; gap: 6px; padding: 0; background: none; border: 0; text-align: left; color: var(--text); min-width: 0; }

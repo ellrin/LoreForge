@@ -2866,6 +2866,7 @@ async function drawCover(frame) {
 function wireHome() {
   $("#tileNew").onclick = openNewDeck;
   const tile = $("#tileImport");
+  tile.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } });
   // desktop: the native dialog gives the real path, so the file is edited where it lives
   tile.addEventListener("click", (e) => { if (S.info?.shell === "desktop" && e.target !== $("#impFile")) { e.preventDefault(); openFile(); } });
   $("#impFile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importPptx(f); };
@@ -2877,9 +2878,11 @@ function wireHome() {
   $("#newForm").onsubmit = async (e) => {
     e.preventDefault();
     const style = $("#baseList input:checked")?.value;
-    if (!style) return;
+    const go = $("#newBtn");
+    if (!style || go.disabled) return;
+    go.disabled = true;                          // a second click made a second deck
     const name = $("#newName").value.trim() || `簡報 ${shortDate(Date.now() / 1000).replace(":", "")}`;
-    try { const r = await api("/api/decks", { body: { name, style } }); openByName(r.name); } catch (x) { toast(x.message, true); }
+    try { const r = await api("/api/decks", { body: { name, style } }); openByName(r.name); } catch (x) { toast(x.message, true); } finally { go.disabled = false; }
   };
   $$("dialog .close").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
 }
@@ -3299,12 +3302,21 @@ function wire() {
   $("#insComp").onclick = (e) => openComponentMenu(e.currentTarget);
   $("#actReveal").onclick = () => openReveal();
   // notes belong to the slide that was current when the field got focus
-  let notesUid = null;
+  let notesUid = null, notesTimer = null;
   $("#notes").addEventListener("focus", () => (notesUid = S.cur));
-  $("#notes").addEventListener("change", (e) => {
-    const uid = notesUid ?? S.cur;
-    const sl = S.deck?.slides.find((x) => x.uid === uid);
-    if (sl && e.target.value !== (sl.notes ?? "")) commit([{ op: "set_slide", slide: uid, path: "/notes", value: e.target.value }], "講者備註");
+  const notesOps = () => {
+    clearTimeout(notesTimer);
+    const uid = notesUid ?? S.cur, value = $("#notes").value, sl = S.deck?.slides.find((x) => x.uid === uid);
+    return sl && value !== (sl.notes ?? "") ? [{ op: "set_slide", slide: uid, path: "/notes", value }] : [];
+  };
+  const saveNotes = () => commit(notesOps(), "講者備註");
+  $("#notes").addEventListener("change", saveNotes);
+  // saved while he types: waiting for the field to be left lost the whole note on a reload
+  $("#notes").addEventListener("input", () => { clearTimeout(notesTimer); notesTimer = setTimeout(saveNotes, 700); });
+  addEventListener("pagehide", () => {
+    if (!notesUid || !S.name) return;
+    const ops = notesOps();
+    if (ops.length) navigator.sendBeacon?.(deckApi("/ops"), new Blob([JSON.stringify({ ops, label: "講者備註" })], { type: "application/json" }));
   });
   $("#notes").addEventListener("blur", () => setTimeout(() => (notesUid = null), 0));
   wireSorter();

@@ -1015,7 +1015,6 @@ function openReveal() {
   const sl = slide();
   if (!sl) return;
   S.reveal = { uid: sl.uid, steps: [], mode: "ghost", future: "ghost", agenda: null };
-  togglePanel("side", true);
   renderSide();
 }
 function agendaCount(o) {
