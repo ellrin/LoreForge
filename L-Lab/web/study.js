@@ -53,10 +53,13 @@ window.LabStudy = (L) => {
   function blockHtml(b, i) {
     const acts = { experiments: `<button type="button" class="ghost" data-go="experiments">明細 ›</button><button type="button" class="btn small" data-export>${ic("download")}<span>匯出論文</span></button><button type="button" class="btn small primary" data-new-exp>${ic("plus")}<span>新實驗</span></button>`, timeline: `<button type="button" class="btn small" data-step>${ic("plus")}<span>記一筆</span></button>`, notes: state.editingNotes ? "" : `<button type="button" class="btn small" id="stEditNotes">${ic("pen")}<span>編輯</span></button>`, data: `<button type="button" class="ghost" data-go="datasets">明細 ›</button>` }[b.kind] || "";
     const body = b.kind === "experiments" ? expsBlock() : b.kind === "timeline" ? timeBlock() : b.kind === "notes" ? L.notesHtml() : fieldsBlock(b);
-    return `<section class="blk${b.wide ? " wide" : ""}${b.state === "asked" ? " asked" : ""}${b.kind === "experiments" ? " accent-top" : ""}" data-block="${esc(b.id)}"><div class="blk-head"><span class="blk-label"><span class="n">${String(i + 1).padStart(2, "0")}</span><span>${esc(b.title)}</span>${b.state === "draft" ? `<span class="pill warn">待確認</span>` : ""}</span><div class="blk-acts">${acts}<button type="button" class="ico tiny" data-more="${esc(b.id)}" aria-label="${esc(b.title)}的選項">${ic("more")}</button></div></div>${body}</section>`;
+    return `<section class="blk${b.wide ? " wide" : ""}${b.state === "asked" ? " asked" : ""}${b.kind === "experiments" ? " accent-top" : ""}" data-block="${esc(b.id)}"><div class="blk-head"><span class="blk-label"><span class="n">${String(i + 1).padStart(2, "0")}</span><span>${esc(b.title)}</span>${b.state === "draft" ? `<span class="pill warn">${b.beside ? "新版待確認" : "待確認"}</span>` : ""}</span><div class="blk-acts">${acts}<button type="button" class="ico tiny" data-more="${esc(b.id)}" aria-label="${esc(b.title)}的選項">${ic("more")}</button></div></div>${body}</section>`;
   }
 
   async function saveBlocks(blocks) {
+    // an agent may have added or filled a block since this page read them: what was not touched here stays as it is there
+    const seen = new Map(bundle().blocks.map((b) => [b.id, b])), now = (await api.study(state.activeStudyId)).bundle.blocks, live = new Map(now.map((b) => [b.id, b]));
+    blocks = [...blocks.map((b) => (b === seen.get(b.id) && live.get(b.id)) || b), ...now.filter((b) => !seen.has(b.id))];
     await api.putBlocks(state.activeStudyId, blocks);
     await reload();
     L.renderMain();
@@ -194,11 +197,18 @@ window.LabStudy = (L) => {
     on("[data-more]", (el, e) => blockMenu(e, el.dataset.more));
     on("[data-edit]", (el) => editBlock(b.blocks.find((x) => x.id === el.dataset.edit)));
     on("[data-ask]", (el) => askAgent(b.blocks.find((x) => x.id === el.dataset.ask)));
-    on("[data-keep]", (el) => change(el.dataset.keep, (x) => ({ ...x, state: "" })));
+    on("[data-keep]", (el) => {
+      const x = b.blocks.find((y) => y.id === el.dataset.keep), was = b.blocks.find((y) => y.id === x.beside);
+      if (!was) return change(x.id, (y) => ({ ...y, state: "", beside: undefined }));
+      // a new version of a block that was confirmed: it takes that one's place, never a second one of the same name
+      const names = x.fields.map((f) => f.label);
+      const fields = [...was.fields.filter((f) => !names.includes(f.label)), ...x.fields];
+      saveBlocks(b.blocks.filter((y) => y !== x).map((y) => (y === was ? { ...was, fields } : y))).catch(say);
+    });
     on("[data-drop]", (el) => {
       const x = b.blocks.find((y) => y.id === el.dataset.drop);
       // a built-in block goes back to empty; one an agent added goes away
-      if (x.kind !== "custom") change(x.id, (y) => ({ ...y, state: "", fields: y.fields.map((f) => ({ ...f, value: "" })) }));
+      if (x.kind !== "custom" && !x.beside) change(x.id, (y) => ({ ...y, state: "", fields: y.fields.map((f) => ({ ...f, value: "" })) }));
       else saveBlocks(b.blocks.filter((y) => y.id !== x.id)).catch(say);
     });
     $("#addBlock", main).onclick = () => editBlock(null);
@@ -299,7 +309,7 @@ window.LabStudy = (L) => {
 
   // ── dock: agent and terminals ──────────────────────────────
   const dock = { open: keep("dock") !== false, h: keep("dockH") || 260, tab: "agent", ask: "", chat: null, chatOf: "", clis: null, clisOf: "", models: {}, usage: {}, terms: [], xt: {}, pick: keep("pick") || {}, poll: 0 };
-  const KIND = { claude: "Claude Code", codex: "Codex", agy: "agy" }, EFF = { none: "無", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" }, SAFE = { plan_read_only: "只看不改", workspace_edit: "可改檔案" };
+  const KIND = { claude: "Claude Code", codex: "Codex", agy: "agy" }, EFF = { none: "無", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" }, SAFE = { plan_read_only: "只看不改", workspace_edit: "可改檔案", full_with_confirm: "可執行指令" };
   const pick = () => { const all = dock.clis || [], ok = all.filter((c) => c.there && KIND[c.id]); const p = dock.pick[state.activeHostId] || {}; return { kind: ok.some((c) => c.id === p.kind) ? p.kind : ok[0]?.id || "", model: p.model || "", effort: p.effort || "", safety: p.safety || "workspace_edit" }; };
   const setPick = (x) => { dock.pick[state.activeHostId] = { ...pick(), ...x }; keep("pick", dock.pick); paintDock(); };
   const last = () => dock.chat?.turns?.at(-1);
@@ -357,7 +367,7 @@ window.LabStudy = (L) => {
       const t = await api.chatSend(s.id, { host_id: state.activeHostId, ...p, prompt: text, block_id: block });
       dock.chat = dock.chat && !dock.chat.err ? dock.chat : { turns: [] };
       dock.chat.turns.push(t); dock.ask = "";
-      if (block) await saveBlocks(bundle().blocks.map((b) => (b.id === block && !b.state && empty(b) ? { ...b, state: "asked" } : b)));
+      if (block) { await reload(); L.renderMain(); } // the server marks the block as asked
       paintDock(); watchChat();
     } catch (e) { say(e); $("#chatGo") && ($("#chatGo").disabled = false); }
   }
@@ -434,7 +444,7 @@ window.LabStudy = (L) => {
       // Enter while a Chinese input method is choosing a word is not a send
       box.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if ($("#chatGo")) send(); } };
       $("#chatForm").onsubmit = (e) => { e.preventDefault(); send(); };
-      if ($("#chatStop")) $("#chatStop").onclick = async () => { try { await api.chatStop(s.id, last().id); dock.chat = await api.chat(s.id); paintDock(); } catch (e) { say(e); } };
+      if ($("#chatStop")) $("#chatStop").onclick = async () => { const id = last().id; try { await api.chatStop(s.id, id); } catch (e) { say(e); if (!(await LoreShell.ask($("#chatStop"), ["不等這一句了？它可能還在主機上跑。"], [{ label: "繼續等", value: false }, { label: "不等了", value: true, primary: true }]))) return; try { await api.chatStop(s.id, id, true); } catch (x) { return say(x); } } dock.chat = await api.chat(s.id).catch(() => dock.chat); paintDock(); };
     } else if (body) { const x = attach(dock.tab); body.append(x.el); requestAnimationFrame(x.start); const g = L.gpu(); if (g) $("#dockPick").innerHTML = g; }
     el.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { dock.tab = b.dataset.t; dock.open = true; keep("dock", true); paintDock(); }));
     el.querySelectorAll("[data-tx]").forEach((b) => (b.onclick = async () => { const id = b.dataset.tx; try { await api.termClose(id); } catch (e) { return say(e); } const x = dock.xt[id]; delete dock.xt[id]; x?.ws?.close(); x?.term.dispose(); dock.terms = dock.terms.filter((t) => t.id !== id); paintDock(); }));

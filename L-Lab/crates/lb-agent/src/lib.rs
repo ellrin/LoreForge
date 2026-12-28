@@ -2,6 +2,8 @@
 //! GitHub and the three coding CLI agents (`agy`, `codex`, `claude`) on both
 //! the local Mac and remote GPU servers.
 
+pub mod chat;
+
 use async_trait::async_trait;
 use lb_core::traits::{AgentBackend, HostBackend};
 use lb_core::types::*;

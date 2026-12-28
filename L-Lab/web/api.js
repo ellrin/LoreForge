@@ -95,7 +95,7 @@ window.LabApi = (() => {
     fromCouncil: (meeting_id, name) => req("POST", "/api/studies/from-council", { meeting_id, name }),
     chat: (sid) => req("GET", `/api/studies/${encodeURIComponent(sid)}/chat`),
     chatSend: (sid, body) => req("POST", `/api/studies/${encodeURIComponent(sid)}/chat`, body),
-    chatStop: (sid, tid) => req("POST", `/api/studies/${encodeURIComponent(sid)}/chat/${encodeURIComponent(tid)}/stop`),
+    chatStop: (sid, tid, giveUp) => req("POST", `/api/studies/${encodeURIComponent(sid)}/chat/${encodeURIComponent(tid)}/stop${giveUp ? "?give_up=true" : ""}`),
     agentModels: (hid, kind) => req("GET", `/api/hosts/${encodeURIComponent(hid)}/agents/${kind}/models`),
     agentUsage: (hid, kind) => req("GET", `/api/hosts/${encodeURIComponent(hid)}/agents/${kind}/usage`),
     clis: (hid) => req("GET", `/api/hosts/${encodeURIComponent(hid)}/clis`),

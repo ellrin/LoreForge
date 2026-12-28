@@ -1055,7 +1055,7 @@ async fn studies_create(State(s): State<Shared>, Json(req): Json<CreateStudyReq>
 
 async fn studies_get(State(s): State<Shared>, AxPath(sid): AxPath<String>) -> Res<Value> {
     let mut bundle = s.store.load_study(&sid)?;
-    known_size(&s, &mut bundle)?;
+    show_size(&s, &mut bundle)?;
     let stats = summarize_study(&bundle, None);
     let host_id = bundle
         .study
@@ -1410,6 +1410,11 @@ async fn study_put_blocks(
     let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     bundle.blocks = blocks;
+    // the page sends back the count it was shown: kept, it would no longer follow the datasets
+    let size = known_size(&s, &bundle.study)?;
+    for f in bundle.blocks.iter_mut().filter(|b| b.kind == "data").flat_map(|b| &mut b.fields).filter(|f| f.label == "數量" && f.value == size) {
+        f.value.clear();
+    }
     bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
     s.store.save_study(&bundle)?;
     Ok(Json(bundle.blocks))
@@ -1467,16 +1472,21 @@ pub fn quit() {
 
 /// 數量 of the data block from the datasets that are registered, when nobody typed one: without it the
 /// paper got 999 for a number L-Lab knows. Shown and exported, never saved.
-fn known_size(s: &Shared, bundle: &mut StudyBundle) -> Result<(), ApiError> {
-    let bound: std::collections::BTreeSet<&String> = bundle.study.dataset_bindings.values().collect();
+fn known_size(s: &Shared, study: &Study) -> Result<String, ApiError> {
+    let bound: std::collections::BTreeSet<&String> = study.dataset_bindings.values().collect();
     let (all, places) = (s.store.list_datasets()?, s.store.list_locations()?);
     let sizes: Vec<String> = all
         .iter()
         .filter(|d| bound.contains(&d.id))
         .filter_map(|d| Some(format!("{} {} 檔", d.name, grouped(places.iter().filter(|l| l.dataset_id == d.id).filter_map(|l| l.file_count).max()?))))
         .collect();
+    Ok(sizes.join("、"))
+}
+
+fn show_size(s: &Shared, bundle: &mut StudyBundle) -> Result<(), ApiError> {
+    let size = known_size(s, &bundle.study)?;
     if let Some(f) = bundle.blocks.iter_mut().filter(|b| b.kind == "data" && b.state.is_empty()).flat_map(|b| &mut b.fields).find(|f| f.label == "數量" && f.value.trim().is_empty()) {
-        f.value = sizes.join("、");
+        f.value = size;
     }
     Ok(())
 }
@@ -1507,7 +1517,7 @@ async fn study_export_lore_json(
     AxPath(sid): AxPath<String>,
 ) -> Res<lb_core::lore_json::LoreExportBundle> {
     let mut bundle = s.store.load_study(&sid)?;
-    known_size(&s, &mut bundle)?;
+    show_size(&s, &mut bundle)?;
     let exported = export_study(&bundle).map_err(ApiError::bad)?;
     Ok(Json(exported))
 }
@@ -2060,6 +2070,27 @@ mod tests {
         let back = serde_json::to_value(store.load_study("s1").unwrap()).unwrap();
         assert_eq!((&back["blocks"][0]["chart"]["kind"], &back["blocks"][0]["fields"][0]["unit"]), (&json!("bar"), &json!("h")));
         assert_eq!(back["timeline"].as_array().unwrap().last().unwrap()["later"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn a_count_from_the_datasets_is_shown_and_never_written_down() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mock_state(None, d.path().join("p"), d.path().join("l"), d.path().join("w"), None).unwrap();
+        let app = router(s.clone());
+        let sid = s.store.list_studies().unwrap()[0].id.clone();
+        let stored = |s: &Shared| s.store.load_study(&sid).unwrap().blocks.iter().find(|b| b.kind == "data").unwrap().fields.iter().find(|f| f.label == "數量").unwrap().value.clone();
+        assert_eq!(stored(&s), "");
+        let (_, seen) = json_req(&app, "GET", &format!("/api/studies/{sid}"), None).await;
+        let blocks = seen["bundle"]["blocks"].clone();
+        assert!(blocks.to_string().contains("12,480 檔"), "{blocks}");
+        let (st, _) = json_req(&app, "PUT", &format!("/api/studies/{sid}/blocks"), Some(blocks.clone())).await;
+        assert_eq!((st, stored(&s).as_str()), (StatusCode::OK, ""));
+        // what the author typed stays
+        let typed: Value = serde_json::from_str(&blocks.to_string().replace("合成影像基準集 12,480 檔、外部泛化測試集 3,600 檔", "一萬張")).unwrap();
+        json_req(&app, "PUT", &format!("/api/studies/{sid}/blocks"), Some(typed)).await;
+        assert_eq!(stored(&s), "一萬張");
+        let (st, t) = json_req(&app, "PUT", &format!("/api/studies/{sid}/timeline/2"), Some(json!({ "why": " 顯示記憶體不夠 " }))).await;
+        assert_eq!((st, t["why"].as_str()), (StatusCode::OK, Some("顯示記憶體不夠")));
     }
 
     #[tokio::test]
