@@ -131,3 +131,10 @@ async fn the_picked_ones_come_into_the_library_and_the_rest_say_why() {
     let (_, v) = t.post("/fetch", json!({})).await;
     assert_eq!((v["added"].as_array().map(Vec::len), t.http.urls().iter().filter(|u| u.contains("one.pdf")).count()), (Some(0), before));
 }
+
+#[tokio::test]
+async fn a_source_that_asks_for_a_rest_is_asked_once() {
+    let t = T::new(MockHttp::new().on("api.openalex.org", Web::status(429, ""))).await;
+    let (st, _) = t.post("/find", json!({})).await;
+    assert_eq!((st, t.http.urls().len()), (StatusCode::BAD_GATEWAY, 1), "two keywords, one request");
+}

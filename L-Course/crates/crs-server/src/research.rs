@@ -25,6 +25,7 @@ use axum::routing::post;
 use axum::{Extension, Json, Router};
 use chrono::Local;
 use crs_core::CourseSyllabus;
+use crs_core::frontier::Paper;
 use lore_chron::research::{Known, Link, Research, Stage, Topic};
 use lore_chron::research_http::{At, Fail};
 use serde_json::{Value, json};
@@ -49,13 +50,14 @@ async fn course(State(st): State<AppState>, Extension(at): Extension<At>, Path(p
     }
     courses::can_outline(&st).await.map_err(shown)?;
 
-    let q = match view.keywords.iter().take(4).cloned().collect::<Vec<_>>().join(" ") {
+    let words: Vec<String> = view.keywords.iter().take(4).cloned().collect();
+    let q = match words.join(" ") {
         k if !k.is_empty() => k,
         _ if view.question.trim().is_empty() => return Err(Fail(StatusCode::BAD_REQUEST, "研究還沒有關鍵字。先在 L-Chron 寫下研究問題".into())),
         _ => courses::in_english(&st, view.question.trim()).await.map_err(shown)?,
     };
     let (mut used, mut sources) = (vec![], vec![]);
-    for p in courses::reviews(&st, &q, &q).await.map_err(shown)? {
+    for p in reviews(&st, &q, &words).await? {
         if let Some((text, _)) = papers::text_of(&st, &p).await {
             used.push(p);
             sources.push(text);
@@ -72,6 +74,36 @@ async fn course(State(st): State<AppState>, Extension(at): Extension<At>, Path(p
     let terms: Vec<&str> = wanted.iter().map(|t| t.term.as_str()).collect();
     let uncovered: Vec<&str> = terms.iter().copied().filter(|t| !teaches(&syllabus, t)).collect();
     Ok(Json(json!({ "syllabus": syllabus, "searchWords": words, "papers": used, "research": pid, "terms": terms, "uncovered": uncovered })))
+}
+
+/// The reviews of all the search words together, else of each alone, taken in turn: a new idea has
+/// no review of its own, only of its parts.
+async fn reviews(st: &AppState, q: &str, words: &[String]) -> Result<Vec<Paper>, Fail> {
+    match courses::reviews(st, q, q).await {
+        Err(f) if f.0 == StatusCode::NOT_FOUND => (),
+        r => return r.map_err(shown),
+    }
+    let mut each = vec![];
+    for w in words.iter().filter(|_| words.len() > 1) {
+        match courses::reviews(st, w, w).await {
+            Ok(v) => each.push(v.into_iter()),
+            Err(f) if f.0 == StatusCode::NOT_FOUND => (),
+            Err(f) => return Err(shown(f)),
+        }
+    }
+    let mut out: Vec<Paper> = vec![];
+    while !each.is_empty() {
+        each.retain_mut(|v| match v.next() {
+            Some(p) => {
+                if !out.iter().any(|x| x.id == p.id) {
+                    out.push(p);
+                }
+                true
+            }
+            None => false,
+        });
+    }
+    if out.is_empty() { Err(Fail(StatusCode::NOT_FOUND, "找不到回顧論文。到 L-Chron 換一個搜尋用的字".into())) } else { Ok(out) }
 }
 
 fn shown(f: papers::Fail) -> Fail {

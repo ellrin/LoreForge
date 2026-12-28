@@ -388,9 +388,15 @@ impl Client {
     /// Every configured source, de-duplicated. A source that fails is listed in `errors`; once
     /// one source is offline the others are not tried (no network is no network).
     pub async fn search(&self, query: &str, limit: usize) -> Found {
+        self.search_without(&[], query, limit).await
+    }
+
+    /// [`Self::search`], leaving out sources that just asked for a rest: with many queries each one
+    /// waited out the same refusal again (50 s for three search words).
+    pub async fn search_without(&self, resting: &[Source], query: &str, limit: usize) -> Found {
         let mut found = Found::default();
         let mut all = Vec::new();
-        for &src in &self.cfg.sources {
+        for &src in self.cfg.sources.iter().filter(|s| !resting.contains(s)) {
             if found.errors.iter().any(|(_, e)| e.is_offline()) {
                 found.errors.push((src, Error::Offline("skipped".into())));
                 continue;

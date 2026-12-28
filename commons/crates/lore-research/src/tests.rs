@@ -416,3 +416,11 @@ async fn venue_client_calls_and_copy_download() {
     assert!(matches!(c.download_copy(&closed, dir.path()).await, Err(Error::NotOpenAccess)));
     assert!(!m.urls().iter().any(|u| u.contains("closed")));
 }
+
+#[tokio::test]
+async fn a_resting_source_is_left_out() {
+    let (c, log) = client(MockHttp::new().on("api.openalex.org", Response::ok(OA_SEARCH)).on("export.arxiv.org", Response::ok(AX_SEARCH)));
+    let f = c.search_without(&[Source::SemanticScholar], "demo", 5).await;
+    assert!(f.errors.is_empty() && !f.records.is_empty());
+    assert!(log.urls().iter().all(|u| !u.contains("semanticscholar")));
+}

@@ -103,11 +103,14 @@ async fn find(State(s): State<Shared>, Extension(at): Extension<At>, Path(pid): 
     }
     let per_query = b.per_query.unwrap_or(25).clamp(1, 50);
     let client = finder(&s)?;
-    let (mut all, mut notes, mut failed, mut answered) = (vec![], Vec::<String>::new(), vec![], false);
+    let (mut all, mut notes, mut failed, mut resting, mut answered) = (vec![], Vec::<String>::new(), vec![], vec![], false);
     for q in &queries {
-        let got = client.search(q, per_query).await;
-        answered |= got.errors.len() < client.config().sources.len();
+        let got = client.search_without(&resting, q, per_query).await;
+        answered |= got.errors.len() + resting.len() < client.config().sources.len();
         for (source, e) in got.errors {
+            if matches!(e, Error::RateLimited(_) | Error::Quota(..)) {
+                resting.push(source);
+            }
             if !failed.contains(&source) {
                 failed.push(source);
                 let (label, e) = (source.label(), e.to_string());
