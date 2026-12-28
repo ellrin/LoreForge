@@ -1260,6 +1260,7 @@ impl Inner {
             }
             let mut hands = Vec::new();
             let mut late: Vec<String> = Vec::new();
+            let mut failed: Vec<(SeatId, String)> = Vec::new();
             // seats that answered 「要查：<問題>」: the answer is a fact their 參考資料 lacks, so they promise to look it up
             let mut lookups: Vec<(Seat, String)> = Vec::new();
             for ((seat, _), answer) in asked.iter().zip(answers) {
@@ -1270,10 +1271,12 @@ impl Inner {
                     Some(Ok(Err(e))) => {
                         passes_only = false;
                         m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name));
+                        failed.push((seat.id.clone(), e.to_string()));
                     }
                     Some(Err(_)) => {
                         passes_only = false;
                         m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.waits.hand.as_secs()));
+                        failed.push((seat.id.clone(), format!("想了超過 {} 秒", me.waits.hand.as_secs())));
                     }
                     None => {
                         passes_only = false;
@@ -1300,6 +1303,12 @@ impl Inner {
                 return;
             }
             g.round_task = None;
+            // nobody could answer at all: with the reason only among the warnings, the room looked as if it had not heard him
+            if failed.len() == asked.len() && let Some((_, why)) = failed.pop() {
+                // the last engine's reason fits the box; the whole chain is among the warnings
+                let why = why.rsplit("也失敗：").next().unwrap_or(&why);
+                me.emit(&m.id, Event::Error { seat: None, message: format!("這次沒有人能回答：{why}"), action: "再說一次，或到設定換模型".into() });
+            }
             if let Some((seat, question)) = promised {
                 me.promise(&m, &seat, &question);
             }
@@ -3466,6 +3475,29 @@ mod tests {
         c.settled().await;
         assert_eq!(fed(&f).last(), Some(&TurnEvent::Failed { seat: "expert-2".into() }));
         assert_eq!((errors(&f).len(), f.store.log(M).unwrap().len()), (1, 10));
+    }
+
+    /// The model was out of quota: every seat failed to raise its hand and the page showed nothing at all.
+    #[tokio::test]
+    async fn when_no_seat_can_answer_the_author_is_told() {
+        struct Broken;
+        #[async_trait]
+        impl Speaker for Broken {
+            async fn hand(&self, _s: &Situation) -> Result<Option<String>> {
+                Err(Error::Unavailable("額度用完".into()))
+            }
+            async fn speak(&self, _s: &Situation, _on: OnPiece<'_>) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let f = Fakes::sample(10, 3_000);
+        let c = with_speaker(&f, Arc::new(Broken));
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into()] }]);
+        c.say(M, "相機要放哪裡？", None).await.unwrap();
+        c.settled().await;
+        let e = errors(&f);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].1.contains("沒有人能回答") && e[0].1.contains("額度用完"), "{e:?}");
     }
 
     // ── looking: the view, the stock, what a seat reads ─

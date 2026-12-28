@@ -15,7 +15,8 @@ pub enum LlmError {
     /// Could not reach the engine (offline, server down, timeout).
     #[error("無法連線到 {who}：{1}", who = who(.0))]
     Network(String, String),
-    #[error("{who} 回傳 {1}：{2}", who = who(.0))]
+    /// Status 0: a command line, which has none (「回傳 0」 told him nothing).
+    #[error("{who} {code}：{2}", who = who(.0), code = if *.1 == 0 { "沒有完成".to_string() } else { format!("回傳 {}", .1) })]
     Api(String, u16, String),
     /// `stop_reason: refusal` (after any server-side fallback).
     #[error("{who} 拒絕了這個請求（{1}）", who = who(.0))]
@@ -52,6 +53,7 @@ mod tests {
     fn an_error_names_the_engine_as_the_menu_does() {
         let e = LlmError::Parse("claude-subscription:claude-sonnet-5-5".into(), "x".into());
         assert_eq!(e.to_string(), "Claude Sonnet 的回覆不能用：x");
+        assert_eq!(LlmError::Api("Claude 訂閱".into(), 0, "額度用完".into()).to_string(), "Claude 訂閱 沒有完成：額度用完");
         assert!(LlmError::Truncated("mock".into()).to_string().starts_with("mock "));
     }
 }
