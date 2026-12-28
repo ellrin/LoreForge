@@ -42,7 +42,7 @@
   const labelOf = (d, id) => taskOf(d, id).label.replace(/^(L-[A-Z][a-z]+|寫書：|修稿精靈：|歸位：|流程圖：)\s*/, "") || id;
 
   // "current" and "selected" are the words of the file, not a model's name
-  const nameOf = (ref, d) => (/^local:current$/.test(ref) ? "本機" : /^claude:selected$/.test(ref) ? "Claude" : refShort(ref, d).replace(/^Gemini /, ""));
+  const nameOf = (ref, d) => (ref === "local:current" ? "本機" : ref === "claude:selected" ? "Claude" : ref === "agy:selected" ? "Antigravity" : refShort(ref, d).replace(/^Gemini /, ""));
   // the model a step uses, and the button to change it lying over the whole row
   function stepModel(s) {
     const d = engines.data, t = taskOf(d, s.id);
