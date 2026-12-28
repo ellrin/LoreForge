@@ -53,6 +53,11 @@ impl SharedKeys {
         self.old.iter().find_map(|s| s.get(None, account)).map(|(k, _)| (k, KeySource::Legacy))
     }
 
+    /// Is there a key, without reading it: reading makes macOS ask, and the settings waited for the answer.
+    pub fn has(&self, account: &Account) -> bool {
+        self.main.has(account) || self.old.iter().any(|s| s.has(account))
+    }
+
     /// Store (empty = remove) under the shared service.
     pub fn save(&self, k: &str, account: &Account) -> Result<KeySource, String> {
         self.main.save(k, account)
@@ -78,6 +83,7 @@ mod tests {
         keys.old[0].app_dir = Some(old.path().to_path_buf());
         keys.old[0].save("sk-ant-old-0000000000", &Account::Single).unwrap();
         assert_eq!(keys.get(None, &Account::Single).unwrap(), ("sk-ant-old-0000000000".into(), KeySource::Legacy));
+        assert!(keys.has(&Account::Single) && !keys.has(&Account::Nobody), "a key under an old service counts");
 
         keys.save("sk-ant-new-0000000000", &Account::Single).unwrap();
         assert_eq!(keys.get(None, &Account::Single).unwrap().0, "sk-ant-new-0000000000");

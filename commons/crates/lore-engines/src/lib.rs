@@ -625,7 +625,7 @@ impl Engines {
             Some(b) => b,
             None => {
                 let keys = self.keys.clone();
-                let b = tokio::task::spawn_blocking(move || keys.get(None, &Account::Single).is_some()).await.unwrap_or(false);
+                let b = tokio::task::spawn_blocking(move || keys.has(&Account::Single)).await.unwrap_or(false);
                 *self.api_known.lock().unwrap_or_else(|e| e.into_inner()) = Some(b);
                 b
             }

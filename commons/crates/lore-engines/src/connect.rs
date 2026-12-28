@@ -188,7 +188,7 @@ impl Engines {
             "claude" => {
                 let subscription = self.cc.get(&self.cli, false).await.ready;
                 let keys = self.keys.clone();
-                let api = tokio::task::spawn_blocking(move || keys.get(None, &Account::Single).is_some()).await.unwrap_or(false);
+                let api = tokio::task::spawn_blocking(move || keys.has(&Account::Single)).await.unwrap_or(false);
                 let via = match via {
                     Some("api") => Some(ClaudeVia::Api),
                     Some("subscription") => Some(ClaudeVia::Subscription),

@@ -105,6 +105,49 @@ impl KeyStore {
             .filter(|k| !k.trim().is_empty())
     }
 
+    /// Is a key stored? Reading the key itself makes macOS ask for permission in every app that has not
+    /// read it before, and the settings page stood empty until that window was answered (68 s once).
+    pub fn has(&self, account: &Account) -> bool {
+        if self.env_var.as_ref().and_then(|v| std::env::var(v).ok()).is_some_and(|k| !k.trim().is_empty()) {
+            return true;
+        }
+        let names = match account {
+            Account::Nobody => return false,
+            Account::Single => vec![self.account.clone()],
+            Account::User(w) if w.legacy => vec![self.account_name(w), self.account.clone()],
+            Account::User(w) => vec![self.account_name(w)],
+        };
+        let mut files: Vec<_> = self.file_for(account).into_iter().collect();
+        if names.len() > 1 {
+            files.extend(self.file_for(&Account::Single));
+        }
+        files.iter().any(|p| self.read_file(p).is_some()) || names.iter().any(|n| self.keychain_has(n))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn keychain_has(&self, account: &str) -> bool {
+        if !self.use_keychain || std::env::var_os("LOREFORGE_NO_KEYCHAIN").is_some_and(|v| !v.is_empty() && v != "0") {
+            return false;
+        }
+        let known = CACHED.try_lock().ok().and_then(|c| c.as_ref()?.get(&(self.service.clone(), account.to_string())).cloned());
+        if let Some(k) = known {
+            return k.is_some_and(|k| !k.trim().is_empty());
+        }
+        // without -g or -w it prints the item's attributes only: no key, no question
+        std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", &self.service, "-a", account])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn keychain_has(&self, account: &str) -> bool {
+        self.keychain_get(account).is_some()
+    }
+
     fn remember(&self, account: &str, k: Option<String>) {
         let mut c = CACHED.lock().unwrap_or_else(|e| e.into_inner());
         c.get_or_insert_with(HashMap::new).insert((self.service.clone(), account.to_string()), k);
@@ -269,6 +312,21 @@ mod tests {
 
     fn who(user: &str, legacy: bool) -> Account {
         Account::User(Who { workspace: "ws-1".into(), user: user.into(), legacy })
+    }
+
+    #[test]
+    fn has_says_what_get_would_find_without_the_keychain() {
+        let d = tempfile::tempdir().unwrap();
+        let mut k = KeyStore::anthropic("LoreForgeTestHas", Some(d.path().into()));
+        (k.use_keychain, k.env_var) = (false, None);
+        let who = |legacy| Account::User(Who { workspace: "w".into(), user: "ellrin".into(), legacy });
+        assert!(!k.has(&Account::Single) && !k.has(&Account::Nobody));
+        k.save("sk-ant-test", &Account::Single).unwrap();
+        for a in [Account::Single, Account::Nobody, who(true), who(false)] {
+            assert_eq!(k.has(&a), k.get(None, &a).is_some(), "{a:?}");
+        }
+        k.save("", &Account::Single).unwrap();
+        assert!(!k.has(&Account::Single));
     }
 
     #[test]
