@@ -1329,3 +1329,15 @@ async fn equations_crud_global_and_gemini_model_selection() {
         assert_eq!(task["agy"], true, "task {id} should allow Gemini (agy)");
     }
 }
+
+#[tokio::test]
+async fn a_paper_sent_with_its_title_keeps_it() {
+    let e = setup(&dead_url(), None);
+    let f = e.root.join(format!("{}.pdf", "ab".repeat(32)));
+    std::fs::write(&f, lr_core::synth::numbered_pdf(2, "P")).unwrap();
+    let (_, v, _) = call(&e.app, "POST", "/api/papers/import", Some(json!({ "path": f, "title": "Touch for robots" })), None).await;
+    assert_eq!(v["paper"]["title"], "Touch for robots", "not the hash the file is named by");
+    // one he has is not renamed
+    let (_, v, _) = call(&e.app, "POST", "/api/papers/import", Some(json!({ "path": f, "title": "Another" })), None).await;
+    assert_eq!((&v["new"], &v["paper"]["title"]), (&json!(false), &json!("Touch for robots")));
+}

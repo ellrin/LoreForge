@@ -477,7 +477,11 @@ impl Client {
             req.max_body = Some(self.cfg.max_pdf_bytes);
             match self.call(src, req).await {
                 Ok(Some(r)) => match save_pdf(&r.body, dir, self.cfg.max_pdf_bytes) {
-                    Ok((path, sha256)) => return Ok(Downloaded { path, sha256, bytes: r.body.len() as u64, url }),
+                    Ok((path, sha256)) => {
+                        // the file is named by its hash: without this L-Reader's list showed the hash as the title
+                        let _ = std::fs::write(path.with_extension("title"), &rec.title);
+                        return Ok(Downloaded { path, sha256, bytes: r.body.len() as u64, url });
+                    }
                     Err(e) => err = e,
                 },
                 Ok(None) => err = Error::Status { source_name: url.clone(), status: 404 },

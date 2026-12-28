@@ -220,10 +220,14 @@ pub async fn research(src: &Sources, plan: &Plan, env: Env<'_>, progress: &(dyn 
         }
         let mut start = record_of(m);
         let has_figures = m.figures.iter().any(|f| f.file.is_some());
-        if env.web && !out.offline && has_figures {
-            let reference = if m.doi.is_empty() { m.title.clone() } else { m.doi.clone() };
+        // a paper read without its authors was cited without a name
+        if env.web && !out.offline && (has_figures || start.authors.is_empty()) {
+            let reference = if !m.doi.is_empty() { m.doi.clone() } else if !m.arxiv.is_empty() { m.arxiv.clone() } else { m.title.clone() };
             match client.resolve(&reference).await {
                 Ok(Some(r)) if same(&r, &start) || !m.doi.is_empty() => {
+                    if start.authors.is_empty() {
+                        start.authors = r.authors.clone();
+                    }
                     start.license = r.license.clone();
                     start.arxiv = start.arxiv.or(r.arxiv);
                     start.abstract_text = r.abstract_text;
@@ -235,7 +239,7 @@ pub async fn research(src: &Sources, plan: &Plan, env: Env<'_>, progress: &(dyn 
             }
             // on arXiv the authors' licence is arXiv's to state (OpenAlex says cc-by for every arXiv copy)
             let arxiv_id = start.arxiv.clone().or_else(|| m.doi.to_lowercase().strip_prefix("10.48550/arxiv.").map(String::from));
-            if let Some(id) = arxiv_id.filter(|_| !out.offline) {
+            if let Some(id) = arxiv_id.filter(|_| !out.offline && has_figures) {
                 start.license = match client.arxiv_license(&id).await {
                     Ok(Some(l)) => Some(l),
                     Ok(None) | Err(_) => {

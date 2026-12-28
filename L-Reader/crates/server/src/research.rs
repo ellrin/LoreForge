@@ -212,13 +212,8 @@ async fn download(client: Arc<Client>, p: Lit) -> Result<(Scratch, PathBuf), Str
 fn keep(s: &AppState, file: &std::path::Path, title: &str) -> Result<String, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("讀不了下載的檔案：{e}"))?;
     let line = |e: crate::ApiError| e.1["error"].as_str().unwrap_or("匯入失敗").split_whitespace().collect::<Vec<_>>().join(" ");
-    let Json(v) = crate::import_bytes(s, &bytes, &format!("{}.pdf", lr_core::safe_stem(title)), None).map_err(line)?;
+    let Json(v) = crate::import_titled(s, &bytes, &format!("{}.pdf", lr_core::safe_stem(title)), None, title).map_err(line)?;
     let sha = v["paper"]["sha256"].as_str().ok_or("匯入失敗")?.to_string();
-    // a PDF's own /Title is often a file name or a template's: the index's title is the better one
-    if v["new"] == true && v["from_export"] != true {
-        let _g = s.write.lock().unwrap();
-        s.papers.set_title_from(&sha, title, "pdf").map_err(|e| e.to_string())?;
-    }
     Ok(sha)
 }
 

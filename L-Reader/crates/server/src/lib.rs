@@ -6,7 +6,7 @@
 //! | GET | /open?sha=&page= | open a paper at a page (L-Brain links); "not in this machine's library" otherwise |
 //! | GET | /api/info | library, exports, workspace, KB url, engines, desktop |
 //! | GET | /api/papers | papers (paper.json) + whether the PDF is in this library |
-//! | POST | /api/papers/import?name= | body = PDF bytes, or JSON `{path}` → copied into the library |
+//! | POST | /api/papers/import?name= | body = PDF bytes, or JSON `{path, title?}` → copied into the library |
 //! | GET/PUT | /api/papers/{sha} | meta / `{title}` |
 //! | GET | /api/papers/{sha}/pdf | the PDF |
 //! | GET/POST | /api/papers/{sha}/annotations | list / add `{page, kind (highlight / note / text), color, quote, rects, note}` |
@@ -536,16 +536,32 @@ struct ImportQ {
 
 async fn import(State(s): State<Shared>, Query(q): Query<ImportQ>, headers: HeaderMap, body: Bytes) -> R {
     let is_json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    let mut title = String::new();
     let (bytes, name, from) = if is_json {
         let v: Value = serde_json::from_slice(&body).map_err(|e| bad(e.to_string()))?;
         let path = PathBuf::from(v["path"].as_str().ok_or_else(|| bad("需要 path"))?.trim());
         let bytes = std::fs::read(&path).map_err(|e| bad(format!("{}：{e}", path.display())))?;
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        title = v["title"].as_str().unwrap_or_default().trim().to_string();
         (bytes, name, Some(path).filter(|p| p.is_absolute()))
     } else {
         (body.to_vec(), q.name.unwrap_or_default(), None)
     };
-    import_bytes(&s, &bytes, &name, from)
+    if title.is_empty() { import_bytes(&s, &bytes, &name, from) } else { import_titled(&s, &bytes, &name, from, &title) }
+}
+
+/// [`import_bytes`]; a new paper gets the title its finder knows. A PDF's own /Title is often a file
+/// name or a template's.
+fn import_titled(s: &AppState, bytes: &[u8], name: &str, from: Option<PathBuf>, title: &str) -> R {
+    let Json(mut v) = import_bytes(s, bytes, name, from)?;
+    if v["new"] == true && v["from_export"] != true
+        && let Some(sha) = v["paper"]["sha256"].as_str()
+    {
+        let _g = s.write.lock().unwrap();
+        s.papers.set_title_from(sha, title, "pdf")?;
+        v["paper"]["title"] = title.into();
+    }
+    Ok(Json(v))
 }
 
 /// The body of `POST /api/papers/import`, once the bytes are in hand (also research.rs's fetch).

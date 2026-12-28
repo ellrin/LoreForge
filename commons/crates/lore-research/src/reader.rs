@@ -1,5 +1,5 @@
 //! Downloaded PDFs into L-Reader's library through L-Reader's own
-//! `POST /api/papers/import {path}` (it copies the file into its sha-addressed library; the
+//! `POST /api/papers/import {path, title}` (it copies the file into its sha-addressed library; the
 //! cache file can be wiped afterwards). L-Reader not reachable: the rest are `pending` (the
 //! caller keeps them as `pending_imports` and tries again later); never an error.
 
@@ -36,7 +36,9 @@ pub async fn import_into_reader(http: &dyn Http, base: &str, files: &[PathBuf]) 
     let mut rep = ImportReport::default();
     for (i, f) in files.iter().enumerate() {
         let path = f.canonicalize().unwrap_or_else(|_| f.clone());
-        match http.send(Request::post_json(&url, &json!({ "path": path.to_string_lossy() }))).await {
+        // `Client::download` leaves the title beside the file
+        let title = std::fs::read_to_string(path.with_extension("title")).unwrap_or_default();
+        match http.send(Request::post_json(&url, &json!({ "path": path.to_string_lossy(), "title": title.trim() }))).await {
             Err(Error::Offline(_)) => {
                 rep.pending.extend(files[i..].iter().cloned());
                 break;

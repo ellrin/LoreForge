@@ -575,7 +575,7 @@ async fn into_reader(st: &AppState, p: &Paper, start: bool) -> Result<String, St
     }
     let base = if start { st.lore.reach("lr", Some(7890)).await? } else { st.lore.running("lr").ok_or("L-Reader 沒有開")? };
     let path = pdf_path(st, p).await.ok_or("這篇沒有公開的 PDF。有檔案的話，把它拖進來")?;
-    let v = lore::json_of(lore::local_http(60).post(format!("{base}/api/papers/import")).json(&json!({ "path": path })).send().await, "L-Reader").await?;
+    let v = lore::json_of(lore::local_http(60).post(format!("{base}/api/papers/import")).json(&json!({ "path": path, "title": p.title })).send().await, "L-Reader").await?;
     let sha = v["paper"]["sha256"].as_str().ok_or("L-Reader 沒有收下這篇")?.to_string();
     let (id, new) = (p.id.clone(), sha.clone());
     let _ = with_shelf(st, |s| {

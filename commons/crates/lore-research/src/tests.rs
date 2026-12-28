@@ -246,7 +246,8 @@ async fn downloads_open_access_only() {
     // again: same file, no duplicate
     let again = c.download(&rs[2], dir.path()).await.unwrap();
     assert_eq!(again.path, d.path);
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "pdf")).count(), 1);
+    assert_eq!(std::fs::read_to_string(d.path.with_extension("title")).unwrap(), rs[2].title, "its title stays with it");
     // a landing page instead of a PDF
     let html = Record { is_oa: true, pdf_url: Some("https://example.org/papers/landing.pdf".into()), ..Default::default() };
     assert!(matches!(c.download(&html, dir.path()).await, Err(Error::NotPdf)));
@@ -255,7 +256,7 @@ async fn downloads_open_access_only() {
     // too large
     let small = Client::with_http(Config { max_pdf_bytes: 10, ..cfg() }, m.clone());
     assert!(matches!(small.download(&rs[2], dir.path()).await, Err(Error::TooLarge { limit: 10 })));
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "pdf")).count(), 1);
     // offline
     let off = Client::with_http(cfg(), Arc::new(MockHttp::new()));
     assert!(off.download(&rs[2], dir.path()).await.unwrap_err().is_offline());
@@ -271,6 +272,7 @@ async fn imports_into_lorereader_or_keeps_pending() {
             p
         })
         .collect();
+    std::fs::write(files[0].with_extension("title"), "Touch for robots").unwrap();
     let m = MockHttp::new().seq(
         "127.0.0.1:7890/api/papers/import",
         vec![
@@ -286,6 +288,7 @@ async fn imports_into_lorereader_or_keeps_pending() {
     assert!(rep.pending.is_empty());
     let body: serde_json::Value = serde_json::from_slice(m.requests()[0].body.as_ref().unwrap()).unwrap();
     assert_eq!(body["path"].as_str().map(PathBuf::from), Some(files[0].canonicalize().unwrap()));
+    assert_eq!(body["title"], "Touch for robots");
     // L-Reader not running: everything pending, nothing lost
     let rep = import_into_reader(&MockHttp::new(), "http://127.0.0.1:7890", &files).await;
     assert_eq!(rep.pending, files);
