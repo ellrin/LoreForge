@@ -81,7 +81,8 @@ fn negated(clause: &str, at: usize) -> bool {
 /// 「找了」, 「昨天…」: it is told, not asked for.
 fn past(clause: &str, verb: &str, at: usize) -> bool {
     let after = &clause[at + verb.len()..];
-    let then = any(clause, &["昨天", "昨晚", "前天", "上週", "上周", "上禮拜", "上星期", "上次", "上個月", "剛剛", "剛才", "已經", "yesterday", "already", "last week"]);
+    // 「打開上次的簡報」 after the verb says which one, not when
+    let then = any(&clause[..at], &["昨天", "昨晚", "前天", "上週", "上周", "上禮拜", "上星期", "上次", "上個月", "剛剛", "剛才", "已經", "yesterday", "already", "last week"]);
     after.starts_with(['了', '過']) || (then && (!outright(clause) || clause.trim_end_matches(['。', '，', '！', ',', '!']).ends_with('了')))
 }
 
@@ -407,6 +408,7 @@ mod tests {
             assert_eq!(asks(s), None, "{s}");
         }
         let t = Table::builtin();
+        assert!(!refused(&t, "打開上次碎石的簡報") && !refused(&t, "改昨天那篇論文"));
         assert!(refused(&t, "我昨天改了論文") && !refused(&t, "我昨天改了論文，幫我打開") && !refused(&t, "我想改一下論文"));
     }
 

@@ -643,7 +643,7 @@ async fn app_import(app: String, path: String) -> Result<String, String> {
     if !ok {
         return Err(v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("{name} 收不下這個檔案")));
     }
-    let docs = if app == "lr" { read_from(&json!({ "papers": [v["paper"]] })) } else { decks_from(&json!({ "decks": [v["name"]] })) };
+    let docs = if app == "lr" { read_from(&json!({ "papers": [v["paper"]] })) } else { decks_from(&json!({ "decks": [v] })) };
     docs.into_iter().next().map(|d| d.url).ok_or_else(|| format!("{name} 收不下這個檔案"))
 }
 
@@ -666,12 +666,12 @@ async fn app_docs(app: String, start: bool) -> Vec<Doc> {
     }
 }
 
-/// L-Slide's decks (`GET /api/info` `decks`: names) as documents: `lore-sc://deck/<name>`.
+/// L-Slide's decks (`GET /api/info` `decks`: `{ name, modified }`) as documents: `lore-sc://deck/<name>`.
 pub fn decks_from(info: &Value) -> Vec<Doc> {
     let names = info["decks"].as_array().map(Vec::as_slice).unwrap_or_default();
     names
         .iter()
-        .filter_map(|n| n.as_str().map(str::trim).filter(|n| !n.is_empty() && !n.contains(['/', '\\'])))
+        .filter_map(|n| n["name"].as_str().map(str::trim).filter(|n| !n.is_empty() && !n.contains(['/', '\\'])))
         .filter_map(|n| {
             let mut u = reqwest::Url::parse("lore-sc://deck/x").ok()?;
             u.path_segments_mut().ok()?.clear().push(n);
@@ -1076,7 +1076,7 @@ mod tests {
         assert_eq!((docs[2].title.as_str(), docs[2].name.as_str()), ("report", "report"));
         assert!(docs.iter().all(|d| allowed("pc", Some(&d.url)).is_ok()));
         // L-Slide's decks by name, L-Reader's papers by hash
-        let decks = decks_from(&json!({ "decks": ["group meeting", "簡報 一", "a/b", ""] }));
+        let decks = decks_from(&json!({ "decks": [{ "name": "group meeting", "modified": 1 }, { "name": "簡報 一" }, { "name": "a/b" }, { "name": "" }] }));
         assert_eq!(decks.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(), ["lore-sc://deck/group%20meeting", "lore-sc://deck/%E7%B0%A1%E5%A0%B1%20%E4%B8%80"]);
         assert!(decks.iter().all(|d| allowed("sc", Some(&d.url)).is_ok()));
         let read = read_from(&json!({ "papers": [{ "sha256": "ab12", "title": "Graph Pooling", "original_name": "gp.pdf" }, { "sha256": "cd34", "title": "", "original_name": "scan 3.pdf" }, { "sha256": "../x", "title": "bad" }] }));
