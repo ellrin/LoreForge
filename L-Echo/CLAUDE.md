@@ -65,7 +65,7 @@ LOREECHO_LLM_URL=http://127.0.0.1:8080/v1 cargo run -p le-server   # a local Ope
 - Voices are system voices only, no Qwen3-TTS.
 - The character pictures are shown as they are.
 - `apps/desktop/capabilities/default.json` lets the page call `startDragging` only. The icon
-  (`apps/desktop/icons/logo.svg` = `../docs/assets/loreecho-logo-draft.svg`) is approved; do not redesign.
+  (`apps/desktop/icons/logo.svg`) was chosen by the author on 2026-12-28; do not redesign.
   No lore-le:// URL scheme.
 - Tests never use real Claude, the `claude` CLI, llama-server or the network.
 

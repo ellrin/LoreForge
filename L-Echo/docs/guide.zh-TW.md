@@ -100,7 +100,7 @@ state.toml                       泡泡的位置、是否展開
 
 ## 圖示
 
-原始檔為 `apps/desktop/icons/logo.svg`（作者核可的草圖）。`logo.png`（1024px）用 Chromium 轉出，其他尺寸、`icon.ico`、`icon.icns` 由 `logo.png` 縮出；有 tauri-cli 時也可以在 `apps/desktop/` 執行 `cargo tauri icon icons/logo.png -o icons` 重新產生（只保留 `tauri.conf.json` 列出的檔案）。
+原始檔為 `apps/desktop/icons/logo.svg`（作者選定；顏色依語意：頭髮黃、身體白、衣服紫、機械薄荷綠、墨鏡紅）。`logo.png`（1024px）用 Chromium 轉出，其他尺寸、`icon.ico`、`icon.icns` 由 `logo.png` 縮出；有 tauri-cli 時也可以在 `apps/desktop/` 執行 `cargo tauri icon icons/logo.png -o icons` 重新產生（只保留 `tauri.conf.json` 列出的檔案）。
 
 ## 開發說明
 
