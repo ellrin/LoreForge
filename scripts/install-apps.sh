@@ -1,8 +1,8 @@
 #!/bin/zsh
 # 編譯 LoreForge 的 Mac App、安裝並放進 Dock。
 #
-#   scripts/install-apps.sh                     全部 11 個：L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck
-#                                               L-Chron L-Council L-Course L-Lab
+#   scripts/install-apps.sh                     全部 12 個：L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck
+#                                               L-Chron L-Council L-Course L-Lab L-Control
 #   scripts/install-apps.sh L-Slide ...   只做指定的 App
 #   scripts/install-apps.sh --no-dock ...       不動 Dock
 #
@@ -24,11 +24,11 @@ for a in "$@"; do
   case $a in
     --no-dock) dock=0 ;;
     -h|--help) sed -n '2,/^set /{/^#/p;}' "$0"; exit 0 ;;
-    L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck|L-Chron|L-Council|L-Course|L-Lab) apps+=$a ;;
+    L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck|L-Chron|L-Council|L-Course|L-Lab|L-Control) apps+=$a ;;
     *) echo "不認得的 App：$a" >&2; exit 2 ;;
   esac
 done
-(( ${#apps} )) || apps=(L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck L-Chron L-Council L-Course L-Lab)
+(( ${#apps} )) || apps=(L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck L-Chron L-Council L-Course L-Lab L-Control)
 
 sign_id=${LOREFORGE_SIGN:-LoreForge Local}
 security find-identity -p codesigning 2>/dev/null | grep -qF "\"$sign_id\"" || sign_id=""
@@ -69,7 +69,8 @@ install_one() {
   quit "$id"
   sleep 1
   rm -rf "$apps_dir/$a.app"
-  rm -rf "$apps_dir/${old_name[$a]}.app"
+  # an app without an older name (L-Control): "$apps_dir/.app" is nothing
+  [[ -z ${old_name[$a]:-} ]] || rm -rf "$apps_dir/${old_name[$a]}.app"
   cp -R "$root/$a/target/release/bundle/macos/$a.app" "$apps_dir/"
   sign_app "$apps_dir/$a.app"
   [[ $apps_dir != /Applications ]] ||
@@ -117,7 +118,7 @@ for path in apps:
         u = it.get("tile-data", {}).get("file-data", {}).get("_CFURLString", "")
         if u == want and not found:
             found = True
-        elif name(it) in (label, old.get(label)) or u == want:
+        elif name(it) in (label, old.get(label, label)) or u == want:
             # Same app at another place (an old build folder) or a duplicate:
             # the first one becomes a fresh tile in the same spot, the rest go.
             print(f"  Dock：換掉舊的 {label}（{urllib.parse.unquote(u)}）", file=sys.stderr)

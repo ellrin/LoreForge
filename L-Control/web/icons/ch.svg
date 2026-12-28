@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D0E16"/>
+      <stop offset="1" stop-color="#041D42"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="32" y="32" width="960" height="960" rx="216"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- HUD corner brackets -->
+    <g fill="none" stroke="#2E90FF" stroke-width="14" stroke-linecap="square" stroke-opacity="0.8">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
+    </g>
+    <!-- bottom color bar -->
+    <rect x="312" y="916" width="400" height="20" rx="10" fill="#2E90FF"/>
+  </g>
+
+  <!-- outer rim -->
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#2E90FF" stroke-opacity="0.7" stroke-width="14"/>
+
+  <!-- monochrome chronometer + milestone orbit totem -->
+  <g fill="none" stroke="#2E90FF" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <!-- top crown stem -->
+    <line x1="452" y1="202" x2="572" y2="202"/>
+    <line x1="512" y1="202" x2="512" y2="274"/>
+    <!-- main chronometer open arc (breaks cleanly toward upper-right milestone node) -->
+    <path d="M 744 434 A 248 248 0 1 1 598 292"/>
+    <!-- subtle cardinal dial ticks -->
+    <line x1="512" y1="322" x2="512" y2="354" stroke-width="24"/>
+    <line x1="712" y1="528" x2="680" y2="528" stroke-width="24"/>
+    <line x1="512" y1="734" x2="512" y2="702" stroke-width="24"/>
+    <line x1="312" y1="528" x2="344" y2="528" stroke-width="24"/>
+    <!-- chronometer hands pointing to 12 and upper-right target milestone -->
+    <line x1="512" y1="528" x2="512" y2="394"/>
+    <line x1="512" y1="528" x2="660" y2="380"/>
+  </g>
+
+  <!-- hub + milestone nodes along the orbit -->
+  <g fill="#0B0C14" stroke="#2E90FF" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <!-- primary milestone node at upper-right apex -->
+    <circle cx="696" cy="344" r="52"/>
+    <!-- completed milestone node at lower-left arc -->
+    <circle cx="336" cy="702" r="36"/>
+    <!-- center hub -->
+    <circle cx="512" cy="528" r="46"/>
+  </g>
+  <circle cx="696" cy="344" r="18" fill="#2E90FF"/>
+  <circle cx="512" cy="528" r="16" fill="#2E90FF"/>
+</svg>

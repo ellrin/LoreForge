@@ -1,0 +1,15 @@
+[package]
+name = "lorecontrol"
+version.workspace = true
+edition.workspace = true
+description = "L-Control desktop app"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ct-server = { path = "../../crates/ct-server" }
+lore-home.workspace = true
+tauri = { version = "2", features = [] }
+tokio.workspace = true
+url = "2"

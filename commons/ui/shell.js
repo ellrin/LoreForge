@@ -375,6 +375,7 @@
     ch: "L-Chron",
     crs: "L-Course",
     lb: "L-Lab",
+    ct: "L-Control",
   };
   /** Display name for an internal app shortcode (never alters underlying protocol keys). */
   function appName(code) {
@@ -514,8 +515,9 @@
     const L = d.local ?? {}, C = d.claude ?? {}, X = d.codex, K = d.key;
     const ready = engineReady(d), usable = Object.keys(ENGINE_NAME).filter((k) => ready[k] && (k !== "agy" || d.google));
     const conn = h("div", { class: "set-sec" }, h("div", { class: "set-label" }, usable.length ? "連線" : "連上一個就能用"));
-    // 主要用: every step on one engine (`main`); 自動 = each step's own order
-    if ("main" in d && usable.length) conn.append(row("主要用", seg([["auto", "自動"], ...usable.map((k) => [k, ENGINE_NAME[k]])], d.main ?? "auto", (v) => engines.put({ main: v }).then(redraw), "主要用")));
+    // 主要用: every step on one engine (`main`); 自動 = each step's own order;
+    // not in L-Control: one press there would replace the four levels chosen on its next page
+    if ("main" in d && usable.length && el.dataset.only !== "connections") conn.append(row("主要用", seg([["auto", "自動"], ...usable.map((k) => [k, ENGINE_NAME[k]])], d.main ?? "auto", (v) => engines.put({ main: v }).then(redraw), "主要用")));
     const line = (k, vals, ...acts) => conn.append(row(k, h("div", { class: "set-val" }, ...vals.filter(Boolean)), ...acts));
     // Claude: the subscription (its CLI) or an API key
     const csel = ready.claude && (C.models?.length ? h("select", { class: "set-input", "aria-label": "Claude 模型" }, ...C.models.map((m) => h("option", { value: m.id, selected: m.id === C.model }, m.label ?? m.id))) : h("span", { class: "v mono" }, C.model ?? "—"));
@@ -578,6 +580,8 @@
       tierSec.append(row(tr.label, chip, h("span", { class: "v no", title: "未覆寫時採用的內建預設模型" }, defHint)));
     }
     el.append(conn);
+    // L-Control draws the levels and the steps of every app on pages of its own
+    if (el.dataset.only === "connections") { paintIcons(el); return; }
     if (!usable.length) return; // nothing to choose from yet
     if (d.tiers?.length) el.append(tierSec);
     // 各步驟: each task of this app with its own optional override. 自動 = follows its tier (or task default).
@@ -1330,7 +1334,7 @@
     }
   }, true);
 
-  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys, composing: isImeEvent, appLabel: appName, formatLocalStatus, refLabel, refShort };
+  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, connections: (el) => { el.dataset.tab = "model"; el.dataset.only = "connections"; return buildModels(el); }, engines, permissions, block, shortcuts, parseKeys, composing: isImeEvent, appLabel: appName, formatLocalStatus, refLabel, refShort };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireTips); else wireTips();
 })();
 

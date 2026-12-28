@@ -16,10 +16,13 @@
 #
 # Template conversion is not a task here: it runs the Claude Code agent itself.
 
+# `group`, `order`: the flow a step belongs to and its place in it, read by L-Control only.
 # `agy = true`: a writing task the author may give to an Antigravity model (text and JSON only)
 # in 設定 → 模型 → 各步驟; the tasks that look at pictures or search the web do not have it.
 
 [task.pc-compose-paragraph]
+group = "寫初稿"
+order = 4
 purpose = "write"
 agy = true
 label = "撰寫段落"
@@ -30,6 +33,7 @@ fallback = "tier:fallback-balanced"
 offline = true
 
 [task.pc-soft-check]
+group = "檢查與整理"
 agy = true
 label = "軟規則檢查"
 class = "create"
@@ -39,6 +43,7 @@ fallback = "claude:selected"
 offline = true
 
 [task.pc-decompose]
+group = "檢查與整理"
 agy = true
 label = "拆解句型"
 class = "tidy"
@@ -48,6 +53,7 @@ fallback = "claude:selected"
 offline = true
 
 [task.pc-outline]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "大綱與標題"
@@ -58,6 +64,7 @@ fallback = "tier:fallback-balanced"
 offline = false
 
 [task.pc-thesis-check]
+group = "檢查與整理"
 agy = true
 label = "Key value 檢查"
 class = "tidy"
@@ -67,6 +74,7 @@ fallback = "claude:selected"
 offline = true
 
 [task.pc-caption]
+group = "圖表"
 agy = true
 label = "圖表標題"
 class = "create"
@@ -75,6 +83,7 @@ fallback = "claude:selected"
 offline = true
 
 [task.pc-table-fix]
+group = "圖表"
 purpose = "write"
 agy = true
 label = "表格一鍵修正與一致性檢查"
@@ -86,6 +95,7 @@ max_tokens = 4500
 offline = false
 
 [task.pc-venue-blueprint]
+group = "期刊"
 agy = true
 label = "期刊範例藍圖抽取"
 class = "tidy"
@@ -96,6 +106,7 @@ max_tokens = 4000
 offline = false
 
 [task.pc-todo-generate]
+group = "修稿"
 purpose = "plan"
 agy = true
 label = "實驗補足待辦清單"
@@ -107,6 +118,7 @@ max_tokens = 4000
 offline = false
 
 [task.pc-todo-fill]
+group = "修稿"
 purpose = "write"
 agy = true
 label = "待辦數據回填（追蹤修訂）"
@@ -118,6 +130,7 @@ max_tokens = 4500
 offline = false
 
 [task.pc-term-normalize]
+group = "實驗紀錄"
 agy = true
 label = "實驗慣用語正規化"
 class = "tidy"
@@ -128,6 +141,7 @@ max_tokens = 3000
 offline = false
 
 [task.pc-revision-plan]
+group = "修稿"
 purpose = "plan"
 agy = true
 label = "修稿精靈：拆解任務"
@@ -139,6 +153,7 @@ max_tokens = 3000
 offline = false
 
 [task.pc-revision-propose]
+group = "修稿"
 purpose = "write"
 agy = true
 label = "修稿精靈：產生修正建議"
@@ -150,6 +165,7 @@ max_tokens = 8000
 offline = false
 
 [task.pc-ref-queries]
+group = "文獻"
 agy = true
 label = "文獻搜尋關鍵字"
 class = "tidy"
@@ -159,6 +175,7 @@ fallback = "tier:fallback-balanced"
 offline = false
 
 [task.pc-ref-rank]
+group = "文獻"
 agy = true
 label = "文獻排序"
 class = "tidy"
@@ -168,6 +185,7 @@ fallback = "tier:fallback-balanced"
 offline = false
 
 [task.pc-ref-notes]
+group = "文獻"
 agy = true
 label = "文獻摘要與標籤"
 class = "tidy"
@@ -177,6 +195,7 @@ fallback = "tier:fallback-balanced"
 offline = true
 
 [task.pc-cite-extract]
+group = "文獻"
 agy = true
 label = "從貼上文字找出文獻"
 class = "tidy"
@@ -186,6 +205,7 @@ fallback = "tier:fallback-balanced"
 offline = false
 
 [task.pc-engine-test]
+group = "檢查與整理"
 purpose = "tidy"
 label = "測試引擎"
 default = "local:current"
@@ -201,6 +221,7 @@ offline = true
 # fits prompts to its context, reads long material in pieces, repairs replies).
 
 [task.pc-draft-record]
+group = "實驗紀錄"
 purpose = "write"
 agy = true
 label = "整理實驗記錄"
@@ -213,6 +234,7 @@ max_tokens = 16000
 # 公版紀錄: the record rewritten into paper wording, one card per table or figure. The second
 # call reads it once more on another model (claims against data, missed exceptions).
 [task.pc-record-card]
+group = "實驗紀錄"
 purpose = "write"
 agy = true
 label = "公版紀錄"
@@ -224,6 +246,7 @@ fallback = "tier:fallback-balanced"
 max_tokens = 32000
 
 [task.pc-record-card-review]
+group = "實驗紀錄"
 purpose = "write"
 agy = true
 label = "公版紀錄審查"
@@ -236,6 +259,7 @@ max_tokens = 8000
 # 用詞: every distinct word once, which would a reader of the journal find odd. The same default
 # as the record rewrite.
 [task.pc-odd-words]
+group = "檢查與整理"
 purpose = "write"
 agy = true
 label = "用詞檢查"
@@ -247,6 +271,7 @@ max_tokens = 8000
 
 # 結果段的「為什麼」: one question per main result, its reasons drafted from the card.
 [task.pc-draft-why]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "結果為什麼"
@@ -259,6 +284,7 @@ max_tokens = 8000
 
 # The options of all 為什麼 questions judged together: none that defeats the paper is offered.
 [task.pc-draft-why-check]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "檢查為什麼選項"
@@ -271,6 +297,7 @@ max_tokens = 8000
 
 # Asked before planning: which sentence should readers take away.
 [task.pc-draft-takeaway]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "全文主要訊息"
@@ -283,6 +310,7 @@ max_tokens = 8000
 
 # The nouns and verbs a workflow figure is drawn from; the author confirms them before it is drawn.
 [task.pc-draft-flow-list]
+group = "圖表"
 purpose = "plan"
 agy = true
 label = "流程圖清單"
@@ -294,6 +322,7 @@ max_tokens = 4000
 
 # Words typed on one of those questions: an answer, or a reason to ask again.
 [task.pc-draft-reply]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "讀懂回答"
@@ -305,6 +334,7 @@ max_tokens = 2000
 
 # Every Results paragraph in one call (the other way of pc-compose-paragraph).
 [task.pc-draft-results]
+group = "初稿的其他步驟"
 purpose = "write"
 agy = true
 label = "撰寫結果"
@@ -315,6 +345,8 @@ fallback = "tier:fallback-balanced"
 max_tokens = 16000
 
 [task.pc-draft-plan]
+group = "寫初稿"
+order = 1
 purpose = "plan"
 agy = true
 label = "規劃題組"
@@ -327,6 +359,7 @@ max_tokens = 8000
 # 預想選項: 2–3 possible answers per item, from the record, before the interview
 # (one batched call per plan / new group, in the background; never inside a turn)
 [task.pc-draft-candidates]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "預想選項"
@@ -337,6 +370,7 @@ fallback = "tier:fallback-strong"
 max_tokens = 16000
 
 [task.pc-draft-turn]
+group = "初稿的其他步驟"
 purpose = "tidy"
 agy = true
 label = "草稿問答"
@@ -347,6 +381,7 @@ fallback = "tier:fallback-fast"
 
 # 圖表規劃: the paper's figures and tables from the record, key value, and journal motives (deep thinking)
 [task.pc-draft-figures]
+group = "圖表"
 purpose = "plan"
 agy = true
 label = "圖表規劃"
@@ -358,6 +393,7 @@ max_tokens = 12000
 
 # 期刊圖表動機提煉: extract narrative motives & figure/table habits from venue blueprints (once per venue update)
 [task.pc-venue-float-motives]
+group = "圖表"
 purpose = "plan"
 agy = true
 label = "期刊圖表動機提煉"
@@ -369,6 +405,7 @@ max_tokens = 12000
 
 # 新實驗影響評估: assess multi-file experiment additions against the paper and recommend Patch / Revise / Skeleton
 [task.pc-record-impact]
+group = "實驗紀錄"
 purpose = "plan"
 agy = true
 label = "新實驗影響評估"
@@ -380,6 +417,7 @@ max_tokens = 12000
 
 # 骨架增量重整: selectively restructure affected blocks while preserving untouched paragraphs
 [task.pc-skeleton-delta]
+group = "初稿的其他步驟"
 purpose = "plan"
 agy = true
 label = "骨架增量重整"
@@ -393,6 +431,8 @@ max_tokens = 16000
 # Cloud only, so no class: a class lets the shared routing add the local model, and `ask`
 # puts it first (a 20k-character record on the local model took over 70 s per reply).
 [task.pc-draft-discuss]
+group = "寫初稿"
+order = 2
 purpose = "chat"
 agy = true
 label = "深度討論"
@@ -404,6 +444,8 @@ fallback = "tier:fallback-balanced"
 # class (a class lets the shared routing add the local model); an Opus refusal falls to Sonnet
 # (src/draft/engine.rs `Attempts::failed`).
 [task.pc-draft-skeleton]
+group = "寫初稿"
+order = 3
 purpose = "plan"
 agy = true
 label = "排骨架"
@@ -415,6 +457,7 @@ max_tokens = 32000
 
 # 暫存: the touched paragraphs and their neighbours (Claude first, `create`).
 [task.pc-draft-skeleton-repair]
+group = "初稿的其他步驟"
 agy = true
 label = "骨架修補"
 class = "create"
@@ -426,6 +469,7 @@ max_tokens = 8000
 # 補肉: one answer → the paragraph's points, in the background. `create` keeps Claude first
 # (`ask` would put the local model first).
 [task.pc-draft-fill]
+group = "初稿的其他步驟"
 purpose = "tidy"
 agy = true
 label = "要點回填"
@@ -435,6 +479,8 @@ default = "tier:fast"
 fallback = "tier:fallback-fast"
 
 [task.pc-draft-verify]
+group = "寫初稿"
+order = 5
 purpose = "check"
 agy = true
 label = "引文核查"
@@ -444,6 +490,7 @@ default = "tier:balanced"
 fallback = "tier:fallback-balanced"
 
 [task.pc-draft-claims]
+group = "初稿的其他步驟"
 agy = true
 label = "主張登記"
 class = "create"
@@ -453,6 +500,7 @@ fallback = "tier:fallback-balanced"
 max_tokens = 8000
 
 [task.pc-draft-review]
+group = "初稿的其他步驟"
 agy = true
 label = "章節校正"
 class = "create"
@@ -462,6 +510,7 @@ fallback = "tier:fallback-balanced"
 max_tokens = 8000
 
 [task.pc-draft-outline]
+group = "初稿的其他步驟"
 agy = true
 label = "段落大綱"
 class = "create"
@@ -471,6 +520,8 @@ fallback = "tier:fallback-balanced"
 max_tokens = 16000
 
 [task.pc-draft-audit]
+group = "寫初稿"
+order = 6
 purpose = "write"
 agy = true
 label = "審稿檢查"
@@ -481,6 +532,8 @@ fallback = "tier:fallback-strong"
 max_tokens = 16000
 
 [task.pc-draft-revise]
+group = "寫初稿"
+order = 7
 purpose = "write"
 agy = true
 label = "修訂方案"
@@ -491,6 +544,7 @@ fallback = "tier:fallback-balanced"
 max_tokens = 16000
 
 [task.pc-template-rules]
+group = "期刊"
 agy = true
 label = "讀取投稿規則"
 class = "tidy"
@@ -500,6 +554,7 @@ fallback = "tier:fallback-balanced"
 offline = true
 
 [task.pc-kb-paraphrase]
+group = "檢查與整理"
 agy = true
 label = "知識卡定義改寫"
 class = "tidy"
@@ -510,6 +565,7 @@ offline = true
 
 # 寫書 (src/book, docs/book.md): the plan of the chapters, 建議 on it, and each chapter.
 [task.pc-book-plan]
+group = "寫書"
 purpose = "plan"
 agy = true
 label = "寫書：大綱"
@@ -520,6 +576,7 @@ fallback = "tier:fallback-balanced"
 offline = false
 
 [task.pc-book-suggest]
+group = "寫書"
 purpose = "plan"
 agy = true
 label = "寫書：建議"
@@ -530,6 +587,7 @@ fallback = "tier:fallback-balanced"
 offline = false
 
 [task.pc-book-chapter]
+group = "寫書"
 agy = true
 label = "寫書：撰寫章節"
 class = "create"
@@ -542,6 +600,7 @@ offline = false
 # written chapter taught; the card is written only from what the search read, and a reply from a
 # call that did not search is refused. Claude only (the local and Antigravity models cannot search).
 [task.pc-book-card]
+group = "寫書"
 purpose = "web"
 label = "寫書：知識卡（上網查）"
 needs = { json = true, web = true }
@@ -553,6 +612,7 @@ max_tokens = 2000
 # 期刊寫法 (src/venueprof.rs, docs/long-paper.md §D): one call per open-access article of the
 # journal, labelling each paragraph with a content category (the shares are computed in code)
 [task.pc-venue-profile]
+group = "期刊"
 agy = true
 label = "期刊寫法：標記段落"
 class = "tidy"
@@ -564,6 +624,7 @@ offline = false
 
 # ── lore-vault（自動標籤與 3 層資料夾歸檔） ────────────────
 [task.lore-vault-organize]
+group = "檢查與整理"
 agy = true
 label = "自動標籤與歸檔"
 class = "tidy"
@@ -574,6 +635,7 @@ offline = true
 
 # 宣稱界線: from the confirmed card, what each result lets the text claim; once per card.
 [task.pc-claim-lines]
+group = "實驗紀錄"
 purpose = "plan"
 agy = true
 label = "各結果能說到哪裡"
@@ -585,6 +647,7 @@ max_tokens = 8000
 
 # 超過證據的檢查: each written section read once against those lines.
 [task.pc-claim-check]
+group = "實驗紀錄"
 purpose = "plan"
 agy = true
 label = "超過證據的句子"
@@ -597,6 +660,7 @@ max_tokens = 8000
 
 # 表格改排: only when no layout the program can make fits the page. One table a call.
 [task.pc-table-variants]
+group = "圖表"
 purpose = "tidy"
 agy = true
 label = "表格改排"
@@ -608,6 +672,7 @@ max_tokens = 4000
 
 # 表註核對: one question a paragraph about the facts no rule could prove; a failed one keeps the note.
 [task.pc-table-evidence]
+group = "圖表"
 purpose = "tidy"
 agy = true
 label = "表註核對"
@@ -619,6 +684,7 @@ max_tokens = 2000
 
 # 表格裁決: only when the fast model's layouts did not give exactly one that passes.
 [task.pc-table-judge]
+group = "圖表"
 purpose = "plan"
 agy = true
 label = "表格裁決"

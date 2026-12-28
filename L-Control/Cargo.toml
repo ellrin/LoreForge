@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/ct-server", "apps/desktop"]
+# `cargo build` / `cargo test` in L-Control/ never need WebView libraries.
+default-members = ["crates/ct-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+lore-home = { path = "../commons/crates/lore-home" }
+lore-llm = { path = "../commons/crates/lore-llm" }
+lore-engines = { path = "../commons/crates/lore-engines" }
+lore-shell = { path = "../commons/crates/lore-shell" }
+lore-gitsync = { path = "../commons/crates/lore-gitsync" }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "process"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

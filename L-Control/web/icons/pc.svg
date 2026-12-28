@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D0E16"/>
+      <stop offset="1" stop-color="#032E1F"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="32" y="32" width="960" height="960" rx="216"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- HUD corner brackets -->
+    <g fill="none" stroke="#00FF9C" stroke-width="14" stroke-linecap="square" stroke-opacity="0.8">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
+    </g>
+    <!-- bottom color bar -->
+    <rect x="312" y="916" width="400" height="20" rx="10" fill="#00FF9C"/>
+  </g>
+
+  <!-- outer rim -->
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#00FF9C" stroke-opacity="0.7" stroke-width="14"/>
+
+  <!-- monochrome manuscript + caret totem -->
+  <g fill="none" stroke="#00FF9C" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 310 198 H 604 L 744 338 V 782 Q 744 816 710 816 H 310 Q 276 816 276 782 V 232 Q 276 198 310 198 Z"/>
+    <path d="M 604 198 V 304 Q 604 338 638 338 H 744"/>
+    <line x1="364" y1="432" x2="656" y2="432"/>
+    <line x1="364" y1="524" x2="656" y2="524"/>
+    <line x1="364" y1="616" x2="554" y2="616"/>
+    <line x1="364" y1="708" x2="468" y2="708"/>
+    <line x1="544" y1="668" x2="544" y2="748" stroke-width="40"/>
+  </g>
+</svg>

@@ -1,0 +1,202 @@
+//! ct-server — L-Control: the settings of every Lore app in one place (localhost only, `ct` in ports.json).
+//!
+//! It writes what the apps read, through the same code (`lore_engines`, `lore_home`), and has no settings file
+//! of its own: an app of an older version follows a choice made here.
+//! - `/api/engines*` (lore-engines): the connections, the four levels, one model per step, for all apps' steps.
+//! - `GET /api/apps`: which app has which steps ([`steps`]).
+//! - `GET /api/backup`, `POST /api/backup/{id}` ([`backup`]).
+//! - `GET|PUT /api/echo`: L-Echo's own settings, asked of the running L-Echo.
+//! - `/theme.js`, `/api/theme`: the shared colours.
+
+pub mod backup;
+pub mod steps;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use lore_home::Home;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const APP_ID: &str = "ct";
+pub const SERVICE: &str = "LoreControl";
+pub const DEFAULT_PORT: u16 = 7950;
+
+pub struct App {
+    pub home: Home,
+    pub web: PathBuf,
+    /// Tests: no keychain, no CLI, no network, no other app.
+    pub isolated: bool,
+}
+type Shared = Arc<App>;
+
+fn bad(m: impl std::fmt::Display) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": m.to_string() }))).into_response()
+}
+fn text(mime: &'static str, body: impl IntoResponse) -> Response {
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+pub fn router(s: Shared) -> Router {
+    let mut e = lore_engines::Engines::new(s.home.clone(), SERVICE, "");
+    e.tasks = steps::table();
+    if s.isolated {
+        e = e.isolated();
+        e.install_routing = false;
+    }
+    let web = tower::ServiceBuilder::new()
+        .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
+        .service(tower_http::services::ServeDir::new(&s.web).append_index_html_on_directories(true));
+    let mut r = Router::new()
+        .route("/api/apps", get(|| async { Json(steps::list()) }))
+        .route("/api/backup", get(backup_get))
+        .route("/api/backup/{id}", post(backup_run))
+        .route("/api/echo", get(echo_get).put(echo_put))
+        .route("/prefs.css", get(|State(s): State<Shared>| async move { text(CSS, s.home.prefs().fonts.css()) }))
+        .route("/theme.css", get(|| async { text(CSS, lore_home::theme::CSS) }))
+        .route("/theme.js", get(|State(s): State<Shared>| async move { text(JS, lore_home::theme::script(&s.home)) }))
+        .route("/api/theme", get(|State(s): State<Shared>| async move { Json(json!({ "theme": s.home.theme() })) }).put(theme_put));
+    for (path, mime, body) in lore_shell::FILES {
+        r = r.route(path, get(move || async move { text(mime, *body) }));
+    }
+    r.merge(lore_engines::router(e)).with_state(s).fallback_service(web)
+}
+
+pub async fn bind(s: Shared, port: u16) -> std::io::Result<(std::net::SocketAddr, impl Future<Output = std::io::Result<()>>)> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let addr = listener.local_addr()?;
+    if !s.isolated {
+        lore_home::ports::register(APP_ID, addr.port());
+    }
+    let app = router(s);
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
+}
+
+async fn theme_put(State(s): State<Shared>, Json(b): Json<Value>) -> Response {
+    match s.home.set_theme(b["theme"].as_str().unwrap_or_default()) {
+        Ok(t) => Json(json!({ "theme": t })).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+async fn backup_get(State(s): State<Shared>) -> Json<Value> {
+    let who = async { if s.isolated { None } else { backup::account().await } };
+    let (account, repos) = tokio::join!(who, backup::list(&s.home));
+    Json(json!({ "account": account, "repos": repos }))
+}
+
+async fn backup_run(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    // its own task: a page closed in the middle must not stop git between commit and push
+    match tokio::spawn(async move { backup::run(&s.home, &id).await }).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => bad(e),
+        Err(e) => bad(e),
+    }
+}
+
+/// L-Echo's answer; its settings stay in L-Echo, so it has to be running.
+async fn echo(s: &App, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let port = if s.isolated { None } else { lore_home::ports::live().get("le").copied() }.ok_or("L-Echo 沒有開")?;
+    let mut r = reqwest::Client::new().request(method, format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(5));
+    if let Some(b) = body {
+        r = r.json(b);
+    }
+    let r = r.send().await.map_err(|_| "L-Echo 沒有回應")?;
+    let ok = r.status().is_success();
+    let v: Value = r.json().await.map_err(|_| "L-Echo 沒有回應")?;
+    if ok { Ok(v) } else { Err(v["error"].as_str().unwrap_or("L-Echo 沒有存").to_string()) }
+}
+
+async fn echo_get(State(s): State<Shared>) -> Json<Value> {
+    let (set, who) = tokio::join!(echo(&s, reqwest::Method::GET, "/api/settings", None), echo(&s, reqwest::Method::GET, "/api/characters", None));
+    let (Ok(set), Ok(who)) = (set, who) else { return Json(json!({ "running": false })) };
+    let list: Vec<Value> = who["characters"].as_array().into_iter().flatten().map(|c| json!({ "id": c["id"], "name": c["name"] })).collect();
+    Json(json!({ "running": true, "read_aloud": set["read_aloud"], "current": who["current"], "characters": list }))
+}
+
+/// `{ character }` or `{ read_aloud }`, nothing else of L-Echo's.
+async fn echo_put(State(s): State<Shared>, Json(b): Json<Value>) -> Response {
+    let mut p = serde_json::Map::new();
+    if let Some(c) = b["character"].as_str() {
+        p.insert("character".into(), c.into());
+    }
+    if let Some(r) = b["read_aloud"].as_bool() {
+        p.insert("read_aloud".into(), r.into());
+    }
+    match echo(&s, reqwest::Method::PUT, "/api/settings", Some(&Value::Object(p))).await {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// The page folder and the private data of a checkout or an installed app.
+pub fn app(home: Home, web: PathBuf) -> Shared {
+    Arc::new(App { home, web, isolated: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn ask(r: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let b = body.map_or(Body::empty(), |b| Body::from(b.to_string()));
+        let res = r.clone().oneshot(Request::builder().method(method).uri(uri).header("content-type", "application/json").body(b).unwrap()).await.unwrap();
+        let code = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 24).await.unwrap();
+        (code, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    /// The file as the author's apps left it: a choice made here changes its own line, every other line stays,
+    /// also a table this version does not know.
+    #[tokio::test]
+    async fn a_choice_changes_its_own_line_only() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Home::at(d.path());
+        let file = d.path().join("private/shared/engine.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before = "[engine]\nmodel = \"m-1\"\n\n[later]\nx = 1\n\n[local]\nhome = \"/tmp/models\"\nidle_minutes = 5\n\n[overrides]\nflow-assist = \"agy:m-2\"\nle-chat = \"local\"\nnobody-knows = \"claude:opus\"\n\n[tiers]\ndeep = \"agy:m-3\"\nfast = \"agy:m-4\"\n";
+        std::fs::write(&file, before).unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap().parse::<toml::Table>().unwrap();
+        let mut want = read();
+        let r = router(Arc::new(App { home: home.clone(), web: d.path().into(), isolated: true }));
+
+        let (c, v) = ask(&r, "GET", "/api/engines", None).await;
+        assert_eq!(c, StatusCode::OK);
+        assert_eq!(v["tiers"][0]["model"], "agy:m-4");
+        assert_eq!(v["overrides"]["flow-assist"], "agy:m-2");
+        assert_eq!(read(), want, "looking changes nothing");
+
+        assert_eq!(ask(&r, "PUT", "/api/engines", Some(json!({ "tiers": { "strong": "claude:opus" } }))).await.0, StatusCode::OK);
+        want["tiers"].as_table_mut().unwrap().insert("strong".into(), "claude:opus".into());
+        assert_eq!(read(), want);
+        // a step of any app, and back to its level
+        assert_eq!(ask(&r, "PUT", "/api/engines", Some(json!({ "overrides": { "crs-lesson": "claude:sonnet" } }))).await.0, StatusCode::OK);
+        assert_eq!(home.engine_settings().overrides["crs-lesson"], "claude:sonnet");
+        assert_eq!(ask(&r, "PUT", "/api/engines", Some(json!({ "overrides": { "crs-lesson": "auto" } }))).await.0, StatusCode::OK);
+        assert_eq!(read(), want);
+        // refused: nothing written
+        assert_eq!(ask(&r, "PUT", "/api/engines", Some(json!({ "overrides": { "no-such-step": "local" } }))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(read(), want);
+    }
+
+    #[tokio::test]
+    async fn the_pages_routes_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let r = router(Arc::new(App { home: Home::at(d.path()), web: d.path().into(), isolated: true }));
+        for u in ["/theme.css", "/theme.js", "/prefs.css", "/shell.js", "/base.css", "/icons.js", "/api/apps", "/api/backup", "/api/echo", "/api/theme"] {
+            assert_eq!(ask(&r, "GET", u, None).await.0, StatusCode::OK, "{u}");
+        }
+        assert_eq!(ask(&r, "GET", "/api/echo", None).await.1["running"], false);
+        assert_eq!(ask(&r, "PUT", "/api/theme", Some(json!({ "theme": "mint" }))).await.1["theme"], "mint");
+        assert_eq!(ask(&r, "PUT", "/api/theme", Some(json!({ "theme": "nope" }))).await.0, StatusCode::BAD_REQUEST);
+    }
+}

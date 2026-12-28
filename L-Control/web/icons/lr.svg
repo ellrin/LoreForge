@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D0E16"/>
+      <stop offset="1" stop-color="#30062A"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="32" y="32" width="960" height="960" rx="216"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- HUD corner brackets -->
+    <g fill="none" stroke="#FF2BD6" stroke-width="14" stroke-linecap="square" stroke-opacity="0.8">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
+    </g>
+    <!-- bottom color bar -->
+    <rect x="312" y="916" width="400" height="20" rx="10" fill="#FF2BD6"/>
+  </g>
+
+  <!-- outer rim -->
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#FF2BD6" stroke-opacity="0.7" stroke-width="14"/>
+
+  <!-- monochrome open book + scan lens totem -->
+  <g fill="none" stroke="#FF2BD6" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 512 316 C 436 266 322 252 204 270 V 682 C 322 664 436 678 512 728 C 588 678 702 664 820 682 V 270 C 702 252 588 266 512 316 Z"/>
+    <line x1="512" y1="316" x2="512" y2="728"/>
+    <line x1="286" y1="384" x2="438" y2="400"/>
+    <line x1="286" y1="472" x2="438" y2="488"/>
+    <line x1="286" y1="560" x2="394" y2="572"/>
+    <line x1="586" y1="400" x2="738" y2="384"/>
+  </g>
+  <g stroke="#FF2BD6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="688" cy="586" r="114" fill="#0B0C14" stroke-width="32"/>
+    <line x1="770" y1="668" x2="846" y2="744" stroke-width="46"/>
+    <line x1="638" y1="586" x2="738" y2="586" stroke-width="24"/>
+    <line x1="688" y1="536" x2="688" y2="636" stroke-width="24"/>
+  </g>
+</svg>

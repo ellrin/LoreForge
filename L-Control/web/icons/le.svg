@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#33364A"/>
+      <stop offset="1" stop-color="#3D3A56"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="32" y="32" width="960" height="960" rx="216"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <!-- lighter than the family's ground: the rim and the brackets are black and vanish on a dark one -->
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <g fill="none" stroke="#000" stroke-width="14" stroke-linecap="square">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
+    </g>
+  </g>
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#000" stroke-width="14"/>
+
+  <!-- a colour says what a part is: hair yellow, body white, clothes purple, machine mint; the glasses are plain red -->
+  <g transform="translate(51.2 66) scale(9.216)" fill="none" stroke-width="3.47" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#E8F1FF" d="M32 42L35 55L45 65H55L65 55L68 42M47 57H53M40 61V69L50 80L60 69V61"/>
+    <path stroke="#FFD23F" d="M32 42Q24 21 51 18L45 14Q72 12 68 42M34 34L58 24"/>
+    <path stroke="#B98CFF" d="M44 83L30 72L27 59L34 62M56 83L70 72L73 59L66 62M30 72L19 77L16 83M70 72L81 77L84 83"/>
+    <path stroke="#8DF5CF" d="M69 46L75 40V29M60 53L63 50"/>
+    <g stroke="#FF3048" fill="#FF3048" stroke-width="2.6">
+      <path d="M44 42H56"/>
+      <circle cx="40" cy="43" r="6.7"/>
+      <circle cx="60" cy="43" r="6.7"/>
+    </g>
+  </g>
+</svg>
