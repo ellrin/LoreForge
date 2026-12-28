@@ -849,8 +849,6 @@ struct LectureAskInput {
     current_doc_lines: String,
     #[serde(default)]
     current_equation_tex: String,
-    #[serde(default)]
-    glossary_hints: Vec<String>,
     question: String,
 }
 
@@ -907,89 +905,11 @@ async fn get_lecture_pack_lessons(State(st): State<AppState>) -> Json<Value> {
     Json(json!({ "count": lessons.len(), "lessons": lessons }))
 }
 
-fn build_grounded_tutor_fallback(input: &LectureAskInput) -> String {
-    let q = input.question.trim();
-    let lower = q.to_ascii_lowercase();
-    let matched_hint = input.glossary_hints.iter().find(|h| {
-        let hl = h.to_ascii_lowercase();
-        lower.split_whitespace().any(|tok| tok.len() >= 2 && hl.contains(tok))
-            || q.chars().any(|c| !c.is_ascii() && hl.contains(c) && q.len() >= 6)
-    });
-    let snippet_line = input
-        .current_doc_lines
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .unwrap_or("");
-
-    if lower.contains("apiserver") || lower.contains("api-server") || q.contains("直接連工作節點") {
-        return "切中要害！如果拿掉 kube-apiserver、讓工程師直接登入工作節點下指令，會立刻引發三個問題：第一，失去統一的身分驗證與權限審計（AuthN/AuthZ）；第二，寫進單機的變更不會同步紀錄到 etcd，排程器與其他節點完全不知情；第三，一旦該節點當機，叢集不知道期望副本數而徹底失去自癒能力。".into();
-    }
-
-    if lower.contains("拿掉") || lower.contains("刪掉") || lower.contains("沒有") || lower.contains("如果沒有") {
-        let focus = if !input.current_equation_tex.is_empty() {
-            "這一項在代數結構裡負責約束極端行為；一旦拿掉，系統就會退化成缺乏防呆機制的原始版本（例如失去阻尼煞車而持續震盪，或被大量簡單背景樣本淹沒梯度）。"
-        } else {
-            "這一行定義了狀態收斂與權責分離的邊界；若直接省掉，上游請求就會被迫綁死底層實體位址或失去自動修復能力。"
-        };
-        return format!(
-            "很好的反面思考！回到我們正在看的主題《{}》（{}）：{} 建議你可以直接在右邊副黑板把相關參數拉到極端值（例如 0）或開啟故障注入，親眼驗證系統怎麼失衡。",
-            input.course_title, input.section_heading, focus
-        );
-    }
-
-    if lower.contains("起源") || lower.contains("為什麼") || lower.contains("為何") || lower.contains("背景") {
-        return format!(
-            "問到核心了！在《{}》的「{}」這一段，我們先看背後的工程痛點：{}。所有公式與規格都不是憑空發明的，而是為了解決這個系統規模放大後的失控問題。",
-            input.course_title,
-            input.section_heading,
-            if input.beat_text.is_empty() {
-                "原本的手動或簡化做法在高維度與高併發環境下無法穩定收斂"
-            } else {
-                input.beat_text.trim()
-            }
-        );
-    }
-
-    if let Some(hint) = matched_hint {
-        return format!(
-            "針對你在「{}」問的「{}」，直接對應到本堂黑板上的核心概念：{}。你可以對照主黑板高亮處與副黑板曲線／行號一起驗證。",
-            input.section_heading, q, hint
-        );
-    }
-
-    if !snippet_line.is_empty() {
-        return format!(
-            "好問題！針對你對「{}」的提問，請先盯緊主黑板正在讀的這一行 `{}`：它的重點在於把「{}」講透——{}。如果想再深入，試著問我「如果把這一行拿掉會發生什麼事？」或直接進右邊做一次實驗驗證。",
-            q,
-            snippet_line,
-            input.section_heading,
-            if input.beat_text.is_empty() {
-                "每個元件或項次都承擔獨立且可驗證的責任"
-            } else {
-                input.beat_text.trim()
-            }
-        );
-    }
-
-    format!(
-        "針對你在《{} · {}》提出的「{}」：核心脈絡在於——{}。你可以點選主黑板上的彩色符號對照物理直覺與常見踩雷點，或在副黑板直接拖動參數觀察曲線如何回應。",
-        input.course_title,
-        input.section_heading,
-        q,
-        if input.beat_text.is_empty() {
-            "先把每個符號的單位與因果角色對齊，再看整個式子的動態平衡"
-        } else {
-            input.beat_text.trim()
-        }
-    )
-}
-
+/// Only a real answer: a made-up one was shown as the professor's and kept in his notes when the model failed.
 async fn post_lecture_ask(
     State(st): State<AppState>,
     Json(input): Json<LectureAskInput>,
-) -> Json<LectureAskResponse> {
-    let grounded = build_grounded_tutor_fallback(&input);
+) -> Result<Json<LectureAskResponse>, papers::Fail> {
     let sys = format!(
         "你是《{}》的授課教授 {}（{}）。學生在課堂上舉手發問。用親切清楚的繁體中文、3 到 5 句話直接回答，緊扣黑板上的內容；黑板沒有寫到、你又不確定的事，就說不確定。",
         input.course_title, input.lecturer_name, input.lecturer_title
@@ -998,16 +918,8 @@ async fn post_lecture_ask(
         "目前段落：{}\n黑板重點：{}\n原典／公式：{} {}\n\n學生的問題：{}",
         input.section_heading, input.beat_text, input.current_doc_lines, input.current_equation_tex, input.question
     );
-    if let Ok(answer) = st.models.text(llm::ASK, &sys, &user).await {
-        return Json(LectureAskResponse { lecturer_name: input.lecturer_name, answer, source: "model".into(), follow_up_hint: String::new() });
-    }
-
-    Json(LectureAskResponse {
-        lecturer_name: input.lecturer_name,
-        answer: grounded,
-        source: "grounded-seminar".into(),
-        follow_up_hint: "沒有可用的模型，這是課文整理的回答".into(),
-    })
+    let answer = st.models.text(llm::ASK, &sys, &user).await.map_err(|e| papers::Fail(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    Ok(Json(LectureAskResponse { lecturer_name: input.lecturer_name, answer, source: "model".into(), follow_up_hint: String::new() }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1453,9 +1365,11 @@ mod tests {
                 .to_string(),
             ))
             .unwrap();
-        let ask_body = facility_response(ask_req).await;
-        assert_eq!(ask_body["lecturerName"], "軌跡教授");
-        assert!(ask_body["answer"].as_str().unwrap().contains("PID"));
+        // no model here: said so, never an answer made up in the professor's name
+        let dir = TempDir::new().unwrap();
+        let app = build_router(AppState::new(dir.path().into(), dir.path().into(), dir.path().join("logs"), "ellrin".into(), true));
+        let res = app.oneshot(ask_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

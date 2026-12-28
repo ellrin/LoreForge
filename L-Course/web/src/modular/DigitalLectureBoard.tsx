@@ -248,32 +248,6 @@ export function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition)
   return typeof ctor === "function" ? (ctor as new () => BrowserSpeechRecognition) : null;
 }
 
-function answerProfessorOffline(question: string): string {
-  const lower = question.toLowerCase();
-  if (lower.includes("apiserver") || lower.includes("api-server") || lower.includes("直接連工作節點")) {
-    return "繞過 kube-apiserver 會失去統一驗證審計、etcd 叢集真相紀錄，以及節點異常時的自動修復能力。";
-  }
-  if (lower.includes("etcd")) {
-    return "etcd 是整個叢集唯一的狀態真相資料庫，只負責安全持久化期望狀態，絕不直接啟動容器；所有元件一律透過 kube-apiserver 與它同步。";
-  }
-  if (lower.includes("crd") || lower.includes("operator")) {
-    return "CRD 只在 API 字典裡註冊新資源欄位規格；真正監控狀態落差並自動建立 Head 與 Worker Pod 的，是持續跑 Reconcile 迴圈的 Operator 控制器。";
-  }
-  if (lower.includes("kd") || lower.includes("k_d") || lower.includes("微分") || lower.includes("阻尼")) {
-    return "拿掉微分阻尼後，系統只剩虛擬彈簧比例項：關節抵達目標時仍帶動能，缺乏速度煞車耗散能量，就會衝過頭反覆震盪。";
-  }
-  if (lower.includes("ki") || lower.includes("k_i") || lower.includes("積分")) {
-    return "即使加上重力前饋 g(q)，實機仍有未建模摩擦或未知負載造成微小殘餘誤差；小幅積分項負責把最後這點誤差歸零，同時需加限幅防止飽和。";
-  }
-  if (lower.includes("kp") || lower.includes("k_p") || lower.includes("比例")) {
-    return "比例項 K_p 就像虛擬彈簧係數：越大上升越快，但單獨拉太高會把自然頻率推高，在阻尼不足時引發劇烈過衝與馬達過電流。";
-  }
-  if (lower.includes("focal") || lower.includes("gamma") || lower.includes("γ")) {
-    return "調製因子 (1−p_t)ᵞ 會把模型已很有把握的背景框損失壓低百倍以上，讓訓練梯度真正集中在難分類的少量前景目標上。";
-  }
-  return "這題我現在答不了：要先在共用設定選一個模型。我把問題記進你的筆記了。";
-}
-
 /**
  * Synthesize domain-authentic, length-balanced adaptive quiz questions from the student's OWN asked Q&A!
  * STRICT RULE: Zero cross-domain distractors (never mention control theory in K8s!) and zero verbatim 3x copy-paste!
@@ -711,7 +685,7 @@ export function DigitalLectureBoard({
     setAskInput("");
     setLiveAnswer({ question: q, answer: "思考中…" });
 
-    let answer = answerProfessorOffline(q);
+    let answer = "";
     try {
       const res = await fetch("/api/lecture/ask", {
         method: "POST",
@@ -734,7 +708,13 @@ export function DigitalLectureBoard({
         if (data?.answer) answer = data.answer;
       }
     } catch {
-      // keep grounded offline answer
+      // no answer: said below
+    }
+    // his question stays in the field, and nothing goes into the notes
+    if (!answer) {
+      setAskInput(q);
+      setLiveAnswer({ question: q, answer: "這題沒有收到回答，請再送出一次。" });
+      return;
     }
 
     setLiveAnswer({ question: q, answer });
