@@ -198,6 +198,14 @@ body.panel-resizing iframe { pointer-events: none; }
   .picker { max-width: 30vw; }
   .fstate.saved { font-size: 0; gap: 0; padding: 0 4px; }
 }
+/* a tablet held upright: the top bar's groups ran over one another; the app's own tools scroll sideways when they still do not fit */
+@media (max-width: 940px) {
+  .top { gap: 6px; padding: 0 8px; }
+  .top .slot-lead { flex: none; }
+  .top .slot-primary { gap: 0; overflow-x: auto; scrollbar-width: none; }
+  .top .slot-primary > * { flex: none; }
+  .top .slot-primary .btn .lbl { display: none; }
+}
 @media (max-width: 760px) {
   .top { gap: 8px; padding: 0 8px; }
   .top .brand { display: none; }

@@ -1446,7 +1446,9 @@ body { background: var(--bg); }
 @media (max-width: 900px) {
   .grid > .blk { grid-column: 1 / -1 !important; }
   .rail { width: 64px; padding: 8px 6px; align-items: center; margin: 10px 0 10px 10px; }
-  .rail .pinfo, .rail .rail-add .lbl { display: none !important; }
+  .rail .pinfo, .rail .rail-add .lbl, .rail .rail-home span { display: none !important; }
+  .rail .rail-top { flex-direction: column; width: 100%; }
+  .rail .rail-add { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
   .main { padding: 12px 14px 36px; }
   .hero { height: 320px; }
   .hero img, .hero .pic { inset: 10px 136px; width: calc(100% - 272px); }
