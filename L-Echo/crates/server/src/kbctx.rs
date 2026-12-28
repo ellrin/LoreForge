@@ -471,14 +471,14 @@ fn strip(text: &str, words: &[&str]) -> String {
 }
 
 const FILLER: &[&str] = &[
-    "從知識庫", "我有", "知識庫裡面", "知識庫裡", "知識庫中", "知識庫", "我的卡片", "我的卡", "的卡片", "的卡", "卡片", "有哪些", "有什麼", "哪些", "關於", "有關", "相關", "考考我", "考我",
+    "一張卡", "那張卡", "這張卡", "一張", "一題", "那張", "這張", "隨便", "從知識庫", "我有", "知識庫裡面", "知識庫裡", "知識庫中", "知識庫", "我的卡片", "我的卡", "的卡片", "的卡", "卡片", "有哪些", "有什麼", "哪些", "關於", "有關", "相關", "考考我", "考我",
     "幫我", "給我", "請", "找出", "找", "列出", "一下", "吧", "嗎", "呢", "？", "?", "。", "！", "!", "，", ",", "我有", "裡面", "裡",
     " quiz me ", " test me ", " cards ", " card ", " my ", " the ", " about ", " on ", " list ", " find ", " which ", " do i have ", " have ", " show ", " me ", " in ", " kb ", " knowledge base ", " any ", " some ",
 ];
 
 fn topic_of(text: &str) -> String {
     let t = strip(&text.to_lowercase(), FILLER);
-    let t = t.split_whitespace().filter(|w| !matches!(*w, "卡" | "我" | "的")).collect::<Vec<_>>().join(" ");
+    let t = t.split_whitespace().filter(|w| !matches!(*w, "卡" | "我" | "的" | "用" | "一張" | "一題" | "這張" | "那張" | "隨便" | "來")).collect::<Vec<_>>().join(" ");
     t.trim_matches(|c: char| c == '的' || c.is_whitespace()).to_string()
 }
 
@@ -670,12 +670,15 @@ pub fn plan(cards: &[Card], turns: &[Turn], ask: &Ask, seed: u64) -> Plan {
                 let probe = [Turn { role: "user".into(), text: topic.clone(), ..Default::default() }];
                 retrieve(cards, &probe, 1).into_iter().next().or_else(|| list(cards, &topic, 1).1.into_iter().next())
             });
-            let card = on_topic.flatten().or_else(|| draw(cards, 1, seed).into_iter().next());
+            let hit = on_topic.flatten();
+            // another card without a word looked like the answer to what he asked
+            let missed = if hit.is_none() && !topic.is_empty() { format!("他指定「{topic}」，但知識庫裡沒有這方面的卡：先用一句話告訴他，再改考下面這張。\n") } else { String::new() };
+            let card = hit.or_else(|| draw(cards, 1, seed).into_iter().next());
             match card {
                 Some(c) => {
                     let (lines, _) = card_lines(std::slice::from_ref(&c));
                     p.quiz = Some(c.id.clone());
-                    p.system = format!("{OWN_CARDS}\n使用者要你考他。程式選了這張卡：\n{lines}根據卡片內容問他一個問題（只問這張卡），不要說出答案，也不要給提示。");
+                    p.system = format!("{OWN_CARDS}\n使用者要你考他。{missed}程式選了這張卡：\n{lines}根據卡片內容問他一個問題（只問這張卡），不要說出答案，也不要給提示。");
                     p.cards = vec![c];
                 }
                 None => {
@@ -852,6 +855,8 @@ mod tests {
 
     #[test]
     fn cards_are_asked_for_by_their_name() {
+        assert_eq!(intent("考我一張卡"), Some(Intent::Quiz(String::new())));
+        assert_eq!(intent("用 SLAM 那張卡考我"), Some(Intent::Quiz("slam".into())));
         assert!(["考我一張卡", "抽三張卡", "今天要複習哪些卡片", "quiz me on my cards"].iter().all(|t| names_cards(t)));
         assert!(!["考我這一段", "這裡卡住了，考我", "這段在說什麼", "這張卡寫錯了"].iter().any(|t| names_cards(t)));
     }
