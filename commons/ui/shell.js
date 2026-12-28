@@ -1020,6 +1020,11 @@
         };
         foot.append(b);
       }
+      // Enter in a one-line field is the main button, as in every form
+      body.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.defaultPrevented || isImeEvent(e) || e.target.tagName !== "INPUT") return;
+        e.preventDefault(); foot.querySelector(".btn.primary")?.click();
+      });
       dlg.append(h("div", { class: "dlg" }, h("div", { class: "dlg-head" }, h("h2", {}, title), ico("x", "關閉 Esc", () => dlg.close(), { class: "ico close" })), body, foot));
       dlg.addEventListener("close", () => { dlg.remove(); resolve(result); });
       document.body.append(dlg);
