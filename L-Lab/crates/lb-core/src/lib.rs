@@ -6,6 +6,7 @@ pub mod chron_bridge;
 pub mod fake;
 pub mod jobs;
 pub mod lore_json;
+pub mod remote;
 pub mod stats;
 pub mod store;
 pub mod traits;

@@ -21,9 +21,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod chat;
+mod clis;
 mod cors;
+mod council;
 mod research;
+mod results;
 mod sources;
+pub mod term;
 use sources::{EchoDraftState, LabEchoHost};
 
 pub const APP_ID: &str = "lb";
@@ -52,6 +57,7 @@ pub struct AppState {
     pub isolated: bool,
     pub terminals: Mutex<BTreeMap<String, TerminalEntry>>,
     pub echo_draft: Mutex<EchoDraftState>,
+    pub terms: term::Terms,
 }
 
 pub type Shared = Arc<AppState>;
@@ -62,19 +68,19 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn bad(msg: impl Into<String>) -> Self {
+    pub(crate) fn bad(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: msg.into(),
         }
     }
-    fn not_found(msg: impl Into<String>) -> Self {
+    pub(crate) fn not_found(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
             message: msg.into(),
         }
     }
-    fn internal(msg: impl Into<String>) -> Self {
+    pub(crate) fn internal(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: msg.into(),
@@ -98,7 +104,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-type Res<T> = Result<Json<T>, ApiError>;
+pub(crate) type Res<T> = Result<Json<T>, ApiError>;
 
 pub fn live_state(
     home: Option<lore_home::Home>,
@@ -125,6 +131,7 @@ pub fn live_state(
         isolated: false,
         terminals: Mutex::new(BTreeMap::new()),
         echo_draft: Mutex::new(EchoDraftState::default()),
+        terms: Default::default(),
     }))
 }
 
@@ -165,6 +172,7 @@ pub fn mock_state(
         isolated: true,
         terminals: Mutex::new(terms),
         echo_draft: Mutex::new(EchoDraftState::default()),
+        terms: Default::default(),
     }))
 }
 
@@ -279,6 +287,11 @@ pub fn router(shared: Shared) -> Router {
     shell_files(api)
         .merge(lore_chron::research_http::router(at.clone()))
         .merge(research::routes().layer(axum::Extension(at)))
+        .merge(chat::routes())
+        .merge(clis::routes())
+        .merge(council::routes())
+        .merge(results::routes())
+        .merge(term::routes())
         .merge(theme)
         .merge(lore_engines::router(engines))
         .merge(lore_shell::focus::router(focus))
