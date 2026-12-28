@@ -141,7 +141,7 @@ function destroyMonolith() {
 
 function setActiveRail(id, { broadcast = true, lock = undefined, forceUnlock = false } = {}) {
   if (!mz) return;
-  clearTimeout(mz.closeTimer);
+  cancelMonolithClose();
 
   if (forceUnlock) mz.lockedId = null;
   if (lock === true) mz.lockedId = id;
@@ -186,22 +186,28 @@ function setActiveRail(id, { broadcast = true, lock = undefined, forceUnlock = f
   }
 }
 
-function scheduleMonolithClose() {
-  if (!mz || mz.lockedId) return;
+// The author's rule: a panel is gone 0.8 s after the mouse left it; without one place for it, panels stayed open.
+const CLOSE_AFTER = 800;
+
+function cancelMonolithClose() {
+  if (!mz) return;
   clearTimeout(mz.closeTimer);
+  mz.closeTimer = null;
+}
+
+// 只在離開的那一刻起算；已經在倒數就不重來，否則在面板邊緣移動會一直延後。
+function scheduleMonolithClose() {
+  if (!mz || !mz.activeId || mz.lockedId || mz.closeTimer) return;
   mz.closeTimer = setTimeout(() => {
-    if (!mz || mz.lockedId) return;
-    // 若使用者正在抽屜內打字或有浮層開著，暫不收合
-    const focused = document.activeElement;
-    if (focused && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA') && mz.drawerEl.contains(focused)) return;
-    if (document.querySelector('.hit-extra')) return;
-    if (bridge) {
-      if (nativeInside) return;
-    } else if (mz.railEl.matches(':hover') || mz.drawerEl.matches(':hover')) {
-      return;
-    }
+    if (!mz) return;
+    mz.closeTimer = null;
+    if (mz.lockedId) return;
+    // 打到一半的字、開著的鬧鐘視窗不收掉；處理完就照常收合
+    const f = document.activeElement;
+    const typing = f?.matches?.('input, textarea') && mz.drawerEl.contains(f) && f.value;
+    if (typing || document.querySelector('.hit-extra')) { scheduleMonolithClose(); return; }
     setActiveRail(null, { broadcast: true });
-  }, 240);
+  }, CLOSE_AFTER);
 }
 
 function buildMonolithShell(spec) {
@@ -264,8 +270,8 @@ function buildMonolithShell(spec) {
     panes.set(g.id, pane);
 
     btn.addEventListener('mouseenter', () => {
-      if (editing) return;
-      clearTimeout(mz.closeTimer);
+      if (editing || bridge) return;   // App 裡只聽 Swift 的 nativeHover，兩套判定會互相打架
+      cancelMonolithClose();
       if (mz.lockedId && mz.lockedId !== g.id) {
         setActiveRail(g.id, { broadcast: true, lock: true });
       } else {
@@ -287,9 +293,11 @@ function buildMonolithShell(spec) {
     else setActiveRail(mz.activeId, { broadcast: true, lock: true });
   });
 
-  railEl.addEventListener('mouseleave', scheduleMonolithClose);
-  drawerEl.addEventListener('mouseenter', () => { if (mz) clearTimeout(mz.closeTimer); });
-  drawerEl.addEventListener('mouseleave', scheduleMonolithClose);
+  if (!bridge) {   // 用瀏覽器預覽時
+    railEl.addEventListener('mouseleave', scheduleMonolithClose);
+    drawerEl.addEventListener('mouseenter', cancelMonolithClose);
+    drawerEl.addEventListener('mouseleave', scheduleMonolithClose);
+  }
 
   // 即時更新光柱微數值與底部無框微狀態
   const unsubs = [];
@@ -430,33 +438,26 @@ on('cssChanged', () => {
 
 // ---------- 多螢幕純鏡像同步 & 原生免點擊懸停 ----------
 
-let nativeInside = false;
+let overPanel = false;   // 滑鼠現在在這個螢幕的按鈕或面板上
 
 on('nativeHover', ({ x, y, inside } = {}) => {
   if (!mz || editing) return;
-  nativeInside = !!inside;
-  if (!inside) {
+  const el = inside ? document.elementFromPoint(x, y) : null;
+  const rid = el?.closest?.('.mz-slot')?.dataset.rail;
+  if (!rid && !el?.closest?.('.mz-drawer, .hit-extra')) {
+    overPanel = false;
     scheduleMonolithClose();
     return;
   }
-  const el = document.elementFromPoint(x, y);
-  const slot = el?.closest?.('.mz-slot');
-  if (slot) {
-    clearTimeout(mz.closeTimer);
-    const rid = slot.dataset.rail;
-    if (mz.activeId !== rid) {
-      if (mz.lockedId && mz.lockedId !== rid) setActiveRail(rid, { broadcast: true, lock: true });
-      else setActiveRail(rid, { broadcast: true });
-    }
-    return;
+  const arrived = !overPanel;
+  overPanel = true;
+  cancelMonolithClose();
+  if (rid && mz.activeId !== rid) {
+    setActiveRail(rid, { broadcast: true, lock: mz.lockedId ? true : undefined });
+  } else if (arrived && mz.activeId) {
+    // 從另一個螢幕移過來：告訴它這裡還在用，取消它的倒數
+    call('syncState', { activeRail: mz.activeId, lockedRail: mz.lockedId }).catch(() => {});
   }
-  if (el?.closest?.('.mz-drawer, .hit-extra')) {
-    clearTimeout(mz.closeTimer);
-    return;
-  }
-  // 還在 14px 緩衝區邊緣、已經滑出實際面板外 → 準備收回
-  nativeInside = false;
-  if (mz.activeId && !mz.lockedId) scheduleMonolithClose();
 }, { replay: false });
 
 // 點進輸入框時才請 Swift 啟用視窗鍵盤焦點；平常點按鈕不搶前景且第一下就生效
@@ -466,7 +467,8 @@ document.addEventListener('focusin', e => {
 
 on('syncState', st => {
   if (!st || typeof st !== 'object') return;
-  if (mz && ('activeRail' in st || 'lockedRail' in st)) {
+  // Swift drops empty keys, so a missing activeRail means closed; skipping it left the other screen's panel open.
+  if (mz) {
     mz.lockedId = st.lockedRail || null;
     setActiveRail(st.activeRail || null, { broadcast: false });
   }
@@ -747,6 +749,7 @@ async function boot() {
   if (init.uiState && mz) {
     mz.lockedId = init.uiState.lockedRail || null;
     if (init.uiState.activeRail) setActiveRail(init.uiState.activeRail, { broadcast: false });
+    scheduleMonolithClose();   // 重新載入時滑鼠可能早就不在面板上
   }
   if (init.uiState) emit('syncState', init.uiState);
 
