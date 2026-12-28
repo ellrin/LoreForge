@@ -217,3 +217,16 @@ async fn the_model_knows_where_the_research_stands_only_when_it_is_meant() {
     assert!(seen[0].system.contains("街樹降溫") && seen[0].system.contains("懂與不懂"), "{}", seen[0].system);
     assert!(!seen[1].system.contains("街樹降溫"), "{}", seen[1].system);
 }
+
+#[tokio::test]
+async fn a_new_idea_does_not_go_to_the_only_research_there_is() {
+    let t = T::plain();
+    t.research("街樹降溫");
+    let said = ["我有個想法：讓機械手臂學會用觸覺插插頭", "幫我把這個想法排個時程"];
+    let o = t.offer(&said, json!({})).await.unwrap();
+    assert!(about(o["url"].as_str().unwrap()).contains("機械手臂"), "{o}");
+    let o = t.offer(&[said[0], "幫我找這個想法的文獻"], json!({})).await.unwrap();
+    assert!(!o.to_string().contains("街樹") && o["app"] == "lr", "{o}");
+    let o = t.offer(&["幫我找文獻"], json!({})).await.unwrap();
+    assert!(o.to_string().contains("街樹"), "{o}");
+}

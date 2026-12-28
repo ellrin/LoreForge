@@ -240,7 +240,7 @@ fn which_named(t: &Table, cards: &[Card], said: &[String]) -> bool {
 /// `lore-ch://research/new?about=…` with his words, when the conversation is about an idea.
 pub fn new_link(said: &[String]) -> Option<String> {
     let all = said.join("\n");
-    if !any(&all.to_lowercase(), &["研究", "點子", "題目", "論文題", "idea", "research"]) {
+    if !any(&all.to_lowercase(), &["研究", "點子", "題目", "論文題", "想法", "構想", "主意", "idea", "research"]) {
         return None;
     }
     let chars: Vec<char> = all.chars().collect();
@@ -280,7 +280,9 @@ fn about_now(s: &Shared, t: &Table, said: &[String], step: Step, document: bool)
         return About::Plain;
     }
     // an idea he talks about, and no research of his named: a new one, also when he has only one
-    if !which_named(t, &all, said) && step == Step::Stage(Stage::Plan) && new_link(said).is_some() {
+    // (「這個想法」 went to the one research there was)
+    let this = said.last().is_some_and(|x| any(x, &["這個想法", "這個點子", "這個題目", "這個構想", "這個主意", "this idea"]));
+    if !which_named(t, &all, said) && (step == Step::Stage(Stage::Plan) || (this && step != Step::Next)) && new_link(said).is_some() {
         return About::Plain;
     }
     let stage_of = |c: &Card| match step {
