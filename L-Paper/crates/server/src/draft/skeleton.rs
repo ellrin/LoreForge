@@ -3969,7 +3969,11 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         let _ = super::frontmatter::generate_and_apply(&s, &c, &source, &venue, None, false).await;
     }
     let mut to_keep = kept_apart;
-    if only.is_none() && b.materialize_floats {
+    // a table alone needs its Chinese names in English too: only a paper with a figure left to draw got them,
+    // and every other one printed `---` for the names
+    let figure_left = pc_core::draft::figures::stand_ins(&c.dir).iter().any(|si| si.kind != "table");
+    let table_names = super::autofloats::has_cjk_table(&source) && !(b.auto_floats && figure_left) && has_writing_engine(&s, None).await;
+    if only.is_none() && (b.materialize_floats || table_names) {
         let report = super::autofloats::materialize_figures(&s, &c, &source).await;
         let said: Vec<String> = report.warnings.iter().chain(&report.errors).cloned().collect();
         warnings.extend(said.iter().cloned());

@@ -57,6 +57,10 @@ fn script() -> Value {
             {"has": "Gizmo statistics", "reply": written(CLEAN)},
             {"has": "", "reply": written("Table~\\ref{tab:notes} shows the measures.")},
         ],
+        "pc-draft-turn": [
+            {"has": "平地訓練", "reply": {"translations": [{"src": "實驗", "en": "Run"}, {"src": "平地訓練", "en": "Flat training"}]}},
+            {"has": "斜坡訓練", "fail": "model down"},
+        ],
         "pc-table-variants": [
             {"has": ESCALATE, "fail": "model down"},
             {"has": NOTHING, "reply": {"proposals": []}},
@@ -352,4 +356,46 @@ async fn failed_handover_restores_clean_paragraph_and_note() {
     assert!(table.contains("percentile bootstrap"), "the note stays at its table: {methods}");
     let record = std::fs::read_to_string(pc_core::draft::session::DraftScope::Paper.dir(&p.dir).join("table-facts.json")).unwrap();
     assert!(record.contains("restored"), "{record}");
+}
+
+/// A paper whose record table has Chinese names and no confirmed card; its table is all there is to print.
+fn chinese(name: &'static str, row: &str) -> Paper {
+    let p = Paper::new(name, "plain", ["Zorp", "Wug", "Blicket"]);
+    let at = pc_core::draft::session::DraftScope::Paper.dir(&p.dir);
+    let mut sess = pc_core::draft::session::Session::load_in(&at).unwrap();
+    sess.record_card = None;
+    sess.figures.as_mut().unwrap().items[0].evidence = vec!["R1".into()];
+    let cells = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+    sess.tables = vec![pc_core::draft::session::ResultTable {
+        id: "R1".into(),
+        caption: "Measures of the runs".into(),
+        columns: cells("實驗", "Success (%)"),
+        rows: vec![cells(row, "61.2"), cells("Wug", "83.5")],
+        ..Default::default()
+    }];
+    sess.save_in(&at).unwrap();
+    p
+}
+
+async fn place_as_the_page_does(name: &str) -> Value {
+    let (code, v) = call(M::POST, &format!("/api/papers/{name}/draft/skeleton/place"), json!({ "auto_floats": true })).await;
+    assert_eq!(code, 200, "{v}");
+    v
+}
+
+/// Only a paper with a figure left to draw got its Chinese names in English; every other one printed `---`.
+#[tokio::test]
+async fn chinese_names_are_translated_when_the_table_is_all_there_is() {
+    let p = chinese("cjknames", "平地訓練");
+    let v = place_as_the_page_does(p.name).await;
+    let tex = p.results();
+    assert!(tex.contains("Flat training") && tex.contains("Run") && !tex.contains("---"), "{tex}");
+    assert!(!v.to_string().contains("沒翻成英文"), "{v}");
+}
+
+#[tokio::test]
+async fn a_failed_translation_is_said() {
+    let p = chinese("cjkfailed", "斜坡訓練");
+    let v = place_as_the_page_does(p.name).await;
+    assert!(v.to_string().contains("沒翻成英文"), "{v}\n{}", p.results());
 }

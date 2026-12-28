@@ -2346,6 +2346,15 @@ async fn generate_plot_pdf(
 
 // ── Main entry points ───────────────────────────────────────────────────────
 
+fn cjk_table(t: &ResultTable) -> bool {
+    t.columns.iter().chain(t.rows.iter().flatten()).any(|c| has_cjk(c)) || has_cjk(&t.note)
+}
+
+/// A record table with Chinese names is printed from the record (no confirmed 公版紀錄).
+pub(super) fn has_cjk_table(sess: &Session) -> bool {
+    record_card(sess).is_none() && sess.tables.iter().any(cjk_table)
+}
+
 /// Translate any CJK text in `sess.tables` cells/columns/notes into concise academic English
 /// in a single fast LLM batch call so tables compile cleanly in English `pdflatex`.
 async fn translate_cjk_tables(s: &crate::Shared, sess: &Session) -> Session {
@@ -3110,14 +3119,14 @@ pub(crate) async fn materialize_figures_in(
     let cjk_table_ids: BTreeSet<String> = sess
         .tables
         .iter()
-        .filter(|t| {
-            t.columns.iter().any(|c| has_cjk(c))
-                || t.rows.iter().any(|r| r.iter().any(|c| has_cjk(c)))
-                || has_cjk(&t.note)
-        })
+        .filter(|t| cjk_table(t))
         .map(|t| t.id.clone())
         .collect();
     let mut translated=translate_cjk_tables(s,sess).await;
+    // the names left in Chinese are printed as `---`: said, or the user finds it in the PDF
+    if has_cjk_table(&translated) {
+        report.warnings.push("表格裡有中文名稱沒翻成英文，先印成「---」，再按一次「放進論文」".into());
+    }
     review_plots(&mut translated);
     let sess=&translated;
     for item in sess.figures.iter().flat_map(|p|&p.items){
