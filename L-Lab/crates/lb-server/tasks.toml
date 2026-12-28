@@ -15,3 +15,13 @@ label = "整理實驗提交說明"
 class = "tidy"
 default = "local:current"
 fallback = "claude:selected"
+
+[task.lb-council-sort]
+agy = true
+label = "分類會議結論"
+class = "tidy"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 4000
+offline = false
