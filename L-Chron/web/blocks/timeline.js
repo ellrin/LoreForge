@@ -80,8 +80,9 @@ window.ChronTimeline = {
           try { await ctx.api.putEntry(ctx.pid, { ...e, text }); reload(); } catch (err) { LoreShell.toast(err.message, { err: true }); }
         };
       };
-      row.querySelector('[data-a="del"]').onclick = async () => {
-        if (!confirm("刪除這一筆紀錄？")) return;
+      row.querySelector('[data-a="del"]').onclick = async (ev) => {
+        // not confirm(): in the Mac app it returns a promise, so the entry went without asking
+        if (!(await LoreShell.ask(ev.currentTarget, "刪除這一筆紀錄？", [{ label: "取消", value: null }, { label: "刪除", value: true, danger: true }]))) return;
         try { await ctx.api.deleteEntry(ctx.pid, e.id); reload(); } catch (err) { LoreShell.toast(err.message, { err: true }); }
       };
       return row;

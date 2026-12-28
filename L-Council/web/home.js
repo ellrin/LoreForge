@@ -67,7 +67,8 @@
           img.src = "/api/portraits/" + encodeURIComponent(key);
           img.loading = "lazy";
           const del = icoBtn("x", "移除頭像 " + (i + 1), async () => {
-            if (!confirm("從本機圖庫移除這張圖？已建立的會議會保留當時的頭像。")) return;
+            // not confirm(): in the Mac app it returns a promise, so the thing went without asking
+            if (!(await LoreShell.ask(del, "從本機圖庫移除這張圖？已建立的會議會保留當時的頭像。", [{ label: "取消", value: null }, { label: "移除", value: true, danger: true }]))) return;
             del.disabled = true;
             try { await api.removePortrait(key); await refresh(); }
             catch (e) { note.textContent = e.message; del.disabled = false; }
@@ -143,9 +144,9 @@
           b.append(el("span", "open-where", [scene, paper ? m.topic.title || m.topic.doc : "", m.contents ? `${m.contents} 份` : ""].filter(Boolean).join(" · ")));
           b.append(el("time", "", day(m.created)));
           b.onclick = () => open(m.id);
-          const del = icoBtn("x", "刪除這場討論", (ev) => {
+          const del = icoBtn("x", "刪除這場討論", async (ev) => {
             ev.stopPropagation();
-            if (!window.confirm(`確定要永久刪除「${label}」嗎？此動作無法復原。`)) return;
+            if (!(await LoreShell.ask(del, `永久刪除「${label}」？無法復原。`, [{ label: "取消", value: null }, { label: "刪除", value: true, danger: true }]))) return;
             del.disabled = true;
             api.deleteMeeting(m.id).then(() => {
               window.LoreShell?.toast?.("已刪除討論");

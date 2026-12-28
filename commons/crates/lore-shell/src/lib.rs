@@ -307,6 +307,36 @@ mod tests {
         assert!(POLISH_JS.contains("LoreShell.permissions.open(perm)"));
     }
 
+    /// In the Mac app `confirm()` returns a promise, which counts as yes: a meeting was deleted without asking.
+    #[test]
+    fn no_page_asks_with_the_browsers_own_dialog() {
+        fn walk(d: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+                if p.is_dir() {
+                    if !["node_modules", "dist", "vendor", "target"].contains(&name.as_str()) { walk(&p, out); }
+                } else if [".js", ".ts", ".tsx", ".html"].iter().any(|x| name.ends_with(x)) && !name.contains(".min.") {
+                    let text = std::fs::read_to_string(&p).unwrap_or_default();
+                    let lines: Vec<&str> = text.lines().collect();
+                    for (n, line) in lines.iter().enumerate() {
+                        // a fallback for a page without the shell is fine
+                        if lines[n.saturating_sub(2)..n].iter().any(|l| l.contains("LoreShell?.ask")) { continue; }
+                        let code = line.split("//").next().unwrap_or("").replace("window.", "");
+                        let own = ["confirm(", "alert(", "prompt("].iter().any(|w| code.match_indices(w).any(|(i, _)| !code[..i].ends_with(|c: char| c.is_alphanumeric() || "._$".contains(c)) && !code[..i].ends_with("function ")));
+                        if own { out.push(format!("{}:{}", p.display(), n + 1)); }
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut found = Vec::new();
+        for app in std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("L-")) {
+            for d in ["web", "ui"] { walk(&app.path().join(d), &mut found); }
+        }
+        walk(&root.join("commons/ui"), &mut found);
+        assert!(found.is_empty(), "use LoreShell.ask: {found:#?}");
+    }
+
     #[test]
     fn files_are_served() {
         assert_eq!(FILES.len(), 12);

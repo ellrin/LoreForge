@@ -40,8 +40,9 @@ window.ChronViews = (function () {
         ctx.open("sources");
       };
       row.querySelector('[data-a="edit"]').onclick = () => edit(s);
-      row.querySelector('[data-a="del"]').onclick = async () => {
-        if (!confirm(`刪除來源「${s.name}」？已抓到的動態會留著。`)) return;
+      row.querySelector('[data-a="del"]').onclick = async (e) => {
+        // not confirm(): in the Mac app it returns a promise, so the source went without asking
+        if (!(await LoreShell.ask(e.currentTarget, `刪除來源「${s.name}」？已抓到的動態會留著。`, [{ label: "取消", value: null }, { label: "刪除", value: true, danger: true }]))) return;
         try { await ctx.api.putSources(ctx.pid, defs.filter((d) => d.id !== s.id)); } catch (e) { LoreShell.toast(e.message, { err: true }); }
         ctx.open("sources");
       };
