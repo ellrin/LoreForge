@@ -14,8 +14,8 @@ body { background: var(--bg); color: var(--text); }
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   /* --lrs-h: the research line under the top bar (/research.js), 0 without one */
-  grid-template-rows: var(--top-h) minmax(0, 1fr) auto;
-  row-gap: var(--lrs-h, 0px);
+  /* in the first row, not a row-gap: a gap was added above the dock too and cut the page off */
+  grid-template-rows: calc(var(--top-h) + var(--lrs-h, 0px)) minmax(0, 1fr) auto;
   height: 100vh;
   overflow: hidden;
   background: var(--bg);
@@ -2112,9 +2112,10 @@ dialog.dialog.ns-dlg .seg button[aria-pressed="true"] {
 button.pill { cursor: pointer; font: inherit; font-size: 12px; }
 /* a table wider than its block scrolls inside it; the row's buttons stay in sight */
 .table-scroll .exp-table th:last-child,
-.table-scroll .exp-table td:last-child { position: sticky; right: 0; background: var(--surface); }
+.table-scroll .exp-table td:last-child { position: sticky; right: 0; background: var(--panel); }
 
 /* ── The study page: blocks, files, code, dock ─────────────────────────── */
+.lab > .top { align-self: start; height: var(--top-h); }
 .lab > .rail { grid-column: 1; grid-row: 2 / 4; }
 .lab > .main { grid-column: 2; grid-row: 2; }
 .lab > .dock { grid-column: 2; grid-row: 3; }
