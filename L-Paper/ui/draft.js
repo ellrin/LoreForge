@@ -1284,7 +1284,7 @@ const PCDraft = (() => {
     const items = (sess().pending ?? []).map((x) => ({ ...x, cells: [...(x.cells ?? [])], note: { ...x.note } }));
     if (!noHead) main.append(hq("待補", "還在等資料、但論文一定要有的結果。對話會問你為什麼需要、預期什麼；草稿照預期方向寫並標出來；結果出來後在這裡「填結果」。"));
     items.forEach((it) => main.append(pendingCard(it, false, items)));
-    const add = input("", "還在等的結果（例如：外部醫院的 Dice）");
+    const add = input("", "還在等的結果（例如：真機測試的成功率）");
     const addP = () => {
       const v = add.value.trim();
       if (!v) return;
@@ -1454,7 +1454,7 @@ const PCDraft = (() => {
       waiting.forEach((it) => main.append(pendingCard(it, true)));
     }
     main.append(hq("新增修訂", "老師或審稿人要你補什麼？補了什麼實驗、數據、圖、文獻？寫下來（放在哪裡、想怎麼寫都可以寫進去），再按「產生修改方案」。新的實驗記錄請在第 2 步上傳並重新整理；新文獻先在文獻視窗加入文獻庫。"));
-    const req = input(D.revDraft ?? "", "例：審稿人要求外部驗證。我補了另一家醫院 120 張影格，Dice 0.71；想放在 Results 主表之後，並在 Discussion 提一句。", "textarea");
+    const req = input(D.revDraft ?? "", "例：審稿人要求真機驗證。我補了 120 次真機測試，成功率 71%；想放在 Results 主表之後，並在 Discussion 提一句。", "textarea");
     req.rows = 4;
     req.oninput = () => (D.revDraft = req.value);
     const sec = el("select", "np-input df-home");
