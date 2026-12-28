@@ -320,10 +320,17 @@
     const input = wrap.querySelector("#qin");
     if (window.LoreChoices && LoreChoices.mic) { const m = LoreChoices.mic(input, () => go()); if (m) wrap.querySelector("#qmic").append(m); }
     async function go() {
-      const text = input.value.trim();
-      if (!text) return;
-      let pv;
-      try { pv = await ChronApi.quick(text, ctx.pid); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
+      const text = input.value.trim(), send = wrap.querySelector("#qgo"), box = wrap.querySelector("#qprev");
+      if (!text || send.disabled) return;
+      // the reading takes seconds: say so, take no second press, and let him stop it
+      let stopped = false, pv;
+      send.disabled = input.readOnly = true;
+      const over = () => { send.disabled = input.readOnly = false; };
+      box.innerHTML = `<div class="preview-card" role="status"><span class="what">整理中…</span><button class="ghost" id="qstop">取消</button></div>`;
+      box.querySelector("#qstop").onclick = () => { stopped = true; box.innerHTML = ""; over(); input.focus(); };
+      try { pv = await ChronApi.quick(text, ctx.pid); } catch (e) { if (!stopped) { box.innerHTML = ""; over(); LoreShell.toast(e.message, { err: true }); } return; }
+      if (stopped) return;
+      box.innerHTML = ""; over();
       const destination = S.projects.find(item => item.project.id === pv.project);
       if (!destination) { LoreShell.toast("請重新選取專案", { err: true }); return; }
       const a = pv.action;

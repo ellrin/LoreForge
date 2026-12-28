@@ -65,7 +65,7 @@ window.ChronOverview = (function () {
     });
     return `<div class="ov-trend" data-index="${r.index}">
       <div>近十二週　／　${days} 天有紀錄</div>
-      <div class="ov-weeks">${weeks.join("")}</div>
+      ${days ? `<div class="ov-weeks">${weeks.join("")}</div>` : ""}
       <div>每日紀錄　　${shortDate(r.dates[0])} — ${shortDate(r.dates[83])}</div>
       <div class="ov-dates">${dates.join("")}</div></div>`;
   }
