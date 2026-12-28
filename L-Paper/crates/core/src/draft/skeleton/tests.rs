@@ -27,10 +27,10 @@ fn small() -> Skeleton {
     let mut sk = Skeleton {
         sections: vec![
             Section { id: "s1".into(), title: "Results".into(), role: "results".into(), blocks: vec![
-                Block { id: "b1".into(), title: "A vs B".into(), heading: None, purpose: "A wins".into(), of: None, paras: vec![para("p1", "A 對 B"), para("p2", "B 對 C")] },
-                Block { id: "b2".into(), title: "外部".into(), heading: None, purpose: "".into(), of: None, paras: vec![para("p3", "外部結果")] },
+                Block { id: "b1".into(), title: "A vs B".into(), heading: None, raw_headings: vec![], purpose: "A wins".into(), of: None, paras: vec![para("p1", "A 對 B"), para("p2", "B 對 C")] },
+                Block { id: "b2".into(), title: "外部".into(), heading: None, raw_headings: vec![], purpose: "".into(), of: None, paras: vec![para("p3", "外部結果")] },
             ] },
-            Section { id: "s2".into(), title: "Discussion".into(), role: "discussion".into(), blocks: vec![Block { id: "b3".into(), title: "為什麼".into(), heading: None, purpose: "".into(), of: Some("b2".into()), paras: vec![para("p4", "解釋"), para("p5", "限制")] }] },
+            Section { id: "s2".into(), title: "Discussion".into(), role: "discussion".into(), blocks: vec![Block { id: "b3".into(), title: "為什麼".into(), heading: None, raw_headings: vec![], purpose: "".into(), of: Some("b2".into()), paras: vec![para("p4", "解釋"), para("p5", "限制")] }] },
         ],
         ..Default::default()
     };
@@ -130,7 +130,7 @@ fn undo_restores_structure_but_keeps_what_was_written_meanwhile() {
     sk.apply(Op::Move { id: "p1".into(), to: "b2".into(), at: None, reason: "r".into() }).unwrap();
     // a fill lands on p1 after the move
     let p = sk.para_mut("p1").unwrap();
-    p.points.push(Point { text: "來自回答".into(), from: Some("q1".into()) });
+    p.points.push(Point { text: "來自回答".into(), from: Some("q1".into()), ..Default::default() });
     p.settle_state();
     sk.apply(Op::Undo).unwrap();
     assert_eq!(sk.order(), ["p1", "p2", "p3", "p4", "p5"], "back where it was");
@@ -141,7 +141,7 @@ fn undo_restores_structure_but_keeps_what_was_written_meanwhile() {
     // an edit's undo restores only the fields it changed
     let f = |v: serde_json::Value| v.as_object().unwrap().clone();
     sk.apply(Op::Edit { id: "p2".into(), fields: f(serde_json::json!({ "say": "改過" })) }).unwrap();
-    sk.para_mut("p2").unwrap().points.push(Point { text: "背景".into(), from: Some("q2".into()) });
+    sk.para_mut("p2").unwrap().points.push(Point { text: "背景".into(), from: Some("q2".into()), ..Default::default() });
     sk.apply(Op::Undo).unwrap();
     let p = sk.para("p2").unwrap();
     assert_eq!(p.say, "B 對 C");
@@ -374,42 +374,43 @@ fn inventory_comes_from_the_record_and_the_figure_plan() {
     let s = recorded();
     let fresh = inventory::fresh(&s, &[("eq:loss".into(), "損失函數".into())]);
     let kinds: Vec<(&str, &str, &str, bool)> = fresh.iter().map(|(src, i)| (src.as_str(), i.kind.as_str(), i.label.as_str(), i.keep)).collect();
+    // Unclaimed ResultTable R2 is kept in unused_tables rather than auto-spawning a paper table.
     assert_eq!(
         kinds,
         [
             ("fig:T1", "table", "tab:main", true),
             ("fig:F1", "flow", "fig:overview", true),
             ("fig:F2", "figure", "fig:cut", false),
-            ("tab:R2", "table", "tab:external-set", true),
             ("exp:E1", "finding", "", true),
             ("thought:H1", "finding", "", true),
             ("eq:eq:loss", "equation", "eq:loss", true),
         ]
     );
+    assert_eq!(inventory::unused_tables(&s).iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["R2"]);
     assert_eq!(fresh[0].1.evidence, ["R1"], "an id the record does not have is dropped");
-    assert_eq!(fresh[5].1.evidence, ["H1", "E1"]);
+    assert_eq!(fresh[4].1.evidence, ["H1", "E1"]);
     let mut sk = Skeleton::default();
     inventory::merge(&mut sk, fresh.clone());
-    assert_eq!(sk.inventory.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["v1", "v2", "v3", "v4", "v5", "v6", "v7"]);
+    assert_eq!(sk.inventory.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["v1", "v2", "v3", "v4", "v5", "v6"]);
     // the same list again: same ids
     inventory::merge(&mut sk, fresh.clone());
-    assert_eq!(sk.inventory.len(), 7);
-    assert_eq!(sk.inventory[6].id, "v7");
+    assert_eq!(sk.inventory.len(), 6);
+    assert_eq!(sk.inventory[5].id, "v6");
     // the author chooses, adds an algorithm; a later record change adds one item and drops one
-    inventory::choose(&mut sk, &["v1".into(), "v5".into()], vec![inventory::Added { kind: "algorithm".into(), title: "Training loop".into(), note: "".into() }, inventory::Added { kind: "figure".into(), title: "失敗案例".into(), note: "作者新增".into() }]).unwrap();
+    inventory::choose(&mut sk, &["v1".into(), "v4".into()], vec![inventory::Added { kind: "algorithm".into(), title: "Training loop".into(), note: "".into() }, inventory::Added { kind: "figure".into(), title: "失敗案例".into(), note: "作者新增".into() }]).unwrap();
     let alg = sk.inventory.iter().find(|i| i.kind == "algorithm").unwrap();
-    assert_eq!((alg.id.as_str(), alg.label.as_str(), alg.tool.as_str(), alg.by_author, alg.pending, alg.keep), ("v8", "alg:training-loop", "algorithm", true, true, true));
-    assert_eq!(sk.inventory.iter().find(|i| i.id == "v9").unwrap().label, "fig:v9", "a Chinese title: the id as the label");
+    assert_eq!((alg.id.as_str(), alg.label.as_str(), alg.tool.as_str(), alg.by_author, alg.pending, alg.keep), ("v7", "alg:training-loop", "algorithm", true, true, true));
+    assert_eq!(sk.inventory.iter().find(|i| i.id == "v8").unwrap().label, "fig:v8", "a Chinese title: the id as the label");
     assert!(inventory::choose(&mut sk, &[], vec![inventory::Added { kind: "poem".into(), title: "x".into(), note: "".into() }]).is_err());
     let mut s2 = s.clone();
     s2.thoughts.clear();
     s2.experiments.push(crate::draft::session::Experiment { id: "E3".into(), title: "Ablation".into(), result: "-0.02".into(), ..Default::default() });
     let keep_before: Vec<(String, bool)> = sk.inventory.iter().map(|i| (i.id.clone(), i.keep)).collect();
     inventory::merge(&mut sk, inventory::fresh(&s2, &[("eq:loss".into(), "損失函數".into())]));
-    assert!(sk.inventory.iter().all(|i| i.id != "v6"), "the thought is gone from the record");
+    assert!(sk.inventory.iter().all(|i| i.id != "v5"), "the thought is gone from the record");
     let new = sk.inventory.iter().find(|i| i.title == "Ablation").unwrap();
-    assert_eq!(new.id, "v10");
-    for (id, keep) in keep_before.iter().filter(|(id, _)| id != "v6") {
+    assert_eq!(new.id, "v9");
+    for (id, keep) in keep_before.iter().filter(|(id, _)| id != "v5") {
         assert_eq!(sk.inventory.iter().find(|i| &i.id == id).unwrap().keep, *keep, "{id}: the author's choice stays");
     }
     let b = inventory::block(&sk);
@@ -431,6 +432,7 @@ fn plot_claimed_result_table_does_not_spawn_duplicate_auto_table() {
         ResultTable { id: "R1".into(), caption: "External evaluation".into(), ..Default::default() },
         ResultTable { id: "R2".into(), caption: "Unplottable summary".into(), ..Default::default() },
         ResultTable { id: "R3".into(), caption: "Removed plot data".into(), ..Default::default() },
+        ResultTable { id: "R4".into(), caption: "Already inserted table".into(), inserted: true, ..Default::default() },
     ];
     s.figures = Some(FigurePlan {
         items: vec![
@@ -442,9 +444,16 @@ fn plot_claimed_result_table_does_not_spawn_duplicate_auto_table() {
     });
     let fresh = inventory::fresh(&s, &[]);
     let srcs: Vec<&str> = fresh.iter().map(|(src, _)| src.as_str()).collect();
-    assert!(!srcs.contains(&"tab:R1"), "R1 is claimed by kept plottable figure F1: {srcs:?}");
-    assert!(srcs.contains(&"tab:R2"), "R2's plot failed plot_review so fallback table must stay: {srcs:?}");
-    assert!(srcs.contains(&"tab:R3"), "R3's plot was removed so fallback table must stay: {srcs:?}");
+    assert!(!srcs.contains(&"tab:R1"), "R1 is claimed by kept figure F1: {srcs:?}");
+    assert!(!srcs.contains(&"tab:R2"), "F2 stays kept (pending) so R2 must not auto-spawn a table: {srcs:?}");
+    assert!(!srcs.contains(&"tab:R3"), "unallocated R3 stays in unused_tables instead of auto-spawning a paper table: {srcs:?}");
+    assert!(srcs.contains(&"tab:R4"), "already-inserted R4 stays in inventory: {srcs:?}");
+    // F2 stays kept with pending = true even though plot_review is Some
+    let f2 = fresh.iter().find(|(src, _)| src == "fig:F2").map(|(_, inv)| inv).unwrap();
+    assert!(f2.keep && f2.pending, "awaiting/unplottable figure stays kept and marked pending");
+    // Unallocated R3 is exposed cleanly in unused_tables
+    let unused = inventory::unused_tables(&s);
+    assert_eq!(unused.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["R3"]);
 }
 
 fn known() -> plan::Known {
@@ -495,7 +504,7 @@ fn a_plan_is_checked_by_code() {
     let x1 = &p.sections[1].blocks[0].paras[0];
     assert_eq!(x1.id, "p1");
     assert_eq!((x1.floats.clone(), x1.cites.clone(), x1.sources.clone(), x1.pending.clone()), (vec!["tab:main".to_string()], vec!["lee2020".to_string()], vec!["E1".to_string()], vec!["P1".to_string()]));
-    assert_eq!(x1.points, [Point { text: "A 0.91，B 0.87".into(), from: None }]);
+    assert_eq!(x1.points, [Point { id: "pt1".into(), text: "A 0.91，B 0.87".into(), from: None, ..Default::default() }]);
     assert_eq!(x1.state, State::Points, "a paragraph with points starts in points");
     assert_eq!(p.sections[1].blocks[0].paras[1].state, State::Outline);
     assert_eq!(p.uses.get("p1").unwrap(), &vec!["g1".to_string()]);
@@ -579,7 +588,7 @@ fn fill(points: &[&str], conclusion: &str, follow: Option<&str>) -> plan::FillRe
 #[test]
 fn a_fill_lands_where_the_paragraph_is_now() {
     let mut sk = small();
-    sk.para_mut("p3").unwrap().points.push(Point { text: "planner".into(), from: None });
+    sk.para_mut("p3").unwrap().points.push(Point { text: "planner".into(), from: None, ..Default::default() });
     let q = answered(&mut sk, "p3", "兩邊資料來源不同");
     sk.para_mut("p3").unwrap().busy = Some("fill".into());
     // the author moves the paragraph while the fill runs
@@ -697,6 +706,13 @@ fn write_only_what_has_no_text_unless_one_paragraph_is_asked() {
     let m = plan::write_more(&sk, "p2");
     assert!(m.contains("A wins") && m.contains("承接 A 對 B"), "{m}");
     assert!(plan::write_more(&sk, "p1").contains("The next paragraph will say (do not say it here): B 對 C"));
+    for want in ["$-0.100$", "5.5\\%", "0.900 (95\\% CI 0.800 to 0.950)", "held-out"] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    sk.sections[0].role = "methods".into();
+    assert!(!plan::write_more(&sk, "p2").contains("open with the finding"));
+    sk.sections[0].role = "results".into();
+    assert!(plan::write_more(&sk, "p2").contains("open with the finding"));
 }
 
 #[test]
@@ -781,7 +797,7 @@ fn the_later_steps_read_the_skeleton() {
     let mut sk = small();
     sk.sections.insert(0, Section { id: "s3".into(), title: "Related work".into(), role: "related".into(), blocks: vec![Block { id: "b9".into(), title: "前人".into(), paras: vec![para("p9", "前人做法")], ..Default::default() }] });
     sk.para_mut("p1").unwrap().text = "Method A was better.".into();
-    sk.para_mut("p1").unwrap().points.push(Point { text: "0.91".into(), from: None });
+    sk.para_mut("p1").unwrap().points.push(Point { text: "0.91".into(), from: None, ..Default::default() });
     sk.para_mut("p4").unwrap().text = "The prior helps \\pendingdep{P1}.".into();
     s.drafts.push(DraftSection { section: "Abstract".into(), paras: vec![DraftPara { para: "abs".into(), text: "We compare.".into(), ..Default::default() }], ..Default::default() });
     s.drafts.push(DraftSection { section: "Results".into(), paras: vec![DraftPara { para: "old".into(), text: "Old.".into(), ..Default::default() }], ..Default::default() });
@@ -872,4 +888,43 @@ fn citation_edit_undo_match_and_verify_flow() {
     sk.decide(&tid, "c2", true).unwrap();
     assert_eq!(sk.para("p1").unwrap().say, "坐姿掃描的比較");
     assert_eq!(sk.para("p1").unwrap().cites, vec!["smith2019"]);
+}
+
+#[test]
+fn the_take_home_question_comes_before_older_open_ones() {
+    let mut k = Skeleton::default();
+    let open = |anchor: &str| Thread { anchor: anchor.into(), kind: "choice".into(), status: "open".into(), question: "?".into(), ..Default::default() };
+    let first = k.add_thread(open("p1"));
+    assert_eq!(k.next(), Some(first));
+    let take = k.add_thread(open(crate::draft::ask::TAKEAWAY_ANCHOR));
+    assert_eq!(k.next(), Some(take));
+}
+
+#[test]
+fn an_answer_marks_the_result_and_what_draws_on_it_only() {
+    use crate::draft::rules::{Basis, Reason};
+    let para = |id: &str, source: &str| Para { id: id.into(), say: id.into(), sources: vec![source.into()], text: "Text.".into(), state: State::Text, ..Default::default() };
+    let section = |role: &str, paras: Vec<Para>| Section { id: role.into(), title: role.into(), role: role.into(), blocks: vec![Block { id: format!("b-{role}"), paras, ..Default::default() }] };
+    let mut k = Skeleton { sections: vec![section("methods", vec![para("m", "R1")]), section("results", vec![para("r", "R1"), para("r2", "R2")]), section("discussion", vec![para("d", "R1"), para("d2", "R2")]), section("conclusion", vec![para("c", "R1")])], ..Default::default() };
+    assert_eq!(k.answers_for("d"), "");
+    k.para_mut("r").unwrap().result_reason = Some(Reason { text: "cause".into(), basis: Basis::Conjecture });
+    assert!(k.answers_for("d").contains("cause") && k.answers_for("r").contains("cause"));
+    assert!(k.answers_for("d2").is_empty() && k.answers_for("m").is_empty());
+    k.mark_answered("r");
+    let marked: Vec<&str> = k.paras().filter(|p| k.redoable(p)).map(|p| p.id.as_str()).collect();
+    assert_eq!(marked, ["r", "d", "c"]);
+    k.para_mut("d").unwrap().hand = true;
+    k.para_mut("c").unwrap().state = State::Done;
+    assert_eq!(k.paras().filter(|p| k.redoable(p)).count(), 1, "the author's words and done ones stay");
+    // one that names no evidence sums every result up; a limitation does not
+    for (id, kind) in [("d", ""), ("d2", "Limitation")] {
+        let p = k.para_mut(id).unwrap();
+        (p.sources, p.kind) = (vec![], kind.into());
+    }
+    assert_eq!(k.drawing_on("r"), ["d", "c"]);
+    // while a why question is open only the result paragraph is redone
+    k.para_mut("d").unwrap().hand = false;
+    k.threads.push(Thread { id: "q".into(), status: "open".into(), ..Default::default() });
+    k.why.insert("q".into(), vec![]);
+    assert_eq!(k.paras().filter(|p| k.redoable(p)).map(|p| p.id.as_str()).collect::<Vec<_>>(), ["r"]);
 }

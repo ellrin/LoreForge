@@ -25,6 +25,7 @@ pub mod art;
 #[cfg(feature = "web")]
 pub mod assist;
 mod branches;
+mod columns;
 pub mod build;
 pub mod chart;
 pub mod contracts;
@@ -228,6 +229,16 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
     let mut vars = d.notation.map(Vars::from_notation).unwrap_or_default();
     vars.add_new(&g.vars_new);
     let size = |src: &str| d.pictures.and_then(|f| f(src)).and_then(|b| pptx::image_size(&b));
+    // a four-column workflow is placed and wired by one computation; blocks or lines the author
+    // moved by hand go to the ordinary layout, which keeps them where they were put
+    if d.options.columns && d.options.place.is_empty() && d.options.ends.is_empty()
+        && let Some(p) = columns::place(g, &d.theme, &vars, &d.library, &d.options, &size)
+    {
+        let columns::Placement { graph, theme, mut layout, routes } = p;
+        let built = build::build_with(&graph, &theme, &vars, &d.library, d.math, &layout, &routes, d.first_id, &size);
+        layout.edge_labels = built.edge_labels.clone();
+        return Ok(Figure { layout, routes, built, composition_applied: None });
+    }
     let grown;
     let mut layout;
     let composed = d.options.composition.as_ref().and_then(|plan| {

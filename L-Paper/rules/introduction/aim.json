@@ -1,0 +1,12 @@
+{
+  "order": "The open question, what this study does about it, ending on the paper's thesis.",
+  "inputs": [
+    "cites",
+    "neighbours",
+    "record",
+    "thesis"
+  ],
+  "move": "Close with a specific, supportable sentence of what the paper holds and why, never a question or a topic announcement. State what this design adds. Leave outcomes for Results.",
+  "check": "State how this design answers the gap. Distinguish secondary context and exploratory hypotheses. No recommendation follows from an inconclusive primary comparison.",
+  "avoid": "Result numbers, intervals or outcomes even without values. A list of sections. I think or we believe. Presenting an exploratory hypothesis as an established fact or dependency."
+}

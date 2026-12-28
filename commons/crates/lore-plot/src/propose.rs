@@ -92,6 +92,7 @@ pub fn schema(a: &Ask) -> Value {
     })
 }
 
+// No CI claim without an error column, and no delta rows beside models: the figure would show what the data do not.
 fn system() -> String {
     "You plan scientific result figures for a researcher's papers and slides. You get data tables (column names and the first rows) and one sentence saying what the figure should show. \
 Answer with JSON only, matching the schema. Choose the chart type per panel: line (trends over a numeric x), bar (methods compared on metrics; err = a standard-deviation column), \

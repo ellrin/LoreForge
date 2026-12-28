@@ -61,10 +61,28 @@ pub struct Hook {
     pub twist: String,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RecordFile {
     pub file: String,
     pub bytes: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parsed: bool,
+}
+
+/// Deterministic FNV-1a content fingerprint used for incremental multi-file record deduplication.
+pub fn content_hash(data: &[u8]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}-{}", data.len())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -517,6 +535,10 @@ pub struct Session {
     /// 圖表規劃 ([`super::figures`]): proposed with the question groups, kept by the author.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figures: Option<super::figures::FigurePlan>,
+    /// 公版紀錄 ([`super::card`]): the record in paper wording and one card per table or figure.
+    /// Sessions from before it have none and write from the record as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_card: Option<super::card::RecordCard>,
     /// 寫法筆記: how the author said to write, from the interview ([`super::notes`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writing_notes: Vec<super::notes::WritingNote>,
@@ -524,6 +546,12 @@ pub struct Session {
     /// any text; sessions from before it have none and keep the old steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<super::skeleton::Skeleton>,
+    /// What readers should take away, as the author answered before planning.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub takeaway: String,
+    /// IDs of already-applied `SkeletonDelta` proposals (guarantees idempotent apply even if interrupted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_delta_ids: Vec<String>,
 }
 
 /// The engine that ran a step: a short label (`Opus`, `Sonnet`, `本機`) and,
@@ -954,11 +982,13 @@ impl Session {
             self.thoughts.clear();
             self.tables.clear();
             self.conflicts.clear();
+            self.record_card = None;
         }
         if to < Phase::Plan {
             self.groups.clear();
             self.items.clear();
             self.figures = None;
+            self.record_card = None;
         }
         // Later steps' own groups.
         self.revisions.clear();
@@ -1256,7 +1286,32 @@ pub fn save_record_in(draft_root: &Path, name: &str, data: &[u8]) -> Result<Reco
         k += 1;
     }
     std::fs::write(dir.join(&file), data).map_err(|e| e.to_string())?;
-    Ok(RecordFile { file, bytes: data.len() })
+    Ok(RecordFile { file, bytes: data.len(), content_hash: content_hash(data), parsed: false })
+}
+
+/// Save an uploaded record only if no existing record in `existing` has the exact same content hash.
+/// Returns `Ok(None)` when an identical file is already stored.
+pub fn save_record_if_new_in(
+    draft_root: &Path,
+    existing: &[RecordFile],
+    name: &str,
+    data: &[u8],
+) -> Result<Option<RecordFile>, String> {
+    let hash = content_hash(data);
+    let rec_dir = draft_root.join(RECORDS_DIR);
+    for prev in existing {
+        let prev_hash = if !prev.content_hash.is_empty() {
+            prev.content_hash.clone()
+        } else {
+            std::fs::read(rec_dir.join(&prev.file))
+                .map(|b| content_hash(&b))
+                .unwrap_or_default()
+        };
+        if !prev_hash.is_empty() && prev_hash == hash {
+            return Ok(None);
+        }
+    }
+    save_record_in(draft_root, name, data).map(Some)
 }
 
 /// The text of every record, each under its file name (for the prompt).
@@ -1467,7 +1522,7 @@ max_turns_per_group = 2
         let l = lens();
         let mut s = planned();
         s.hook.twist = "twist".into();
-        s.records.push(RecordFile { file: "log.md".into(), bytes: 3 });
+        s.records.push(RecordFile { file: "log.md".into(), bytes: 3, ..Default::default() });
         s.experiments.push(Experiment { id: "E1".into(), title: "run".into(), ..Default::default() });
         s.apply(&l, "g1", &[], vec![ItemUpdate { id: Some("i1".into()), mode: Some("comply".into()), stance: Some("常規".into()), ..Default::default() }]);
         s.start_group("g1");
@@ -1567,7 +1622,7 @@ max_turns_per_group = 2
         assert_eq!(b.file, "exp-log-2.md");
         let text = records_text(&p, &[a, b], 1000);
         assert!(text.contains("run 1") && text.contains("=== exp-log-2.md ==="));
-        assert!(records_text(&p, &[RecordFile { file: "exp-log.md".into(), bytes: 0 }], 5).contains("truncated"));
+        assert!(records_text(&p, &[RecordFile { file: "exp-log.md".into(), bytes: 0, ..Default::default() }], 5).contains("truncated"));
         let _ = std::fs::remove_dir_all(&p);
     }
 

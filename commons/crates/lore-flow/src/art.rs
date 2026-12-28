@@ -345,7 +345,9 @@ pub(crate) fn coder(n: &Node, cx: &Ctx, dec: bool) -> Core {
 
 fn trapezoid(n: &Node, p: &mut Pen, dec: bool) -> Core {
     let (w, h) = (n.num("w").unwrap_or(58.0), n.num("h").unwrap_or(46.0));
-    let (a, b) = (frac(0.0, dec, 0.5), frac(1.0, dec, 0.5));
+    // how much of the wide end the narrow end keeps
+    let narrow = n.num("narrow").unwrap_or(0.5).clamp(0.2, 1.0);
+    let (a, b) = (frac(0.0, dec, narrow), frac(1.0, dec, narrow));
     let c = p.main();
     let i = p.polygon("", &[(0.0, h * (1.0 - a) / 2.0), (w, h * (1.0 - b) / 2.0), (w, h * (1.0 + b) / 2.0), (0.0, h * (1.0 + a) / 2.0)], &c);
     let ty = p.ty_label();

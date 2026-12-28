@@ -139,7 +139,8 @@ async fn note_draft_applies_the_shared_wording_rule_to_english_lines_only() {
     assert!(got.contains("中文的 soft-max 不改。") && got.contains("\\cite{soft-max} and $soft-max$.") && got.contains("\\[\nsoft-max\n\\]"), "{got}");
     assert_eq!(v["title"], "A soft-max note");
     let f = v["findings"].as_array().unwrap();
-    assert!(f.iter().any(|x| x["code"] == "wording" && x["severity"] == "warning" && x["message"].as_str().unwrap().contains("pre-trained")), "{v}");
+    // an established prefixed word is ordinary English: kept and no finding
+    assert!(!f.iter().any(|x| x["code"] == "wording" && x["message"].as_str().unwrap().contains("pre-trained")), "{v}");
     assert_eq!(v["blocking"], false);
     assert!(a.mock.seen.lock().unwrap()[0].system.contains("softmax"), "the rule is in the prompt");
 

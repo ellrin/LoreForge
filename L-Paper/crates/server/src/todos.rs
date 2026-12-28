@@ -652,6 +652,7 @@ struct LlmTermNormOut {
     mappings: Vec<TermMapping>,
 }
 
+// 999 marks a result not in yet: mapping it to words would lose which values are missing.
 async fn terms_normalize(
     State(s): State<Shared>,
     AxPath(name): AxPath<String>,
@@ -672,6 +673,8 @@ async fn terms_normalize(
 
     let prompt = Prompt {
         system: "Replace internal shorthand with concise terminology supported by the manuscript. Omit ambiguous replacements.\n\
+Shorthand is what only the research team understands: labels of study arms or groups taken from trial or lab use (arm (i)), counts of random seeds (say independent runs), \
+names of scripts, files, checkpoints or experiments, and informal abbreviations of a cohort, stratum or effect.\n\
 STRICT EXCLUSIONS:\n\
 - NEVER map or replace numeric placeholders like `999` (keep `999` untouched — it is the system's official unblinded-result placeholder) or any purely numeric string.\n\
 Keep replacements CONCISE (prefer <= 20 chars for model names so tables stay clean). Return ONLY JSON:\n\
@@ -866,7 +869,7 @@ async fn blueprints_ingest_pdfs(
 
 /// Boundary-safe terminology replacement that NEVER replaces purely numeric tokens (such as the
 /// official pending marker `999` or years/sample counts) and never corrupts larger identifiers or
-/// comma-formatted numbers like `17,999` or `2,999`.
+/// comma-formatted numbers like `12,999` or `4,999`.
 fn safe_term_replace(text: &str, from: &str, to: &str) -> String {
     let needle = from.trim();
     if needle.len() < 2 || needle == to {
@@ -925,16 +928,16 @@ mod tests {
 
     #[test]
     fn safe_term_replace_preserves_999_and_comma_numbers_and_respects_boundaries() {
-        let s = "VinDr-CXR (17,999 total, 2,999 test); Locked test = 999; arm (i) across 3-seed runs and harm (i).";
+        let s = "Zorp-Set (12,999 total, 4,999 test); Locked test = 999; arm (i) across 3-seed runs and harm (i).";
         // Purely numeric mapping like 999 -> Pending is blocked completely
         assert_eq!(safe_term_replace(s, "999", "Pending"), s);
         // Word-boundary check prevents "arm (i)" from matching "harm (i)"
-        let r1 = safe_term_replace(s, "arm (i)", "Proxy IN22k");
-        assert!(r1.contains("Proxy IN22k across"), "{r1}");
+        let r1 = safe_term_replace(s, "arm (i)", "Glim Base");
+        assert!(r1.contains("Glim Base across"), "{r1}");
         assert!(r1.contains("and harm (i)."), "{r1}");
         // Seed jargon normalizes cleanly
         let r2 = safe_term_replace(&r1, "3-seed", "3-run");
         assert!(r2.contains("across 3-run runs"), "{r2}");
-        assert!(r2.contains("17,999 total, 2,999 test"), "{r2}");
+        assert!(r2.contains("12,999 total, 4,999 test"), "{r2}");
     }
 }

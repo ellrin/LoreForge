@@ -1,0 +1,7 @@
+{
+  "order": "Trace the idea to a concrete observation or earlier finding.",
+  "inputs": ["cites", "neighbours"],
+  "move": "Show why the strategy is plausible in this setting and what it would have to achieve.",
+  "check": "A cited finding supports only what was actually measured. Connect each choice to the difficulty it addresses.",
+  "avoid": "A catalogue of papers. An invented motive. A full proposal repeated in every paragraph. Results of this study."
+}

@@ -1,0 +1,7 @@
+{
+  "order": "Move from the accepted practice to a concrete difficulty. Explain why accepted practice falls short here.",
+  "inputs": ["cites", "neighbours"],
+  "move": "Identify the assumption left untested and the question it raises. Let that question lead to the next step.",
+  "check": "Use a cited number only when relevant. Preserve its denominator, population and meaning. Report only what the note supports.",
+  "avoid": "A generic textbook opening. A routine However. A new opening for each paragraph. Results of this study."
+}

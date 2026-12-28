@@ -141,6 +141,10 @@ impl Rules {
                 e.to_side = g.port_side(&g.nodes[g.node_index(&e.to)?], true).into();
             }
         }
+        // nothing was connected: the author's or the drafter's columns and lanes stand
+        if sequence == 0 {
+            return Some(next);
+        }
         // Only release tracks in panels whose dependency placement is being
         // recalculated. No manual placements ever enter this candidate pass.
         let affected: BTreeSet<_> = g

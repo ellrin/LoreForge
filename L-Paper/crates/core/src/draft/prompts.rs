@@ -16,10 +16,10 @@ use serde_json::{json, Value};
 fn json_int_or_null() -> Value {
     json!({ "anyOf": [{ "type": "integer" }, { "type": "null" }] })
 }
-fn json_bool() -> Value {
+pub(crate) fn json_bool() -> Value {
     json!({ "type": "boolean" })
 }
-fn json_int() -> Value {
+pub(crate) fn json_int() -> Value {
     json!({ "type": "integer" })
 }
 fn strings() -> Value {
@@ -41,6 +41,8 @@ pub fn leaked_ids(text: &str) -> Vec<String> {
     for w in t.split(|c: char| !c.is_ascii_alphanumeric()) {
         let mut cs = w.chars();
         let ok = matches!(cs.next(), Some('E' | 'T' | 'H' | 'R' | 'P')) && w.len() >= 2 && w.len() <= 3 && cs.all(|c| c.is_ascii_digit());
+        // Entry identifiers belong to the plan only, never to published prose.
+        let ok = ok || (w.len() == 17 && w.starts_with('C') && w[1..].bytes().all(|b| b.is_ascii_hexdigit()));
         if ok && !out.iter().any(|x| x == w) {
             out.push(w.to_string());
         }
@@ -168,6 +170,7 @@ pub fn record_schema() -> Value {
     ])
 }
 
+// Seed rule: without it per-seed columns and lab "seed" wording reach the paper's tables.
 pub fn record_prompt(key_value: &str, lens: &Lens, records: &str, material: &str) -> Prompt {
     let modes: Vec<String> = lens.modes.iter().map(|m| format!("{} ({})", m.id, m.means)).collect();
     let system = format!(
@@ -187,7 +190,7 @@ suspected, what surprised them, what they planned next. Keep it close to their w
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
 5. `tables`: the results tables a paper would need, built from the record: a cohort or dataset table when splits or sample counts are recorded, plus comparison and ablation tables with real published metrics (thresholds belong once in Methods, not in a header). \
-NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`) or `3-seed` / `random seed` jargon in paper tables: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods or the table footnote. \
+NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`) or `3-seed` / `single-seed` / `multi-seed` / `random seed` jargon in paper tables or their footnotes: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods. Never use coined compound shorthand in table headers, row labels, or footnotes — use plain descriptive academic English. \
 Use sentence case for column headings. Name the quantity and unit, distinguish comparison groups, and label intervals with their estimand. Prefer standard abbreviations to clipped words. Do not infer a confidence level. Copy reported values, units and uncertainty exactly. Never calculate missing results. `columns` = academic English headings, `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon (use each method's published name), and NEVER unexplained internal script slugs like `run_adj`, `E2`, `E4`, or `A3`. \
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
@@ -200,7 +203,25 @@ Keep each explicitly labelled experiment separate. For a single measurement star
 Do not invent experiments, numbers or reasons. {TW} Reply with JSON only.",
         modes.join("; ")
     );
-    let user = format!("Key value: {}\n\nExperiment record:\n{}\n{}", key_value.trim(), records, material);
+    // Forward the author's explicit precedence notes and programmatic cross-file conflicts up front so the model resolves them on the first pass instead of mixing superseded values into experiments/tables.
+    let precedence = super::intake::extract_precedence_notes(records);
+    let cross_conflicts = super::intake::detect_cross_file_conflicts(records);
+    let mut precheck_block = String::new();
+    if !precedence.is_empty() {
+        let lines: Vec<String> = precedence.iter().map(|(f, l)| format!("- [{f}] {l}")).collect();
+        precheck_block.push_str(&format!(
+            "\n\nAuthor's explicit precedence instructions (follow verbatim; never guess which file is authoritative from filenames or dates):\n{}",
+            lines.join("\n")
+        ));
+    }
+    if !cross_conflicts.is_empty() {
+        let lines: Vec<String> = cross_conflicts.iter().map(|c| format!("- {c}")).collect();
+        precheck_block.push_str(&format!(
+            "\n\nCross-file conflicts detected before generation (follow the author's precedence rule above when choosing values/methods for `experiments` and `tables`; if no precedence rule applies, keep them clearly distinguished and list them in `conflicts`):\n{}",
+            lines.join("\n")
+        ));
+    }
+    let user = format!("Key value: {}{}\n\nExperiment record:\n{}\n{}", key_value.trim(), precheck_block, records, material);
     Prompt { system, user }
 }
 
@@ -934,6 +955,7 @@ pub fn replace_section(outline: &mut Vec<OutlineSection>, section: &str, new: Ve
 /// Extra instructions appended to the phrase-bank compose prompt for one
 /// outline paragraph: its unit plan, the claims it may state in full, and the
 /// author's style notes.
+// Without these rules a paragraph invents results, cites unmentioned figures or asks what the record already has.
 pub fn compose_extra(para: &OutlinePara, s: &Session, section: &str, style: &str, earlier: &[String], refs: &[super::material::RefInfo], facts: &str) -> String {
     let mut x = format!(
         "\nThis paragraph is part of a draft built from an interview with the author.\nParagraph type: {}\nUnit plan, in order: {}\nWhat it must say (author's words): {}\n\
@@ -976,7 +998,7 @@ Do NOT copy-paste or literally translate the paper's key_value thesis statement.
             x += &format!("- {}\n", c.en);
         }
     }
-    let cites: Vec<&super::material::RefInfo> = para.cites.iter().filter_map(|k| refs.iter().find(|r| &r.key == k)).collect();
+    let cites: Vec<&super::material::RefInfo> = para.cites.iter().filter_map(|k| refs.iter().find(|r| &r.key == k && r.is_citable())).collect();
     if !cites.is_empty() {
         x += "Cite these references with \\cite{key} right after the statement each supports (and nowhere else):\n";
         for r in cites {
@@ -1188,6 +1210,7 @@ pub fn parse_audit(reply: &str) -> Result<Vec<Finding>, String> {
 mod tests {
     #[test]
     fn record_ids_in_prose_are_caught_but_not_the_pending_marks() {
+        assert_eq!(leaked_ids("C0123456789abcdef, CT and C1."), ["C0123456789abcdef"]);
         assert_eq!(leaked_ids("The basis remains E1 and E2, see T3; Diff was 0.08 \\pendingdep{P2}. A 3D model, R2D2, H2O."), ["E1", "E2", "T3"]);
         assert!(leaked_ids("AUC was \\pending{P1}{external AUC} on the T1 images").contains(&"T1".to_string()));
     }

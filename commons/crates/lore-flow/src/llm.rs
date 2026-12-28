@@ -144,6 +144,7 @@ pub fn schema_with(lib: &Library) -> Value {
     })
 }
 
+// "No invented bars or pictures" below: invented bars or images in a figure read as real results.
 fn system_with(p: &FlowPrompt, lib: &Library, k: &Knowledge, shown: &Shown) -> String {
     let with_styles = !k.modules.is_empty() || !k.examples.is_empty();
     let mut s = String::from(
@@ -610,6 +611,7 @@ const MAX_TEXT_EXAMPLE: usize = 4500;
 const MAX_LIBRARY_CHARS: usize = 8_000;
 
 /// The language, taught once. Compact and exact: every sentence is one the parser reads.
+// "Never invent measurements or draw a paper's photo": invented bars or images in a figure read as real results.
 const LANGUAGE_GUIDE: &str = r##"You draw a figure by WRITING ITS TEXT in a small figure language. A program checks the text, lays it out and draws it. Reply with one JSON object {"dsl": "<the figure text>", "vars_new": [{"id","latex","meaning"}]}. Inside the JSON string a newline is \n, a quote is \" and every LaTeX backslash is doubled (\\mathcal).
 
 ## What the author wants of a figure
@@ -733,7 +735,7 @@ fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
     s.push_str("- Choose the semantic visual block kind for each node:\n");
     s.push_str("  - Datasets / cohorts / radiographs / scans / image inputs: use `image-stack` (`n=3 look=photo`) or `image` (`look=photo|heatmap`), or `icon` (`icon=<set:name>` from Gathered Assets).\n");
     s.push_str("  - Model training / fine-tuning / neural architectures:\n");
-    s.push_str("    * Match the ACTUAL architecture in the paper! ONLY use `unet` or `encoder-decoder-cuboids` (hourglass encoder-decoder) when the paper genuinely has a decoder (e.g., segmentation, reconstruction, generative U-Net). For pure classification / feature-extraction backbones (ViT, ConvNeXt, ResNet, DINO, Ark+, RAD-DINO), use encoder-only blocks (`encoder`, `layer-bars`, or `cuboid-seq`) — NEVER draw a U-Net decoder when there is no decoder!\n");
+    s.push_str("    * Match the ACTUAL architecture in the paper! ONLY use `unet` or `encoder-decoder-cuboids` (hourglass encoder-decoder) when the paper genuinely has a decoder (e.g., segmentation, reconstruction, generative U-Net). For pure classification / feature-extraction backbones (ViT, ConvNeXt, ResNet, DenseNet, Swin), use encoder-only blocks (`encoder`, `layer-bars`, or `cuboid-seq`) — NEVER draw a U-Net decoder when there is no decoder!\n");
     s.push_str("    * STRICT SINGLE-STYLE CONSISTENCY: every neural-network / model node in the SAME figure MUST use ONE consistent visual module family (e.g., all `encoder-stage`/`cuboid-seq`, all `layer-bars`, or all `trapezoid-network`). NEVER mix a flat MLP node-mesh (`trapezoid-network`) in one stage with a 3D cuboid stack in another stage!\n");
     s.push_str("  - Datasets / locked temporal test sets / cohorts: ALWAYS use `image-stack` (`n=3 look=photo`) or `icon` (e.g., `tabler:lock` / `tabler:shield-lock` / `tabler:database`). NEVER use `frozen-model` (which draws a neural network) for a test dataset or cohort!\n");
     s.push_str("  - Validation / evaluation / calibration: use a named icon for a stage. Only draw chart=bars when the input contains the measured results and their labels. Do not use illustrative curves as evidence.\n");
@@ -1139,9 +1141,11 @@ fn builtin_network_family(kind: &str) -> Option<&'static str> {
 /// Whether a node's label/id clearly names a dataset, cohort, or locked test split rather than a model.
 fn looks_like_dataset_node(n: &crate::spec::Node) -> bool {
     let text = format!("{} {}", n.id, n.label).to_lowercase();
-    let has_data_word = ["dataset", "cohort", "test set", "locked test", "2018 test", "val set", "train set", "trauma train", "registry", "split"]
+    let has_data_word = ["dataset", "cohort", "test set", "locked test", "val set", "train set", "registry", "split"]
         .iter()
-        .any(|w| text.contains(w));
+        .any(|w| text.contains(w))
+        // a split named by its year or its cohort ("Locked 2031 Test") says so in its last word
+        || text.split_whitespace().last().is_some_and(|w| matches!(w, "test" | "train" | "val"));
     let has_model_word = ["model", "encoder", "backbone", "classifier", "fine-tuning", "finetuning", "network", "net", "pretrained"]
         .iter()
         .any(|w| text.contains(w));
@@ -1844,7 +1848,7 @@ mod tests {
         l.add_json(r#"{ "kind": "encoder-stage", "style": "slab", "description": "solid encoder slab", "w": 86, "h": 70, "objects": [] }"#).unwrap();
 
         // Pre-LLM filter hides encoder-decoder blocks for pure classification prompts, keeps them for segmentation/diffusion.
-        let (cls_req, _) = text_request_with(&prompt(&l, "CXR trauma classification pipeline with DINOv3 encoder fine-tuning and locked 2018 test set.", &[]), &Knowledge::default());
+        let (cls_req, _) = text_request_with(&prompt(&l, "Street tree classification pipeline with a ViT encoder fine-tuning and a locked 2031 test set.", &[]), &Knowledge::default());
         assert!(!cls_req.system.contains("  - badged-network"), "hourglass must be hidden from saved library list for classification");
         assert!(!cls_req.system.contains("  - unet:"), "built-in unet must be hidden for classification");
         assert!(cls_req.system.contains("encoder-stage"), "encoder-only module stays available");
@@ -1855,11 +1859,11 @@ mod tests {
         // Post-draft deterministic guards catch (1) unauthorized U-Net, (2) dataset-as-model, (3) mixed network styles.
         let kinds = l.kinds();
         let g = crate::dsl::parse_with(
-            "fig bad\nenc: trapezoid-network \"Proxy Encoder\" style=narrowing\nft: encoder-stage \"Fine-Tuning\" style=slab\ntest: badged-network \"Locked 2018 Test\" style=learnable\nenc -> ft -> test\n",
+            "fig bad\nenc: trapezoid-network \"Proxy Encoder\" style=narrowing\nft: encoder-stage \"Fine-Tuning\" style=slab\ntest: badged-network \"Locked 2031 Test\" style=learnable\nenc -> ft -> test\n",
             &kinds,
         )
         .unwrap();
-        let advice = block_advice_for(&g, &l, "Thoracic trauma CXR classification study");
+        let advice = block_advice_for(&g, &l, "Street tree photo classification study");
         assert!(advice.iter().any(|a| a.contains("encoder-decoder / U-Net hourglass")), "{advice:?}");
         assert!(advice.iter().any(|a| a.contains("dataset/cohort/test split")), "{advice:?}");
         assert!(advice.iter().any(|a| a.contains("mix inconsistent visual styles")), "{advice:?}");

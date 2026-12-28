@@ -108,6 +108,40 @@ pub struct TexTable {
     pub style: Option<String>,
 }
 
+/// An explicit size as [`TexTable::font`] keeps it. Digits and these two commands only: a named size means
+/// whatever the class says, and anything looser would let TeX of any kind into the editor.
+const EXPLICIT_SIZE: &str = r"^fontsize\{([0-9]{1,2}(?:\.[0-9]{1,3})?)pt\}\{([0-9]{1,2}(?:\.[0-9]{1,3})?)pt\}\\selectfont$";
+
+/// The point size of an explicit `fontsize{..pt}{..pt}\selectfont` (no leading backslash).
+pub fn explicit_pt(font: &str) -> Option<f64> {
+    static STRICT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(EXPLICIT_SIZE).unwrap());
+    STRICT.captures(font)?[1].parse().ok()
+}
+
+/// The explicit size for `pt`, with the usual 1.2 leading, as [`TexTable::font`] keeps it.
+pub fn size_command(pt: f64) -> String {
+    let n = |v: f64| format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
+    format!("fontsize{{{}pt}}{{{}pt}}\\selectfont", n(pt), n(pt * 1.2))
+}
+
+/// An explicit size command at the start of `s`: the size as it is stored, and what follows it.
+fn leading_size(s: &str) -> Option<(&str, &str)> {
+    if !s.starts_with("\\fontsize{") {
+        return None;
+    }
+    let end = s.find("\\selectfont")? + "\\selectfont".len();
+    let size = &s[1..end];
+    explicit_pt(size).map(|_| (size, &s[end..]))
+}
+
+/// A column spec with every size command in it replaced by `\font`, everything else kept.
+pub fn with_size(spec: &str, font: &str) -> String {
+    static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\\(fontsize\{[^{}]*\}\{[^{}]*\}\\selectfont|[a-zA-Z]+)").unwrap());
+    COMMAND
+        .replace_all(spec, |m: &regex::Captures| if m[1].starts_with("fontsize{") || SIZES.contains(&&m[1]) { format!("\\{font}") } else { m[0].to_string() })
+        .into_owned()
+}
+
 const ENVS: &[&str] = &["table*", "table", "sidewaystable*", "sidewaystable"];
 const SIZES: &[&str] = &["tiny", "scriptsize", "footnotesize", "small", "normalsize", "large"];
 
@@ -310,7 +344,7 @@ fn parse_spec(spec: &str, t: &mut TexTable) -> Result<(), String> {
                 t.trim_right = false;
             }
             '>' => {
-                // Allow clean alignment/size decorators on paragraph columns (e.g.
+                // Allow clean alignment/size decorators on paragraph and plain columns (e.g.
                 // `>{\footnotesize\raggedright\arraybackslash}p{0.22\linewidth}`), while still
                 // falling back to code for arbitrary decorations like `>{\bfseries}l`.
                 let (dec, r) = group(&rest[1..]).ok_or("bad >{} in column spec")?;
@@ -326,6 +360,7 @@ fn parse_spec(spec: &str, t: &mut TexTable) -> Result<(), String> {
                         "\\raggedleft",
                         "\\centering",
                         "\\arraybackslash",
+                        "\\hyphenpenalty=10000",
                         "\\footnotesize",
                         "\\scriptsize",
                         "\\small",
@@ -333,6 +368,8 @@ fn parse_spec(spec: &str, t: &mut TexTable) -> Result<(), String> {
                     while !rem.is_empty() {
                         if let Some(tok) = SAFE.iter().find(|t| rem.starts_with(**t)) {
                             rem = rem[tok.len()..].trim_start();
+                        } else if let Some((_, more)) = leading_size(rem) {
+                            rem = more.trim_start();
                         } else {
                             return false;
                         }
@@ -345,6 +382,12 @@ fn parse_spec(spec: &str, t: &mut TexTable) -> Result<(), String> {
                     cols.push(format!(">{{{dec}}}{c2}{{{g}}}"));
                     vlines.push(false);
                     rest = r2;
+                    first = false;
+                    t.trim_right = false;
+                } else if matches!(next_col, Some('l' | 'c' | 'r')) && allowed_tokens(dec) {
+                    cols.push(format!(">{{{dec}}}{}", next_col.unwrap()));
+                    vlines.push(false);
+                    rest = &r_trim[1..];
                     first = false;
                     t.trim_right = false;
                 } else {
@@ -422,10 +465,15 @@ fn read_extras(s: &str, t: &mut TexTable, after: bool) {
                 }
             }
         }
-        if next.is_none() {
+        // a size inside `tablenotes` is the notes' own: read as the table's, it resized the table
+        let in_notes = after && t.after.iter().any(|l| l.contains("\\begin{tablenotes}")) && !t.after.iter().any(|l| l.contains("\\end{tablenotes}"));
+        if next.is_none() && !in_notes {
             if let Some(size) = SIZES.iter().find(|z| r.strip_prefix(&format!("\\{z}")).is_some_and(|x| !x.starts_with(|c: char| c.is_alphabetic()))) {
                 t.font = Some(size.to_string());
                 next = Some(r[size.len() + 1..].to_string());
+            } else if let Some((size, more)) = leading_size(r) {
+                t.font = Some(size.to_string());
+                next = Some(more.to_string());
             }
         }
         if next.is_none() {
@@ -1292,6 +1340,10 @@ pub fn needed_packages(t: &TexTable) -> Vec<String> {
     if t.cols.iter().any(|c| c == "S") {
         out.push("siunitx");
     }
+    // `>{..}` before a column is the array package's
+    if t.cols.iter().map(String::as_str).chain(t.rows.iter().flatten().filter_map(|c| c.align.as_deref())).any(|c| c.contains(">{")) {
+        out.push("array");
+    }
     if t.env.starts_with("sideways") {
         out.push("rotating");
     }
@@ -1311,7 +1363,7 @@ pub fn needed_packages(t: &TexTable) -> Vec<String> {
 /// environment is already wide is never moved back to one column.
 pub fn advise(t: &TexTable, limits: &Limits, base_env: &str, m: &Measured) -> Advice {
     let cols = t.cols.len();
-    let cur_font = t.font.clone().filter(|f| FONT_STEPS.contains(&f.as_str())).unwrap_or_else(|| "normalsize".into());
+    let cur_font = t.font.clone().filter(|f| FONT_STEPS.contains(&f.as_str()) || explicit_pt(f).is_some()).unwrap_or_else(|| "normalsize".into());
     let cur_env = if t.env.is_empty() { "table".to_string() } else { t.env.clone() };
     let width_at = |f: &str| m.widths.get(f).copied().unwrap_or(f64::INFINITY);
     let place = |env: &str, font: &str| Placement { env: env.into(), font: font.into(), width: width_at(font), avail: avail(env, m) };
@@ -1332,6 +1384,12 @@ pub fn advise(t: &TexTable, limits: &Limits, base_env: &str, m: &Measured) -> Ad
         } else if !envs.contains(step) && family(step) != "table" {
             envs.push(family(step).to_string());
         }
+    }
+    // a table set in an explicit size never goes to a named one, which a class may set larger or unreadably small
+    if let Some(now) = explicit_pt(&cur_font) {
+        let mut smaller: Vec<(f64, &String)> = m.widths.keys().filter_map(|k| Some((explicit_pt(k)?, k))).filter(|&(pt, _)| pt < now && pt >= crate::table_compliance::BODY_FLOOR_PT).collect();
+        smaller.sort_by(|a, b| b.0.total_cmp(&a.0));
+        fonts = std::iter::once(cur_font.clone()).chain(smaller.into_iter().map(|(_, k)| k.clone())).collect();
     }
     let rank = |e: &str| ["table", "table*", "sidewaystable"].iter().position(|x| *x == family(e)).unwrap_or(0);
     let floor = rank(base_env);
@@ -1391,6 +1449,18 @@ mod grid_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_size_reading_outside_notes() {
+        for (tex, want) in [
+            ("\\begin{table}\n\\footnotesize\n\\begin{tabular}{ll}\na & b \\\\\n\\end{tabular}\n\\end{table}", "footnotesize"),
+            ("\\begin{table}\n\\begin{tabular}{ll}\na & b \\\\\n\\end{tabular}\n\\scriptsize\n\\end{table}", "scriptsize"),
+        ] {
+            let t = parse(tex).unwrap();
+            assert_eq!(t.font.as_deref(), Some(want), "{tex}");
+            assert_eq!(parse(&render(&t)).unwrap().font.as_deref(), Some(want));
+        }
+    }
 
     const SPRINGER: &str = r"\begin{table}[h]
 \caption{Caption text}\label{tab1}%
@@ -1652,5 +1722,177 @@ Project & Energy & $\sigma_{calc}$ \\
         assert_eq!(t.rows[3][1].text, "\\textbf{96.0}", "highest Dice bolded");
         assert_eq!(t.rows[3][2].text, "\\textbf{4.2}", "lowest HD95 bolded");
         assert_eq!(t.rows[1][1].text, "88.0");
+    }
+
+    // The editor draws its columns from these fields (ui/table.js); a lost one makes the preview lie about widths.
+    #[test]
+    fn preserves_editor_column_geometry() {
+        let src = r"\begin{table}[t]
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Widgets}\label{tab:w}
+\begin{tabular}{@{}>{\footnotesize\raggedright\hyphenpenalty=10000\arraybackslash}p{120.5pt}>{\footnotesize\raggedleft\arraybackslash}p{40.0pt}p{0.25\linewidth}@{}}
+\toprule
+Widget & Score & Behaviour \\
+\midrule
+Alpha & 0.91 & holds \\[4pt]
+Beta & 0.88 & holds \\
+\bottomrule
+\end{tabular}
+\end{table}";
+        let t = parse(src).unwrap();
+        assert_eq!(t.colsep.as_deref(), Some("3.5pt"));
+        assert!(t.trim_left && t.trim_right);
+        assert_eq!(t.cols.len(), 3);
+        assert!(t.cols[0].ends_with("p{120.5pt}") && t.cols[1].ends_with("p{40.0pt}"), "{:?}", t.cols);
+        assert!(t.cols[0].contains("\\raggedright") && t.cols[1].contains("\\raggedleft"));
+        assert_eq!(t.cols[2], "p{0.25\\linewidth}");
+        assert_eq!(t.gaps[1].as_deref(), Some("4pt"));
+        assert_eq!(parse(&render(&t)).unwrap(), t);
+    }
+
+    fn explicit(pt: f64, notes: bool) -> TexTable {
+        let font = size_command(pt);
+        let mut t = parse("\\begin{table}[t]\n\\centering\n\\caption{C}\n\\begin{tabular}{@{}ll@{}}\n\\toprule\na & b \\\\\n\\midrule\nc & d \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}").unwrap();
+        t.cols = vec![format!(">{{\\{font}}}l"), format!(">{{\\{font}}}r")];
+        t.font = Some(font);
+        if notes {
+            t.after = vec!["\\begin{tablenotes}[flushleft]".into(), "\\fontsize{7pt}{8.4pt}\\selectfont".into(), "\\item Note.".into(), "\\end{tablenotes}".into()];
+        }
+        t
+    }
+
+    fn round_trips(t: TexTable) {
+        let tex = render(&t);
+        let back = parse(&tex).unwrap_or_else(|e| panic!("{e}: {tex}"));
+        assert_eq!((&back.font, &back.cols, &back.after), (&t.font, &t.cols, &t.after), "{tex}");
+        assert_eq!(render(&back), tex);
+    }
+
+    #[test]
+    fn explicit_eight_point_table_round_trips() {
+        assert_eq!(size_command(8.0), r"fontsize{8pt}{9.6pt}\selectfont");
+        round_trips(explicit(8.0, false));
+        round_trips(explicit(8.0, true));
+    }
+
+    #[test]
+    fn explicit_seven_point_table_round_trips() {
+        // an older document stays readable; compliance, not the parser, says it is too small
+        assert_eq!(size_command(7.0), r"fontsize{7pt}{8.4pt}\selectfont");
+        round_trips(explicit(7.0, false));
+        round_trips(explicit(7.0, true));
+    }
+
+    #[test]
+    fn explicit_decimal_sizes_roundtrip() {
+        assert_eq!(size_command(8.03), r"fontsize{8.03pt}{9.636pt}\selectfont");
+        assert_eq!(explicit_pt(&size_command(9.5)), Some(9.5));
+        for pt in [8.03, 9.5, 10.0] {
+            round_trips(explicit(pt, true));
+        }
+    }
+
+    #[test]
+    fn explicit_size_rejects_extra_tex_commands() {
+        for bad in [
+            r"fontsize{8pt}{9.6pt}\selectfont\input{x}",
+            r"fontsize{8pt}{\input{x}pt}\selectfont",
+            r"fontsize{8}{9.6}\selectfont",
+            r"fontsize{8pt}{9.6pt}\bfseries\selectfont",
+            r"fontsize{100pt}{120pt}\selectfont",
+            r"fontsize{8.0001pt}{9.6pt}\selectfont",
+            r" fontsize{8pt}{9.6pt}\selectfont",
+        ] {
+            assert_eq!(explicit_pt(bad), None, "{bad}");
+        }
+        let tex = "\\begin{tabular}{>{\\fontsize{8pt}{\\input{x}}\\selectfont}ll}\na & b \\\\\n\\end{tabular}";
+        assert!(parse(tex).is_err());
+        let t = parse("\\begin{table}\n\\fontsize{\\x}{9pt}\\selectfont\n\\begin{tabular}{ll}\na & b \\\\\n\\end{tabular}\n\\end{table}").unwrap();
+        assert_eq!(t.font, None, "kept as a line, not read as a size");
+    }
+
+    #[test]
+    fn font_decorated_plain_columns_are_editable() {
+        let tex = "\\begin{tabular}{@{}>{\\fontsize{8pt}{9.6pt}\\selectfont}l>{\\fontsize{8pt}{9.6pt}\\selectfont}r@{}}\na & 1 \\\\\n\\end{tabular}";
+        let t = parse(tex).unwrap();
+        assert_eq!(t.cols.len(), 2);
+        assert!(t.cols[1].ends_with('r'), "{:?}", t.cols);
+    }
+
+    #[test]
+    fn font_decorated_multicolumn_round_trips() {
+        let mut t = explicit(8.0, false);
+        let align = format!("@{{}}>{{\\{}}}l", size_command(8.0));
+        t.rows[1][0] = Cell { text: "\\textit{Group}".into(), colspan: 2, rowspan: 1, covered: false, align: Some(align.clone()) };
+        t.rows[1][1].covered = true;
+        t.rows[1][1].text = String::new();
+        let back = parse(&render(&t)).unwrap();
+        assert_eq!(back.rows[1][0].align.as_deref(), Some(align.as_str()));
+        assert_eq!(back.rows[1][0].colspan, 2);
+        assert_eq!(render(&back), render(&t));
+    }
+
+    #[test]
+    fn arbitrary_font_commands_still_fall_back_to_code() {
+        for dec in ["\\bfseries", "\\sffamily", "\\fontsize{8pt}{9pt}\\selectfont\\bfseries", "\\fontfamily{x}\\selectfont"] {
+            let tex = format!("\\begin{{tabular}}{{>{{{dec}}}ll}}\na & b \\\\\n\\end{{tabular}}");
+            assert!(parse(&tex).is_err(), "{dec}");
+        }
+    }
+
+    #[test]
+    fn named_sizes_keep_existing_behaviour() {
+        for size in SIZES {
+            let tex = format!("\\begin{{table}}\n\\{size}\n\\begin{{tabular}}{{ll}}\na & b \\\\\n\\end{{tabular}}\n\\end{{table}}");
+            let t = parse(&tex).unwrap();
+            assert_eq!(t.font.as_deref(), Some(*size));
+            assert!(render(&t).contains(&format!("\\{size}\n")));
+        }
+        let decorated = "\\begin{tabular}{>{\\footnotesize\\raggedright\\arraybackslash}p{40pt}l}\na & b \\\\\n\\end{tabular}";
+        assert!(parse(decorated).is_ok());
+    }
+
+    #[test]
+    fn explicit_columns_request_array() {
+        let t = explicit(8.0, false);
+        assert!(needed_packages(&t).iter().any(|p| p == "array"), "{:?}", needed_packages(&t));
+        let plain = parse("\\begin{tabular}{ll}\na & b \\\\\n\\end{tabular}").unwrap();
+        assert!(!needed_packages(&plain).iter().any(|p| p == "array"));
+    }
+
+    #[test]
+    fn relayout_removes_stale_font() {
+        let mut t = explicit(9.0, false);
+        t.before.push("\\fontsize{7pt}{8.4pt}\\selectfont".into());
+        t.rows[1][0] = Cell { text: "Group".into(), colspan: 2, rowspan: 1, covered: false, align: Some(format!("@{{}}>{{\\{}}}l", size_command(7.0))) };
+        t.rows[1][1].covered = true;
+        t.rows[1][1].text = String::new();
+        let report = crate::table_layout::apply_layout(&mut t, &crate::table_layout::DocGeometry::for_class("article"), None);
+        let font = size_command(9.0);
+        assert_eq!(t.font.as_deref(), Some(font.as_str()), "the table keeps its own explicit size");
+        assert_eq!(report.font, font);
+        let tex = render(&t);
+        assert!(!tex.contains("{7pt}"), "{tex}");
+        assert!(t.cols.iter().all(|c| c.contains(&format!("\\{font}"))), "{:?}", t.cols);
+        assert!(parse(&tex).is_ok(), "{tex}");
+    }
+
+    #[test]
+    fn relayout_never_sets_an_explicit_table_below_the_floor() {
+        let mut t = explicit(7.0, false);
+        crate::table_layout::apply_layout(&mut t, &crate::table_layout::DocGeometry::for_class("article"), None);
+        assert_eq!(t.font.as_deref().and_then(explicit_pt), Some(8.0));
+
+        // and the suggestion to shrink stops at the floor
+        let t = explicit(9.0, false);
+        let mut widths = std::collections::BTreeMap::new();
+        for (key, w) in [(size_command(9.0), 500.0), (size_command(8.5), 470.0), (size_command(8.0), 450.0), (size_command(7.0), 300.0), ("scriptsize".to_string(), 300.0)] {
+            widths.insert(key, w);
+        }
+        let m = Measured { widths: widths.into_iter().collect(), columnwidth: 460.0, textwidth: 460.0, textheight: 600.0 };
+        let limits = Limits { overflow: vec!["footnotesize".into(), "scriptsize".into()], ..Default::default() };
+        let advice = advise(&t, &limits, "table", &m);
+        assert_eq!(advice.suggest.map(|p| p.font), Some(size_command(8.0)));
     }
 }

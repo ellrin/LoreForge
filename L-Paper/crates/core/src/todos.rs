@@ -191,9 +191,149 @@ pub fn export_markdown(paper_title: &str, list: &TodoList) -> String {
     out
 }
 
+/// Synchronize awaiting / partial planned floats from a `FigurePlan` into `TodoList`.
+/// Deduplicates by anchored `figure_label` / `table_label` so repeated planning runs never duplicate items.
+pub fn sync_from_figure_plan(
+    list: &mut TodoList,
+    plan: &crate::draft::figures::FigurePlan,
+    now: &str,
+) -> usize {
+    use crate::draft::figures::FloatReadiness;
+    let mut added = 0usize;
+    let mut next_num = list
+        .items
+        .iter()
+        .filter_map(|i| i.id.strip_prefix('T').and_then(|n| n.parse::<usize>().ok()))
+        .max()
+        .unwrap_or(0);
+
+    for it in plan.kept() {
+        let awaiting = it.readiness == FloatReadiness::Awaiting
+            || it.readiness == FloatReadiness::Partial
+            || !it.needs.is_empty()
+            || it.plot_review.is_some();
+        if !awaiting || it.label.trim().is_empty() {
+            continue;
+        }
+        let exists = list.items.iter().any(|t| {
+            t.targets.iter().any(|a| {
+                a.figure_label.as_deref() == Some(it.label.as_str())
+                    || a.table_label.as_deref() == Some(it.label.as_str())
+            })
+        });
+        if exists {
+            continue;
+        }
+        next_num += 1;
+        let is_table = it.kind == "table";
+        let category = if it.tool == "image" {
+            TodoCategory::Visual
+        } else if !it.pending.is_empty() {
+            TodoCategory::Unblind
+        } else {
+            TodoCategory::Compute
+        };
+        let needed_spec = if !it.needs.is_empty() {
+            it.needs
+                .iter()
+                .map(|n| {
+                    let parts: Vec<String> = [
+                        (!n.metric.trim().is_empty()).then(|| format!("指標: {}", n.metric.trim())),
+                        (!n.grouping.trim().is_empty()).then(|| format!("分組: {}", n.grouping.trim())),
+                        (!n.stats.trim().is_empty()).then(|| format!("統計: {}", n.stats.trim())),
+                        n.case_level.then(|| "需個案層級資料".to_string()),
+                        (!n.note.trim().is_empty()).then(|| n.note.trim().to_string()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    parts.join("；")
+                })
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        } else if let Some(r) = &it.plot_review {
+            r.clone()
+        } else {
+            format!("補齊 {} 所需實測數據", it.label)
+        };
+        let claim_impact = if !it.question.trim().is_empty() {
+            it.question.clone()
+        } else if !it.supports.trim().is_empty() {
+            it.supports.clone()
+        } else {
+            format!("支撐 {}", it.title)
+        };
+        list.items.push(TodoItem {
+            id: format!("T{next_num}"),
+            title: format!("補齊{}：{}", if is_table { "表格" } else { "圖表" }, it.title),
+            category,
+            status: TodoStatus::Open,
+            needed_spec,
+            claim_impact,
+            targets: vec![TodoAnchor {
+                file: String::new(),
+                paragraph_index: 0,
+                table_label: is_table.then(|| it.label.clone()),
+                figure_label: (!is_table).then(|| it.label.clone()),
+                exact: it.label.clone(),
+            }],
+            submitted_data: String::new(),
+            review_change_ids: vec![],
+            updated_at: now.to_string(),
+        });
+        added += 1;
+    }
+    added
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_from_figure_plan_creates_and_deduplicates_awaiting_float_todos() {
+        use crate::draft::figures::{DataNeed, FigurePlan, FloatReadiness, PlannedFloat};
+        let plan = FigurePlan {
+            items: vec![
+                PlannedFloat {
+                    id: "F1".into(),
+                    kind: "figure".into(),
+                    label: "fig:ablation-delta".into(),
+                    title: "消融差值圖".into(),
+                    question: "移除各模組後的降幅比較".into(),
+                    tool: "plot".into(),
+                    readiness: FloatReadiness::Awaiting,
+                    needs: vec![DataNeed {
+                        metric: "Dice".into(),
+                        grouping: "4 variants".into(),
+                        stats: "mean and SD".into(),
+                        case_level: false,
+                        note: String::new(),
+                    }],
+                    ..Default::default()
+                },
+                PlannedFloat {
+                    id: "T1".into(),
+                    kind: "table".into(),
+                    label: "tab:main".into(),
+                    title: "主結果表".into(),
+                    tool: "table".into(),
+                    readiness: FloatReadiness::Ready,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut list = TodoList::default();
+        assert_eq!(sync_from_figure_plan(&mut list, &plan, "2026-12-22T00:00:00Z"), 1);
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].targets[0].figure_label.as_deref(), Some("fig:ablation-delta"));
+        assert!(list.items[0].needed_spec.contains("Dice") && list.items[0].needed_spec.contains("mean and SD"));
+        // Calling again must not duplicate
+        assert_eq!(sync_from_figure_plan(&mut list, &plan, "2026-12-22T00:00:00Z"), 0);
+        assert_eq!(list.items.len(), 1);
+    }
 
     #[test]
     fn round_trips_todos_and_exports_grouped_markdown() {

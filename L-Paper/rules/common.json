@@ -1,0 +1,7 @@
+{
+  "order": "The point first, then what supports it, in the order the points give.",
+  "inputs": [],
+  "move": "Cover every point and its details. Short plain sentences mixed with longer ones. One term per concept. Past tense for what was done, present for facts. Spell out an abbreviation at first use.",
+  "check": "Every number, fact and causal link stands in the inputs, scoped to this study's data, with uncertainty, unit and sample size. Claims stay within inputs and are said once. This and That take a noun.",
+  "avoid": "Coined compounds (unhyphenated stacks). Unverified formulas. Praise words. Closings true of any paper. Repeating paras. Vague quantifiers. Invented causes. Lab labels. Seeds or single-seed."
+}

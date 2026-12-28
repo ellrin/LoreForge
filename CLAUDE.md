@@ -29,6 +29,9 @@ Monorepo of the author's local-first apps. Each app folder is its own Cargo work
 - Never write to the real `private/` repos from tests; tests use temp dirs and synthetic data.
 - Commits: ellrin is the only author; no `Co-Authored-By` or AI attribution trailers. Claude is mentioned
   only in README "Development notes" / "開發說明" sections.
+- A rule the author asked for (a function, a schema field, a line of a prompt) carries its reason where it is
+  defined: one line in English, the length of a commit subject, saying what goes wrong without it. Before removing or
+  rewriting such code, read that line and `git log -S`; carry the rule over, or tell the author it goes.
 - Test only the affected scope: `cargo test -p <crate> <filter>` for the code you changed, plus a direct
   check of the new behaviour; they pass before a commit. A whole workspace only when a shared commons
   crate changes for other apps, or once at the end of large work. Never run unrelated tests.

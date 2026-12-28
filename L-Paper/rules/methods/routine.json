@@ -1,0 +1,7 @@
+{
+  "order": "What was done, in the order data, reference standard, models, training, evaluation, statistics.",
+  "inputs": ["record", "definitions", "limits", "neighbours"],
+  "move": "Facts only, with exact names of test, model and data. Interpret workflow figures rather than merely naming them; state the rationale for subsets or comparators from the inputs.",
+  "check": "Only what this paragraph's points need. The last sentence is content.",
+  "avoid": "A wrap-up sentence. Another paragraph's matter. Invented causal links. Hashes, file checks, contacts, seed values. Generic wording such as statistical analyses were carried out."
+}

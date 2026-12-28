@@ -2692,6 +2692,12 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     if n.str("label_at") == Some("above") {
         above.append(&mut below);
     }
+    // `label_at=right`: the words stand beside the picture, so lines leave it up and down
+    // without crossing them
+    if n.str("label_at") == Some("right") {
+        let words: Vec<_> = above.drain(..).chain(below.drain(..)).collect();
+        return beside(cx, core, &words, warn);
+    }
     // words of the drawing itself that are wider than it: the room it needs is wider too, so a
     // region's frame and the next column keep clear of them
     let spill = words_width(&core.objs, core.w);
@@ -2749,6 +2755,38 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
         objs.push(o);
     }
     Body { w, h, cy: strip + mid, reserve_w, art, words: (!above.is_empty(), !below.is_empty()), below: bottom, above: top, axis: strip + mid, objs, single: false, ellipse: false, legend, warn }
+}
+
+/// A body with its words in a column right of the picture.
+fn beside(cx: &Ctx, core: Core, words: &[(String, &'static str, Type)], warn: Vec<String>) -> Body {
+    let size = |s: &str, t: &Type| {
+        let (w, lines) = text::block(&cx.vars.resolve(s), t.size);
+        (w as f64 + t.size * 0.5, lines as f64 * t.size * 1.25)
+    };
+    let tw = words.iter().map(|(s, _, t)| size(s, t).0).fold(0.0, f64::max);
+    let th: f64 = words.iter().map(|(s, _, t)| size(s, t).1).sum();
+    let gap = cx.s(3.0);
+    let (w, h) = (core.w + gap + tw, core.h.max(th));
+    let top = (h - core.h) / 2.0;
+    let mut objs = vec![shape("port", "rect", 0.0, top, core.w, core.h, Paint::None, None)];
+    for mut o in core.objs {
+        o.frame.y += emu(top);
+        if o.name.is_empty() {
+            o.name = "body".into();
+        }
+        objs.push(o);
+    }
+    let mut y = (h - th) / 2.0;
+    for (s, name, t) in words {
+        let (mut o, own, height) = cx.text(name, s, t, core.w + gap + tw / 2.0, y);
+        o.frame = frame(core.w + gap, y, own, height);
+        if let Some(tb) = o.kind.sp_mut().and_then(|sp| sp.text.as_mut()) {
+            tb.paras.iter_mut().for_each(|p| p.align = "l".into());
+        }
+        y += height;
+        objs.push(o);
+    }
+    Body { w, h, cy: h / 2.0, reserve_w: w, art: (0.0, top, core.w, core.h), words: (false, false), below: 0.0, above: 0.0, axis: h / 2.0, objs, single: false, ellipse: false, legend: core.legend, warn }
 }
 
 /// Wrap a body's objects into what goes on the slide: the single shape, or a

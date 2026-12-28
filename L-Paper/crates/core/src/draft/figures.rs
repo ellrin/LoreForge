@@ -14,7 +14,27 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub const TASK: &str = "pc-draft-figures";
+/// The warning of a float the model proposed with nothing in the record behind it (left out,
+/// still listed for the author).
+pub const NOT_PLANNED: &str = "不排入";
 pub const TOOLS: &[&str] = &["flow", "plot", "table", "image"];
+
+/// Cross-venue canonical narrative motives explaining WHY a figure or table exists.
+pub const MOTIVES: &[&str] = &[
+    "workflow",
+    "architecture",
+    "cohort",
+    "main_value",
+    "ablation",
+    "comparison",
+    "trend",
+    "distribution",
+    "subgroup",
+    "correlation",
+    "error_analysis",
+    "qualitative",
+    "other",
+];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -23,6 +43,49 @@ pub enum Status {
     Proposed,
     Kept,
     Removed,
+}
+
+/// Data readiness of a planned float (kept separate from author keep/remove decision).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum FloatReadiness {
+    /// Current record already has enough data to materialize this float.
+    #[default]
+    Ready,
+    /// Some data exists, some cells/groups remain pending.
+    Partial,
+    /// Anticipated from topic/venue/experiments; awaiting data before rendering.
+    Awaiting,
+    /// Conflicting measurements detected across uploaded records.
+    Conflict,
+}
+
+impl<'de> Deserialize<'de> for FloatReadiness {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d).unwrap_or_default();
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "partial" => Self::Partial,
+            "awaiting" | "pending" | "missing" => Self::Awaiting,
+            "conflict" => Self::Conflict,
+            _ => Self::Ready,
+        })
+    }
+}
+
+/// Concrete data requirement for an awaiting or partial planned float.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct DataNeed {
+    /// Target metric or column (e.g. "F1 score", "AUROC").
+    pub metric: String,
+    /// Grouping or x-axis conditions (e.g. "4 input-size bins", "3 ablation variants").
+    pub grouping: String,
+    /// Required summary stats (e.g. "mean and SD", "median and IQR", "95% CI").
+    pub stats: String,
+    /// Whether case-level observations are required (e.g. for boxplot/scatter).
+    pub case_level: bool,
+    /// Extra concrete instruction in zh-TW for the author.
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -36,12 +99,21 @@ pub struct PlannedFloat {
     pub label: String,
     /// What it shows (for the author).
     pub title: String,
-    /// The caption to start from (English).
+    /// The caption to start from (English; describes what is shown, conditions, axes, and error bars — no result numbers).
     #[serde(default)]
     pub caption: String,
     /// What it supports in the paper's argument.
     #[serde(default)]
     pub supports: String,
+    /// Canonical narrative motive (`workflow`, `main_value`, `ablation`, `comparison`, `trend`, `distribution`, `subgroup`, …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub motive: String,
+    /// The reader question this float answers (Traditional Chinese).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    /// What the reader reads from this float (`exact_value`, `trend`, `comparison`, `spread`, `subgroup`, `delta`, `tradeoff`, `workflow`, `qualitative`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reading_task: String,
     /// Record items it stands on (E2, R1, T3, H1, P1), only ones that exist.
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -65,6 +137,21 @@ pub struct PlannedFloat {
     pub existing: String,
     #[serde(default)]
     pub status: Status,
+    /// Data readiness (independent of author keep/remove status).
+    #[serde(default)]
+    pub readiness: FloatReadiness,
+    /// Concrete data specs needed when `readiness` is `Awaiting` or `Partial`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<DataNeed>,
+    /// Labels of companion tables/figures this float complements (shared evidence, distinct visual/statistical view).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub complements: Vec<String>,
+    /// Venue habit or Key Value basis justifying this float.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub basis: String,
+    /// Explicitly requested or locked by the author (never silently skipped).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub author_requested: bool,
     /// Calculated from the current observations. Never trust model or file input for this.
     #[serde(skip)]
     pub plot_review: Option<String>,
@@ -77,8 +164,18 @@ pub struct PlannedFloat {
 }
 
 impl PlannedFloat {
+    /// Author's keep/remove decision — kept strictly separate from data readiness or `plot_review`,
+    /// so awaiting figures remain in the skeleton and are never silently kicked out.
     pub fn kept(&self) -> bool {
-        self.status != Status::Removed && self.plot_review.is_none()
+        self.status != Status::Removed
+    }
+    /// Whether current observations are sufficient to render this float right now.
+    pub fn renderable(&self) -> bool {
+        self.kept() && self.plot_review.is_none() && self.readiness != FloatReadiness::Awaiting
+    }
+    /// Whether this planned float is a quantitative data plot (as opposed to flow/image/table).
+    pub fn is_data_plot(&self) -> bool {
+        self.kind == "figure" && self.tool == "plot"
     }
     /// How it will be drawn: the author's words, the chosen option, else the first.
     pub fn rendering(&self) -> &str {
@@ -132,48 +229,67 @@ impl FigurePlan {
 }
 
 pub fn schema() -> Value {
+    let need = json_object(&[
+        ("metric", json_string()),
+        ("grouping", json_string()),
+        ("stats", json_string()),
+        ("case_level", serde_json::json!({ "type": "boolean" })),
+        ("note", json_string()),
+    ]);
     let it = json_object(&[
         ("kind", json_string()),
         ("label", json_string()),
         ("title", json_string()),
         ("caption", json_string()),
         ("supports", json_string()),
+        ("motive", json_string()),
+        ("question", json_string()),
+        ("reading_task", json_string()),
         ("evidence", json_array(json_string())),
         ("tool", json_string()),
         ("options", json_array(json_string())),
         ("pending", json_array(json_string())),
         ("existing", json_string()),
+        ("readiness", serde_json::json!({"type": "string", "enum": ["ready", "partial", "awaiting", "conflict"]})),
+        ("needs", json_array(need)),
+        ("complements", json_array(json_string())),
+        ("basis", json_string()),
     ]);
     json_object(&[("items", json_array(it))])
 }
 
 /// One call: the figures and tables from the record, the key value and the journal's habit.
 /// `context` = the shared context (record, tables, pending results, what the paper has);
-/// `venue` = [`crate::venueprofile::Profile::floats_block`] (may be empty).
+/// `venue` = [`crate::venueprofile::Profile::floats_block`] + venue motive guidance (may be empty).
+// Rule 4: without it an analysis and case images nobody had were written up, their placeholders printed.
+// Rules 7 and 8: without them image grids cannot be laid out and lab seed wording reaches titles.
 pub fn prompt(context: &str, venue: &str, targets: Option<([usize; 2], [usize; 2])>) -> Prompt {
     let aim = match targets {
-        Some((f, t)) => format!("Aim for {}–{} figures and {}–{} tables in total, counting those already in the paper.", f[0], f[1], t[0], t[1]),
+        Some((f, t)) => format!("Aim for {}–{} figures and {}–{} tables in total, counting those already in the paper, and do not exceed {} total figures or {} total tables across ready and awaiting items.", f[0], f[1], t[0], t[1], f[1], t[1]),
         None => "Propose only what the argument needs.".into(),
     };
     let system = format!(
-        "You plan the figures and tables of a research paper from the study's experiment record, before the paper \
-is written. Each serves the paper's argument (the key value) and the journal's habit. {aim}\n\
-For each item give: `kind` figure or table; `label` (fig:short-name or tab:short-name, lowercase, hyphens); \
-`title` = what it shows, for the author in Traditional Chinese (繁體中文); `caption` = a first caption in English \
-(what is shown, no results); `supports` = which point of the argument it carries (繁體中文); `evidence` = ids of \
-the record items it is made from (experiments E…, results tables R…, timeline steps T…, the author's thoughts H…, \
-pending results P…), only ids listed below; `tool` = flow (a workflow or pipeline diagram), plot (a chart from \
-numbers), table, or image (the author's pictures). Give 2 or 3 concrete `options` in \
-繁體中文; `pending` = pending ids it waits for; `existing` = the label of a table or figure already in the paper \
-when the item is that one (keep it), else \"\".\n\
-Figure 1 follows the journal's habit when it fits the study. Do not plan a figure the record cannot fill, except \
-a workflow diagram of the method.\n\
-Avoid repeating the same comparison in a table and a plot. For a workflow, name inputs, transformations and outputs in order, reuse the paper’s variable names and explain each branch. For a plot, identify axes, units and the comparison. Never invent values or uncertainty to meet a count target.\n\
+        "You plan the figures and tables of a research paper from the study's topic, key value, experiment record, \
+and the target journal's habits, before the skeleton is laid out. {aim}\n\
+Universal planning principles:\n\
+1. Plan every table and figure from a concrete question a reader will ask (`question` in 繁體中文) and a canonical `motive` \
+(workflow, architecture, cohort, main_value, ablation, comparison, trend, distribution, subgroup, correlation, error_analysis, qualitative, other).\n\
+2. Use a table when the reader needs exact point values (main Key Value comparison, cohort characteristics, full ablation table). \
+Use a data plot (`tool: \"plot\"`) when the reader needs a trend, a grouped comparison, a spread or distribution, subgroup generalization, uncertainty intervals, or relative delta from a baseline.\n\
+3. A data plot MAY share source values (`R...`) with a table when it adds new visual or statistical information (an ordered axis with at least 3 points, case-level spread, intervals or subgroups not in the table, baseline delta, or two-metric trade-off). Name the companion label in `complements` and set `reading_task` (exact_value, trend, comparison, spread, subgroup, delta, tradeoff, workflow, qualitative).\n\
+4. Plan only what the record can back. A figure or table of a result the record lists as still to come is kept: `readiness: \"awaiting\"` (or `\"partial\"`), its P ids in `pending`, the exact required columns/stats in `needs`. There is always the main table, even while its results are incomplete. Never propose an analysis, experiment, image set or case example that the record neither has nor lists as still to come, even to reach the counts above. Never invent numbers, rankings, or trend directions.\n\
+5. For every item give: `kind` (figure or table), `label` (fig:short-name or tab:short-name, lowercase hyphens), `title` (繁體中文), \
+`caption` (concise English describing what is shown, conditions, axes, and error bar definitions — NO result numbers or conclusions, only periods and commas), \
+`supports` (繁體中文), `motive`, `question`, `reading_task`, `evidence` (existing E/R/T/H/P ids only), `tool` (flow, plot, table, image), \
+`options` (2 or 3 concrete drawing/layout options in 繁體中文), `pending`, `existing` (existing paper label if kept, else \"\"), `readiness` (ready, partial, awaiting), `needs`, `complements`, and `basis` (venue habit or key value reason in 繁體中文).\n\
+6. Figure 1 follows the journal's habit when it fits the study. For a workflow, name inputs, transformations and outputs in order, reuse the paper's variable names and explain each branch. For a plot, identify axes, units and the comparison.\n\
+7. A qualitative image grid (examples, heatmaps, failure cases) names what its rows are and what its columns are, in the caption or the options.\n\
+8. No title, label or caption speaks of random seeds: say independent runs or repeated training, with the mean and the spread across them.\n\
 Reply with JSON only."
     );
     let mut user = context.to_string();
     if !venue.trim().is_empty() {
-        user += "\n## The journal's figures and tables\n";
+        user += "\n## The journal's figures, tables and narrative motives\n";
         user += venue;
     }
     Prompt { system, user }
@@ -249,16 +365,33 @@ pub fn parse(reply: &str, known: &BTreeSet<String>, pending: &[String], paper_la
                 it.pending.push(p);
             }
         }
+        it.motive = it.motive.trim().to_lowercase().replace([' ', '-'], "_");
+        if !it.motive.is_empty() && !MOTIVES.contains(&it.motive.as_str()) {
+            it.motive = "other".into();
+        }
+        it.reading_task = it.reading_task.trim().to_lowercase().replace([' ', '-'], "_");
+        it.needs.retain(|n| !n.metric.trim().is_empty() || !n.grouping.trim().is_empty() || !n.note.trim().is_empty());
+        it.complements.retain(|c| !c.trim().is_empty());
+        if it.readiness == FloatReadiness::Ready {
+            if it.evidence.is_empty() && !it.needs.is_empty() && it.tool != "flow" && it.existing.is_empty() {
+                it.readiness = FloatReadiness::Awaiting;
+            } else if !it.pending.is_empty() || !it.needs.is_empty() {
+                it.readiness = FloatReadiness::Partial;
+            }
+        }
         it.options.retain(|o| !o.trim().is_empty());
         it.options.truncate(3);
         it.warnings.clear();
-        if it.evidence.is_empty() && it.tool != "flow" && it.existing.is_empty() {
-            it.warnings.push(if before > 0 { "引用的紀錄項目不存在：先確認資料從哪裡來".into() } else { "紀錄裡找不到這張的資料".into() });
+        it.status = Status::Proposed;
+        // Without it a float nothing backs is described as done and its placeholder reaches the PDF.
+        if it.tool != "flow" && it.existing.is_empty() && it.pending.is_empty() && (it.evidence.is_empty() || it.readiness == FloatReadiness::Awaiting) {
+            it.status = Status::Removed;
+            let why = if it.evidence.is_empty() && before > 0 { "引用的紀錄項目不存在" } else { "紀錄裡沒有這張的資料" };
+            it.warnings.push(format!("{NOT_PLANNED}：{why}。要放的話請先補資料"));
         }
         if missing && !it.evidence.is_empty() {
             it.warnings.push("部分引用的紀錄不存在，請核對這張圖表的資料來源".into());
         }
-        it.status = Status::Proposed;
         it.chosen = None;
         it.own.clear();
         it.claims.clear();
@@ -293,6 +426,9 @@ pub fn reconcile(sess: &mut Session) {
     }
 }
 
+// Without it a result still to come was written up, with its method, as if done.
+const NOT_DONE: &str = "never state its result or tell how it was done as if done";
+
 /// The kept items for the outline and the drafts.
 pub fn outline_block(sess: &Session) -> String {
     let Some(plan) = &sess.figures else { return String::new() };
@@ -304,7 +440,7 @@ pub fn outline_block(sess: &Session) -> String {
     for it in kept {
         s += &format!("- {} [{}] {}: {} — supports: {}; drawn as: {}", it.label, it.kind, it.caption, it.title, it.supports, it.rendering());
         if !it.pending.is_empty() {
-            s += &format!("; waits for {}", it.pending.join(", "));
+            s += &format!("; waits for {}, {NOT_DONE}", it.pending.join(", "));
         }
         s += "\n";
     }
@@ -325,7 +461,7 @@ pub fn paragraph_block(sess: &Session, labels: &[String]) -> String {
             if seen.insert(it.label.clone()) {
                 let mut line = format!("- {}: {}", it.label, it.caption);
                 if !it.pending.is_empty() {
-                    line += &format!(" (its numbers wait for {}: mark them as pending)", it.pending.join(", "));
+                    line += &format!(" (its numbers wait for {}: mark them as pending, {NOT_DONE})", it.pending.join(", "));
                 }
                 lines.push(line);
             }
@@ -404,26 +540,41 @@ pub fn best_caption(sess: &Session, label: &str, fallback_title: &str) -> String
 /// drafts' `\ref`s, and 放進論文 puts them in until the real figure or table replaces them.
 /// English only (the author's options and title may be Chinese: pdflatex would stop on them).
 ///
-/// Tables ALWAYS include a single-column `\begin{tabular}{p{0.92\linewidth}} \toprule ... \bottomrule \end{tabular}`
+/// Tables ALWAYS include a single-column `\begin{tabular}{p{0.92\linewidth}} \hline ... \hline \end{tabular}`
 /// below `\caption{...}\label{...}` so classes like `sn-jnl.cls` (which wrap `table` in
 /// `threeparttable`) always flush `\caption` and `\label` (never producing `Table ??`) and so the
 /// table editor parses them cleanly instead of falling back to raw code.
 pub fn placeholder(it: &PlannedFloat) -> String {
+    placeholder_with_captions(it, &crate::journal::Captions::default())
+}
+
+/// Stand-in float for a planned figure or table, respecting the journal's `[captions]` rule.
+// Without applying `[captions]`, a journal that puts table captions below or figure captions above gets inverted stand-ins.
+pub fn placeholder_with_captions(it: &PlannedFloat, captions: &crate::journal::Captions) -> String {
     let env = if it.kind == "table" { "table" } else { "figure" };
     let caption = resolve_caption(&it.caption, &it.title, &it.label);
     let raw_id = if it.id.trim().is_empty() { it.label.as_str() } else { it.id.trim() };
     let id = raw_id.replace('_', "\\_");
     let cap = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
-    // a table's caption above its tabular, a figure's below its frame
     if env == "table" {
-        format!(
-            "\\begin{{table}}[t]\n\\centering\n{cap}\n\\begin{{tabular}}{{p{{0.92\\linewidth}}}}\n\\toprule\n\\textit{{Table placeholder (\\texttt{{{id}}}): awaiting structured data or unblinded results}} \\\\\n\\bottomrule\n\\end{{tabular}}\n\\end{{table}}"
-        )
+        // `\hline`, not booktabs: the paper may not load it, and then the stand-in stops the compile
+        let body = format!(
+            "\\begin{{tabular}}{{p{{0.92\\linewidth}}}}\n\\hline\n\\textit{{Table placeholder (\\texttt{{{id}}}): awaiting structured data or unblinded results}} \\\\\n\\hline\n\\end{{tabular}}"
+        );
+        if captions.table.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("below")) {
+            format!("\\begin{{table}}[t]\n\\centering\n{body}\n{cap}\n\\end{{table}}")
+        } else {
+            format!("\\begin{{table}}[t]\n\\centering\n{cap}\n{body}\n\\end{{table}}")
+        }
     } else {
         let boxed = format!(
             "\\fbox{{\\parbox{{0.92\\linewidth}}{{\\centering\\vspace{{3em}}\\textit{{Figure placeholder (\\texttt{{{id}}}): awaiting final image or unblinded data}}\\vspace{{3em}}}}}}"
         );
-        format!("\\begin{{figure}}[t]\n\\centering\n{boxed}\n{cap}\n\\end{{figure}}")
+        if captions.figure.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("above")) {
+            format!("\\begin{{figure}}[t]\n\\centering\n{cap}\n{boxed}\n\\end{{figure}}")
+        } else {
+            format!("\\begin{{figure}}[t]\n\\centering\n{boxed}\n{cap}\n\\end{{figure}}")
+        }
     }
 }
 
@@ -537,7 +688,24 @@ mod tests {
         assert_eq!(items[2].pending, ["P1"]);
         assert_eq!(items[2].existing, "tab:main", "the paper's own table is that item");
         assert_eq!((items[3].tool.as_str(), items[3].warnings.len()), ("plot", 1), "unknown tool → plot; no evidence → warned");
+        assert!(!items[3].kept() && items[3].warnings[0].starts_with(NOT_PLANNED), "invented: listed, not planned");
         assert!(parse(r#"{"items":[]}"#, &known(), &[], &[]).is_err());
+    }
+
+    #[test]
+    fn a_pending_table_of_the_authors_stays_and_an_invented_float_goes() {
+        let reply = r#"{"items":[
+ {"kind":"table","label":"tab:readers","title":"讀者研究","caption":"Reader study.","evidence":[],"tool":"table","pending":["P1"],"readiness":"awaiting"},
+ {"kind":"figure","label":"fig:cases","title":"個案影像","caption":"Cases.","evidence":["E1"],"tool":"image","pending":[],"readiness":"awaiting"},
+ {"kind":"figure","label":"fig:sweep","title":"敏感度分析","caption":"Sweep.","evidence":[],"tool":"plot","pending":[],"readiness":"ready"},
+ {"kind":"table","label":"tab:main","title":"主表","caption":"Main.","evidence":["R1"],"tool":"table","pending":[],"readiness":"partial"}
+]}"#;
+        let items = parse(reply, &known(), &["P1".into()], &[]).unwrap();
+        assert_eq!(items.iter().map(PlannedFloat::kept).collect::<Vec<_>>(), [true, false, false, true]);
+        let s = Session { figures: Some(FigurePlan { items, ..Default::default() }), ..Default::default() };
+        let o = outline_block(&s);
+        assert!(o.contains("tab:readers") && o.contains("waits for P1, never state its result") && !o.contains("fig:cases") && !o.contains("fig:sweep"), "{o}");
+        assert!(paragraph_block(&s, &["tab:readers".into()]).contains("as if done"));
     }
 
     #[test]
@@ -560,9 +728,8 @@ mod tests {
         let items = parse(REPLY, &known(), &["P1".into()], &["tab:main".into()]).unwrap();
         s.figures = Some(FigurePlan { items, figures: Some([4, 7]), tables: Some([2, 4]), ..Default::default() });
         let w = s.figures.as_ref().unwrap().count_warnings();
-        assert_eq!(w, ["圖 3 個，期刊通常 4–7 個：少了", "表 1 個，期刊通常 2–4 個：少了"]);
-        s.figures.as_mut().unwrap().items[3].status = Status::Removed;
-        assert_eq!(s.figures.as_ref().unwrap().kept().count(), 3);
+        assert_eq!(w, ["圖 2 個，期刊通常 4–7 個：少了", "表 1 個，期刊通常 2–4 個：少了"]);
+        assert_eq!(s.figures.as_ref().unwrap().kept().count(), 3, "the invented one is left out");
         // after 主張: a claim whose ledger item rests on E2 backs the AUROC figure; the main table's R1 is in a claim's evidence text
         s.items.push(Item { id: "i1".into(), group: "g1".into(), label: "x".into(), evidence: vec!["E2".into()], ..Default::default() });
         s.claims = vec![Claim { id: "c1".into(), zh: "z".into(), items: vec!["i1".into()], evidence: "AUROC 0.81".into(), ..Default::default() }];
@@ -591,6 +758,16 @@ mod tests {
         assert_eq!(it.rendering(), "我自己畫");
     }
 
+    // The paper may not load booktabs: a stand-in that needs it stops the whole paper from compiling.
+    #[test]
+    fn table_placeholder_needs_no_package() {
+        let ph = placeholder(&PlannedFloat { id: "T1".into(), kind: "table".into(), label: "tab:main".into(), ..Default::default() });
+        for booktabs in ["\\toprule", "\\midrule", "\\bottomrule", "\\botrule"] {
+            assert!(!ph.contains(booktabs), "{booktabs} in {ph}");
+        }
+        assert_eq!(ph.matches("\\hline").count(), 2, "{ph}");
+    }
+
     #[test]
     fn table_placeholder_has_tabular_and_parses_in_textable() {
         let tab = PlannedFloat {
@@ -604,13 +781,24 @@ mod tests {
         let ph = placeholder(&tab);
         assert!(ph.is_ascii(), "must be pure ASCII for pdflatex: {ph}");
         assert!(ph.contains("\\begin{tabular}{p{0.92\\linewidth}}"), "{ph}");
-        assert!(ph.contains("\\toprule") && ph.contains("\\bottomrule"), "{ph}");
+        assert_eq!(ph.matches("\\hline").count(), 2, "{ph}");
         assert!(!ph.contains("\\fbox"), "table placeholder must never use bare fbox: {ph}");
         assert!(ph.find("\\caption{").unwrap() < ph.find("\\begin{tabular}").unwrap(), "caption above tabular for sn-jnl threeparttable: {ph}");
         assert!(ph.find("\\label{tab:main}").unwrap() < ph.find("\\begin{tabular}").unwrap(), "label above tabular: {ph}");
         let parsed = crate::textable::parse(&ph).expect("table placeholder must parse in textable editor");
         assert_eq!(parsed.label.as_deref(), Some("tab:main"));
         assert!(!parsed.caption_below);
+    }
+
+    #[test]
+    fn placeholder_respects_venue_captions() {
+        let caps = crate::journal::Captions { table: Some("below".into()), figure: Some("above".into()) };
+        let tab = PlannedFloat { id: "T1".into(), kind: "table".into(), label: "tab:one".into(), caption: "Summary of synthetic runs.".into(), ..Default::default() };
+        let fig = PlannedFloat { id: "F1".into(), kind: "figure".into(), label: "fig:one".into(), caption: "Synthetic pipeline diagram.".into(), ..Default::default() };
+        let t_out = placeholder_with_captions(&tab, &caps);
+        let f_out = placeholder_with_captions(&fig, &caps);
+        assert!(t_out.find("\\end{tabular}").unwrap() < t_out.find("\\caption{").unwrap(), "{t_out}");
+        assert!(f_out.find("\\caption{").unwrap() < f_out.find("\\fbox{").unwrap(), "{f_out}");
     }
 
     #[test]
@@ -692,7 +880,38 @@ mod tests {
     fn the_prompt_carries_the_journal_and_the_targets() {
         let p = prompt("CONTEXT", "Figure 1 is usually: study workflow", Some(([4, 7], [2, 4])));
         assert!(p.system.contains("Aim for 4–7 figures and 2–4 tables") && p.user.contains("Figure 1 is usually") && p.user.starts_with("CONTEXT"));
-        assert!(p.system.contains("Avoid repeating") && p.system.contains("variable names"));
+        assert!(p.system.contains("complements") && p.system.contains("variable names") && p.system.contains("awaiting"));
         assert_eq!(schema()["type"], "object");
+    }
+
+    #[test]
+    fn kept_is_independent_of_plot_review_and_awaiting_items_preserve_needs() {
+        let mut f = PlannedFloat {
+            id: "F4".into(),
+            kind: "figure".into(),
+            label: "fig:ablation-delta".into(),
+            title: "消融差值圖".into(),
+            motive: "ablation".into(),
+            reading_task: "delta".into(),
+            tool: "plot".into(),
+            readiness: FloatReadiness::Awaiting,
+            needs: vec![DataNeed {
+                metric: "Dice".into(),
+                grouping: "4 ablation variants".into(),
+                stats: "mean and SD".into(),
+                case_level: false,
+                note: "各模組移除實驗結果".into(),
+            }],
+            plot_review: Some("缺少可繪製的實測資料".into()),
+            ..Default::default()
+        };
+        assert!(f.kept(), "author keep decision must not be cancelled by plot_review");
+        assert!(!f.renderable(), "awaiting figure with plot_review is not yet renderable");
+        f.readiness = FloatReadiness::Ready;
+        f.plot_review = None;
+        assert!(f.renderable());
+        f.status = Status::Removed;
+        assert!(!f.kept());
+        assert!(!f.renderable());
     }
 }

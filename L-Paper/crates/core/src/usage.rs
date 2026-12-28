@@ -36,6 +36,9 @@ pub struct Seen {
     /// What the paragraph itself had the last time it was drafted: its sentences are not pushed
     /// down the list (they fit it), but it does not get the same wording again.
     pub again: BTreeMap<String, u32>,
+    /// In other papers: used ones come back later than unused ones.
+    // Without it one stock sentence opened the Introduction of two unrelated studies.
+    pub elsewhere: BTreeMap<String, u32>,
 }
 
 fn section_of(para: &str) -> &str {
@@ -88,7 +91,19 @@ impl Usage {
                 *into.entry(k.clone()).or_default() += 1;
             }
         }
+        for (_, keys) in self.papers.iter().filter(|(p, _)| p.as_str() != paper).flat_map(|(_, m)| m) {
+            for k in keys {
+                *s.elsewhere.entry(k.clone()).or_default() += 1;
+            }
+        }
         s
+    }
+
+    /// The patterns (not wordings) the other paragraphs of `paper` used, whatever their section.
+    // A bank sentence is used once in a paper: two Discussion turns otherwise read the same.
+    pub fn taken(&self, paper: &str, para: &str) -> std::collections::BTreeSet<String> {
+        let others = self.papers.get(paper).into_iter().flatten().filter(|(id, _)| id.as_str() != para);
+        others.flat_map(|(_, keys)| keys).map(|k| k.split('#').next().unwrap_or(k).to_string()).collect()
     }
 }
 
@@ -101,8 +116,8 @@ impl Seen {
     /// What is taken off the retrieval score of `phrase`: nothing while one of its wordings is
     /// unused in the section, [`WORN_PENALTY`] for each time all of them have been said there.
     pub fn penalty(&self, phrase: &Phrase, variants: &[Variant]) -> f32 {
-        let said = keyed(phrase, variants).iter().map(|(k, _)| self.here.get(k).copied().unwrap_or(0)).min().unwrap_or(0);
-        said as f32 * WORN_PENALTY
+        let least = |m: &BTreeMap<String, u32>| keyed(phrase, variants).iter().map(|(k, _)| m.get(k).copied().unwrap_or(0)).min().unwrap_or(0);
+        (least(&self.here) + least(&self.elsewhere)) as f32 * WORN_PENALTY
     }
 }
 
@@ -130,7 +145,9 @@ pub fn keyed<'a>(phrase: &'a Phrase, variants: &'a [Variant]) -> Vec<(String, &'
 pub fn choose<'a>(phrase: &'a Phrase, variants: &'a [Variant], seen: &Seen, seed: u64) -> Choice<'a> {
     let all = keyed(phrase, variants);
     let least = all.iter().map(|(k, _)| seen.weight(k)).min().unwrap_or(0);
-    let ties: Vec<&(String, &str)> = all.iter().filter(|(k, _)| seen.weight(k) == least).collect();
+    let outside = |k: &str| seen.elsewhere.get(k).copied().unwrap_or(0);
+    let fewest = all.iter().filter(|(k, _)| seen.weight(k) == least).map(|(k, _)| outside(k)).min().unwrap_or(0);
+    let ties: Vec<&(String, &str)> = all.iter().filter(|(k, _)| seen.weight(k) == least && outside(k) == fewest).collect();
     let (key, wording) = ties[(seed % ties.len() as u64) as usize];
     Choice { key: key.clone(), wording, worn: least > 0 }
 }
@@ -188,9 +205,10 @@ mod tests {
         let mut u = Usage::default();
         u.record("paper", "Methods/p1", vec!["P1".into(), "P1#V1".into(), "P1#V2".into()]);
         u.record("other paper", "Results/p1", vec!["P1".into()]);
-        assert_eq!(u.seen("paper", "Results/p1"), Seen::default(), "another section of the paper");
-        assert_eq!(u.seen("third paper", "Methods/p1"), Seen::default(), "another paper");
-        assert_eq!(u.seen("paper", "Results/p1").penalty(&p, &vs), 0.0);
+        let s = u.seen("paper", "Results/p1");
+        assert!(s.here.is_empty() && s.again.is_empty(), "another section of the paper");
+        assert!(u.seen("third paper", "Methods/p1").here.is_empty(), "another paper");
+        assert_eq!(s.penalty(&p, &vs), 0.0, "its other wordings are unused elsewhere too");
     }
 
     #[test]
@@ -235,6 +253,21 @@ mod tests {
         let single = phrase("P5", "{a} is set to {b}.");
         u.record("paper", "Methods/b", vec!["P5".into()]);
         assert_eq!(u.seen("paper", "Methods/c").penalty(&single, &vs), WORN_PENALTY);
+    }
+
+    #[test]
+    fn a_pattern_is_taken_for_the_whole_paper_and_another_paper_turns_the_wording() {
+        let (p, vs) = bank();
+        let mut u = Usage::default();
+        u.record("one", "Methods/p1", vec!["P1#V1".into()]);
+        assert_eq!(u.taken("one", "Discussion/p9"), ["P1".to_string()].into());
+        assert!(u.taken("one", "Methods/p1").is_empty() && u.taken("two", "Methods/p1").is_empty());
+        for seed in 0..20 {
+            assert_ne!(choose(&p, &vs, &u.seen("two", "Methods/p1"), seed).key, "P1#V1", "seed {seed}");
+        }
+        let single = phrase("P5", "{a} is set to {b}.");
+        u.record("one", "Methods/p2", vec!["P5".into()]);
+        assert_eq!(u.seen("two", "Methods/p1").penalty(&single, &vs), WORN_PENALTY);
     }
 
     #[test]

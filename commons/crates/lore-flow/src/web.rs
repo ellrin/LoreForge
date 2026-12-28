@@ -3383,10 +3383,10 @@ mod tests {
         let crowded = json!({
             "nodes": [
                 {"role":"input","panel":"Stage One","label":"Very Long Public Medical Chest Radiographs Dataset Cohort One (n=500,000)","module":"image-stack","inputs":[],"compare":[]},
-                {"role":"op","panel":"Stage One","label":"Very Long Stage A Proxy Pretrained Backbone Model Architecture Step","module":"box","inputs":[1],"compare":[]},
+                {"role":"op","panel":"Stage One","label":"Very Long Stage A Proxy Warmed Up Backbone Model Architecture Step","module":"box","inputs":[1],"compare":[]},
                 {"role":"op","panel":"Stage One","label":"Very Long Intermediate Representation Extraction And Normalization Step","module":"box","inputs":[2],"compare":[]},
                 {"role":"data","panel":"Stage Two","label":"Very Long Target Domain Fine-Tuning Cohort Two (n=50,000)","module":"image-stack","inputs":[],"compare":[]},
-                {"role":"op","panel":"Stage Two","label":"Very Long Method One Proxy Pretrained Plus Domain Fine-Tuning Backbone","module":"box","inputs":[3,4],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Method One Proxy Warmed Up Plus Domain Fine-Tuning Backbone","module":"box","inputs":[3,4],"compare":[]},
                 {"role":"op","panel":"Stage Two","label":"Very Long Method Two ImageNet Initialized Plus Domain Fine-Tuning Backbone","module":"box","inputs":[4],"compare":[]},
                 {"role":"op","panel":"Stage Two","label":"Very Long Stage C Platt Calibration And Operating Point Freezing Step","module":"box","inputs":[5,6],"compare":[]},
                 {"role":"data","panel":"Stage Three","label":"Very Long Development Validation And External Benchmark Cohorts","module":"image-stack","inputs":[],"compare":[]},
@@ -3398,7 +3398,7 @@ mod tests {
             "nodes": [
                 {"role":"input","panel":"Training","label":"Public CXRs","module":"image-stack","inputs":[],"compare":[]},
                 {"role":"data","panel":"Training","label":"Target CXRs","module":"image-stack","inputs":[],"compare":[]},
-                {"role":"op","panel":"Training","label":"Proxy vs ImageNet","module":"box","inputs":[1,2],"compare":[]},
+                {"role":"op","panel":"Training","label":"Proxy vs Scratch","module":"box","inputs":[1,2],"compare":[]},
                 {"role":"op","panel":"Training","label":"Calibration","module":"box","inputs":[3],"compare":[]},
                 {"role":"data","panel":"Evaluation","label":"Eval Cohorts","module":"image-stack","inputs":[],"compare":[]},
                 {"role":"output","panel":"Evaluation","label":"AUROC Metrics","module":"box","inputs":[4,5],"compare":[]}
@@ -3408,7 +3408,7 @@ mod tests {
         let llm = ScriptedLlm::new(vec![crowded, clean]);
         let flow = Flow::bare().with_dir(priv_flow).with_llm(llm.clone());
         let req = DraftRequest {
-            description: "Proxy pretraining vs ImageNet initialization on radiographs.".into(),
+            description: "Proxy warm-up vs random initialization on street photos.".into(),
             doc: "paper".into(),
             page: Some(crate::figure::PageSpec { width_pt: 372.0, ratio: [2, 1], arrangement: String::new() }),
             max_height_pt: Some(400.0),
@@ -3416,7 +3416,7 @@ mod tests {
         };
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let out = rt.block_on(draft(&flow, &req)).expect("contract-guided revision should succeed");
-        assert!(out["spec"]["dsl"].as_str().unwrap().contains("Proxy vs ImageNet"));
+        assert!(out["spec"]["dsl"].as_str().unwrap().contains("Proxy vs Scratch"));
         let seen = llm.seen.lock().unwrap();
         assert_eq!(seen.len(), 2, "initial draft + 1 contract-guided revision");
         assert!(seen[0].1.system.contains("7.0 pt"), "upfront prompt must state min_text_pt contract");

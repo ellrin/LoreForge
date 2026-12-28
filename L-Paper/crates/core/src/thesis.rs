@@ -182,7 +182,7 @@ mod tests {
     fn replies_are_cleaned() {
         let kv = "Should models use more data?";
         let v = parse(r#"```json
-{"problems":["question","question","made_up","vague"],"rewrites":["Should models use more data?","Training on a larger chest radiograph set improves trauma finding detection, because the findings share visual features.","x x", "Training on a larger chest radiograph set improves trauma finding detection, because the findings share visual features.", "third"]}
+{"problems":["question","question","made_up","vague"],"rewrites":["Should models use more data?","Training on a larger street photo set improves rare tree detection, because the trees share visual features.","x x", "Training on a larger street photo set improves rare tree detection, because the trees share visual features.", "third"]}
 ```"#, kv);
         assert_eq!(v.problems.iter().map(|p| p.code.as_str()).collect::<Vec<_>>(), ["question", "vague"]);
         assert_eq!(v.problems[0].label, "是問句，沒有立場");

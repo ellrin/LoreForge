@@ -903,6 +903,10 @@ pub struct SectionProfile {
     pub subsections: Vec<Count>,
     pub points: Vec<Point>,
     pub moves: Vec<Move>,
+    /// Optional per-section paragraph word range `[min, max]` overriding `checks.toml` for
+    /// short-format venues (None = keep the author's own `checks.toml` paragraph target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph_words: Option<[usize; 2]>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -1007,6 +1011,13 @@ impl Profile {
         }
         self.figure_target = self.figure_target.or(old.figure_target);
         self.table_target = self.table_target.or(old.table_target);
+        for s in &mut self.sections {
+            if s.paragraph_words.is_none() {
+                if let Some(prev) = old.sections.iter().find(|o| o.role == s.role) {
+                    s.paragraph_words = prev.paragraph_words;
+                }
+            }
+        }
     }
 
     /// The figure and table habits as prompt text (empty without data).
@@ -1147,6 +1158,7 @@ pub fn build(template: &str, id: &Identity, kind: &str, made: &str, engine: &str
             subsections,
             points,
             moves: mv,
+            paragraph_words: None,
         });
     }
     p.sections.sort_by(|a, b| {

@@ -1,0 +1,7 @@
+{
+  "order": "A real weakness of the method, its consequence, what would address it.",
+  "inputs": ["results", "cites", "neighbours", "limits", "disclosures", "takeaway"],
+  "move": "Name each weakness plainly with exact counts or percentages when the inputs give them, say which claim it bounds and how, then what a future study or check could clarify or reduce. Cover every point.",
+  "check": "Each weakness is one the inputs give and says which claim it bounds. A number names its measure and model in the same clause; pairs keep both sides, else use words.",
+  "avoid": "A weakness that is only future work. Apology or defence. New result numbers. Claims not in inputs. Overclaiming future fixes (would eliminate or establish the true ceiling)."
+}

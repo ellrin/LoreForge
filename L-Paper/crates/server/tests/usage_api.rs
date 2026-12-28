@@ -100,15 +100,16 @@ async fn drafting_remembers_wordings_and_rewrites_a_repeated_sentence() {
     assert!(p[1]["text"].as_str().unwrap().starts_with("Method A also"), "{p}");
     assert!(!p.to_string().contains("重複"), "{p}");
     // the second paragraph of the section does not get the sentence the first one said
-    let (first, second) = (used(&ws, "one", "Results/p1"), used(&ws, "one", "Results/p2"));
-    assert_eq!((first.len(), second.len()), (1, 1), "one sentence of each named a pattern: {first:?} {second:?}");
-    assert!(first[0].starts_with("P010") && second[0].starts_with("P010"), "{first:?} {second:?}");
-    assert_ne!(first, second, "the same pattern, another wording");
+    // a bank sentence is used once in a paper: the second paragraph is not offered it, so its claim of it is dropped
+    let first = used(&ws, "one", "Results/p1");
+    assert!(first.len() == 1 && first[0].starts_with("P010"), "{first:?}");
+    let u = pc_core::usage::Usage::load(&ws);
+    assert!(u.papers.values().all(|p| p.get("Results/p2").is_none_or(|k| !k.iter().any(|x| x.starts_with("P010")))), "{u:?}");
 
     // drafted again, and the model repeats the published sentence twice: it is flagged, never hidden
     let p = draft(&http, &addr, "one").await;
     assert!(p[0]["problems"].to_string().contains("和你發表過的句子重複"), "{p}");
-    assert_eq!(pc_core::usage::Usage::load(&ws).papers.iter().find(|(k, _)| k.ends_with("one")).unwrap().1.len(), 2, "a redraft replaces its records");
+    assert_eq!(pc_core::usage::Usage::load(&ws).papers.iter().find(|(k, _)| k.ends_with("one")).unwrap().1.len(), 1, "a redraft replaces its records");
 
     let _ = std::fs::remove_dir_all(&root);
 }

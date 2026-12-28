@@ -40,6 +40,11 @@ pub struct Meta {
     /// `[captions]`: where table and figure captions go.
     #[serde(default, skip_serializing_if = "Captions::is_empty")]
     pub captions: Captions,
+    /// `[table_type]`: the type sizes the author instructions state for tables, and whether a table
+    /// may be turned. Only what they say; the rest is measured from the class.
+    // without it a journal's stated minimum is unknown and its tables come out too small
+    #[serde(default, skip_serializing_if = "table_type_unset")]
+    pub table_type: crate::table_compliance::TableTypeRules,
     /// `[limits]`: page, figure, table, reference and keyword limits, double-blind.
     #[serde(default, skip_serializing_if = "Limits::is_empty")]
     pub limits: Limits,
@@ -62,6 +67,10 @@ pub struct Meta {
     /// `[submission]`: the journal's submission requirements (`venueprofile::Submission`), raw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submission: Option<toml::Table>,
+}
+
+fn table_type_unset(t: &crate::table_compliance::TableTypeRules) -> bool {
+    *t == crate::table_compliance::TableTypeRules::default()
 }
 
 /// `[requires]` in template.toml.
@@ -397,6 +406,9 @@ pub fn create(publishers: &Path, mut meta: Meta, based_on: &str) -> Result<Strin
     if meta.requires.is_empty() {
         meta.requires = base_meta.requires;
     }
+    if table_type_unset(&meta.table_type) {
+        meta.table_type = base_meta.table_type;
+    }
     if meta.reference_style.is_empty() {
         meta.reference_style = base_meta.reference_style;
     }
@@ -541,6 +553,10 @@ pub fn update(publishers: &Path, id: &str, u: Update) -> Result<Journal, String>
     // the journal's identity, requirements and role are set by their own calls, never dropped here
     meta.role = if meta.role.is_empty() { cur.meta.role.clone() } else { meta.role };
     meta.venue = meta.venue.or(cur.meta.venue.clone());
+    // the editor's form does not carry it: saving a journal must not drop its table sizes
+    if table_type_unset(&meta.table_type) {
+        meta.table_type = cur.meta.table_type.clone();
+    }
     meta.submission = meta.submission.or(cur.meta.submission.clone());
     check_rules(&meta)?;
     write_meta(&dir, &meta)?;
@@ -690,6 +706,30 @@ mod tests {
         std::fs::write(ieee.join("sample.tex"), "\\documentclass{IEEEtran}\n\\begin{document}\n\\bibliographystyle{IEEEtran}\n\\end{document}\n").unwrap();
         std::fs::write(ieee.join("IEEEtran.bst"), "").unwrap();
         root
+    }
+
+    /// A template written before `[table_type]` loads as before; one with it is read as stated.
+    #[test]
+    fn template_without_table_type_still_loads() {
+        let root = setup("table-type");
+        let sn = root.join("springer-nature");
+        std::fs::write(sn.join("template.toml"), "name = \"Example Journal\"\n\n[word_limits]\nabstract = 250\n").unwrap();
+        let meta = load(&root, "springer-nature").unwrap().meta;
+        assert_eq!((meta.name.as_str(), meta.word_limits.abstract_), ("Example Journal", Some(250)));
+        assert_eq!(meta.table_type, Default::default());
+        assert!(!toml::to_string(&meta).unwrap().contains("table_type"), "nothing is added to such a template");
+
+        std::fs::write(sn.join("template.toml"), "name = \"Example Journal\"\n\n[table_type]\nbody_min_pt = 9.0\nbody_preferred_pt = 9.5\nnote_preferred_pt = 8.03\nallow_rotation = false\nsource = \"Example journal author instructions, section 4\"\n").unwrap();
+        let meta = load(&root, "springer-nature").unwrap().meta;
+        let t = &meta.table_type;
+        assert_eq!((t.body_min_pt, t.body_preferred_pt, t.body_max_pt, t.note_preferred_pt, t.allow_rotation), (Some(9.0), Some(9.5), None, Some(8.03), Some(false)));
+        assert_eq!(toml::from_str::<Meta>(&toml::to_string(&meta).unwrap()).unwrap().table_type, meta.table_type, "kept when the template is saved again");
+        // the editor's form and a journal made from this one keep them
+        let form = Update { meta: Meta { name: "Example Journal".into(), ..Default::default() }, class_options: None, bib_style: None, word_limits: None, ref_words: None, captions: None, limits: None, requires: None, sources: None, reference_style: None };
+        assert_eq!(update(&root, "springer-nature", form).unwrap().meta.table_type, meta.table_type);
+        let id = create(&root, Meta { name: "Second Journal".into(), ..Default::default() }, "springer-nature").unwrap();
+        assert_eq!(load(&root, &id).unwrap().meta.table_type, meta.table_type);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -147,7 +147,7 @@ pub(super) async fn preview(
     for n in sess.writing_notes.iter().filter(|n| n.scope == "paper") {
         prompt.user += &format!("\nWriting preference (not evidence): {}", n.text);
     }
-    let raw = tri!(
+    let mut raw = tri!(
         s.llm
             .complete_on(
                 "pc-compose-paragraph",
@@ -159,6 +159,13 @@ pub(super) async fn preview(
             .await
             .map_err(|e| bad(&e))
     );
+    let words = crate::guard::coined(&c.ws, &c.dir, &raw);
+    if !words.is_empty() {
+        let note = pc_core::draft::oddwords::coined_note(&words);
+        if let Ok(again) = s.llm.complete_on("pc-compose-paragraph", "local:managed", &prompt, Some(&note), Some(compose::reply_schema())).await {
+            raw = again;
+        }
+    }
     let current = tri!(load(&c.draft_dir));
     if current.experiments != sess.experiments
         || current.writing_notes != sess.writing_notes

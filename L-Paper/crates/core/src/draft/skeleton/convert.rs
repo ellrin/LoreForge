@@ -120,7 +120,7 @@ pub fn from_session(sess: &Session, turns: &[Turn]) -> Option<Skeleton> {
                     Some(g) => (g.title.clone(), g.purpose.clone()),
                     None => (o.subsection.clone().unwrap_or_default(), String::new()),
                 };
-                sk.sections[si].blocks.push(Block { id: id.clone(), title, heading: None, purpose, of: None, paras: vec![] });
+                sk.sections[si].blocks.push(Block { id: id.clone(), title, heading: None, raw_headings: vec![], purpose, of: None, paras: vec![] });
                 current = Some((id, gid.clone()));
             }
             let pid = if p.id.strip_prefix('p').is_some_and(|n| n.parse::<u64>().is_ok()) && !seen.contains(&p.id) { p.id.clone() } else { String::new() };
@@ -130,7 +130,7 @@ pub fn from_session(sess: &Session, turns: &[Turn]) -> Option<Skeleton> {
                 id: pid,
                 kind: p.kind.clone(),
                 say: p.zh.trim().to_string(),
-                points: p.en.iter().filter(|e| !e.trim().is_empty()).map(|e| Point { text: e.trim().to_string(), from: None }).collect(),
+                points: p.en.iter().filter(|e| !e.trim().is_empty()).map(|e| Point { text: e.trim().to_string(), from: None, ..Default::default() }).collect(),
                 floats: p.floats.clone(),
                 cites: p.cites.clone(),
                 sources: p.sources.clone(),

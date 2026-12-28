@@ -331,6 +331,39 @@ impl StyleProfile {
         }
         out
     }
+
+    /// Compact, structural-only voice cue for Stage-1 paragraph drafting.
+    /// Deliberately excludes verbatim sentences (only abstract `{placeholder}` templates,
+    /// connectives, closing starters, and argument order) so first-pass drafts match the
+    /// author's cadence without risking verbatim sentence reuse.
+    pub fn draft_voice_hint(&self, section: &str) -> String {
+        let name = section_of(section);
+        let Some(s) = self.sections.get(&name) else { return String::new() };
+        let mut lines = Vec::new();
+        if !s.connectives.is_empty() {
+            lines.push(format!("- Preferred connectives: {}", s.connectives.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
+        }
+        if !s.closing_words.is_empty() {
+            lines.push(format!("- Typical closing starters: {}", s.closing_words.iter().take(4).map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ")));
+        }
+        if !s.function_order.is_empty() {
+            lines.push(format!("- Paragraph argument flow: {}", s.function_order.join(" -> ")));
+        }
+        let abstract_openings: Vec<String> = s
+            .openings
+            .iter()
+            .filter(|t| t.contains('{') && t.contains('}'))
+            .take(2)
+            .map(|t| format!("\"{t}\""))
+            .collect();
+        if !abstract_openings.is_empty() {
+            lines.push(format!("- Abstract opening structures (adapt, never copy verbatim): {}", abstract_openings.join("; ")));
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!("Author's {name} voice habits (apply naturally, never copy published sentences):\n{}\n", lines.join("\n"))
+    }
 }
 
 /// Up to [`EXEMPLARS`] of the author's own paragraphs of `section` for a passage: the same
@@ -445,5 +478,32 @@ mod tests {
         assert_eq!(c.sections["Result"].sentences_per_paragraph, Some(3.0));
         assert_ne!(std::fs::metadata(&cache).unwrap().modified().unwrap(), t1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn draft_voice_hint_keeps_structural_habits_and_omits_plain_sentences() {
+        let mut sections = BTreeMap::new();
+        sections.insert(
+            "Introduction".into(),
+            SectionStyle {
+                openings: vec![
+                    "{condition} is a major problem in {population}.".into(),
+                    "Verbatim published sentence without placeholders.".into(),
+                ],
+                closing_words: vec!["Therefore".into(), "Together".into()],
+                connectives: vec!["However".into(), "In contrast".into()],
+                function_order: vec!["background".into(), "gap".into(), "contribution".into()],
+                paragraphs: 5,
+                ..Default::default()
+            },
+        );
+        let sp = StyleProfile { version: VERSION, key: String::new(), sections };
+        let hint = sp.draft_voice_hint("Introduction");
+        assert!(hint.contains("However, In contrast"), "{hint}");
+        assert!(hint.contains("\"Therefore\""), "{hint}");
+        assert!(hint.contains("background -> gap -> contribution"), "{hint}");
+        assert!(hint.contains("{condition} is a major problem"), "{hint}");
+        assert!(!hint.contains("Verbatim published sentence"), "must never inject plain verbatim sentences: {hint}");
+        assert_eq!(sp.draft_voice_hint("Appendix"), "");
     }
 }

@@ -12,6 +12,12 @@ const PCExport = (() => {
 
   const paperUrl = () => `/api/papers/${encodeURIComponent(state.paper.name)}`;
 
+  // Only a file from this build can be previewed. A blocked draft must never enable printing.
+  function previewable(kind, r, submission) {
+    return kind === "pdf" && !submission && r?.ok === false && !!r.file &&
+      r.pages > 0 && !r.errors?.length;
+  }
+
   /** → true when it compiled (列印 waits for it). */
   async function run(kind = "pdf", submission = false, lineNumbers = false) {
     if (!state.paper || busy) return false;
@@ -30,7 +36,7 @@ const PCExport = (() => {
     busy = false;
     show(kind, r);
     // A compile knows every number: refresh labels and citations on the page.
-    if (kind !== "docx" && r.ok) {
+    if (kind !== "docx" && (r.ok || previewable(kind, r, submission))) {
       try {
         const res = await api(paperUrl());
         PCTex.setNumbers(res.numbers);
@@ -89,6 +95,10 @@ const PCExport = (() => {
       // a double-blind journal: the blinded PDF next to the full one
       if (r.blind_file) { const bl = el("button", "small", "盲審版"); bl.onclick = () => { close(); open("blind", false); }; head.append(bl); }
       head.append(iconButton("folder", "在資料夾中顯示", () => open(kind, true)));
+    } else if (previewable(kind, r, lastSubmission)) {
+      const draft = el("button", "small", "查看草稿");
+      draft.onclick = () => { close(); open(kind, false); };
+      head.append(el("span", "ex-state bad", 'PDF 已產生，內容檢查未通過'), draft);
     } else {
       head.append(el("span", "ex-state bad", "失敗"));
     }
@@ -130,8 +140,10 @@ const PCExport = (() => {
   function close() { $("#exportPop").hidden = true; }
 
   return {
-    run, close,
+    run, close, previewable,
     reveal: () => open(lastKind, true),
     get busy() { return busy; },
   };
 })();
+
+if (typeof module !== "undefined" && module.exports) module.exports = PCExport;

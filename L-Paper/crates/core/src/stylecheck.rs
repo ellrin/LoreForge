@@ -95,7 +95,7 @@ impl StyleChecks {
         };
         for (name, v) in table {
             // the generation guard's tables (lore-notation punct), not word lists
-            if matches!(name.as_str(), "punctuation" | "paragraph_words") {
+            if matches!(name.as_str(), "punctuation" | "paragraph_words" | "table_limits") {
                 continue;
             }
             match Vec::<RawEntry>::deserialize(v) {

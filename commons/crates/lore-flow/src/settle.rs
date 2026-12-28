@@ -129,6 +129,10 @@ pub fn settle(g: &Graph) -> (Graph, Vec<String>) {
         // wherever its own row lies among them
         // (three rows or more: a box between two things is not a bar across rows)
         let grows = most >= 3 && g.nodes[i].module == "box" && !g.nodes[i].params.contains_key("h") && !g.nodes[i].params.contains_key("stretch");
+        // already pinned in the middle of its rows, and nothing to stretch: it stays as written
+        if ((lo + hi) / 2.0 - l).abs() < 1e-6 && !grows {
+            continue;
+        }
         if !(hi - lo > 1e-6 && (level || grows)) {
             continue;
         }
