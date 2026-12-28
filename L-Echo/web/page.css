@@ -51,3 +51,4 @@
   .pg[data-side] .pg-stack[data-side][data-side] { display: flex; }
   .pg-cap { display: block; }
 }
+.pg.none .pg-flip { display: none; }

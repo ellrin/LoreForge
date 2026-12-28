@@ -5,14 +5,14 @@
 "use strict";
 
 window.LoreEchoFocus = (() => {
-  const F = { cur: null, key: "", typedOn: true, pending: null, draft: null };
+  const F = { cur: null, key: "", typedOn: true, draft: null, draftAt: null };
   const box = () => $("box");
   const fxBar = () => $("fxBar");
   const fns = () => F.cur?.functions ?? [];
   const typed = () => fns().find((f) => f.kind === "talk" && f.typed) ?? null;
   /** The selection shown now came from the app in front. */
   const selHere = () => !!F.cur && window.LoreEchoSel?.active() && window.LoreEchoSel.app?.() === F.cur.app;
-  const usable = (f) => f.needs !== "selection" || selHere();
+  const usable = (f) => !S.busy && (f.needs !== "selection" || selHere());
 
   /** The app in front as the server says it (`{open, app, name, doc, title, functions}`). */
   function apply(v) {
@@ -20,9 +20,10 @@ window.LoreEchoFocus = (() => {
     const key = next ? JSON.stringify([next.app, next.doc, next.title, next.functions]) : "";
     if (key === F.key) return;
     if (next?.app !== F.cur?.app || next?.doc !== F.cur?.doc) F.typedOn = true;
-    F.cur = next; F.key = key; F.pending = null;
-    closeDraft();
+    F.cur = next; F.key = key;
+    draftHere();
     paint();
+    renderEmptyState();
     window.LoreEchoSel?.repaint?.();
   }
 
@@ -59,7 +60,7 @@ window.LoreEchoFocus = (() => {
         for (const f of list) {
           const b = h(
             "button",
-            { type: "button", class: "btn small", "data-fn": f.id, disabled: !usable(f), onclick: () => press(f) },
+            { type: "button", class: "btn small", "data-fn": f.id, disabled: !usable(f), title: f.needs === "selection" && !selHere() ? "先選一段文字" : null, onclick: () => press(f) },
             f.icon ? h("span", { "data-icon": f.icon }) : null,
             f.label,
           );
@@ -96,17 +97,12 @@ window.LoreEchoFocus = (() => {
     }
     if (window.LoreEchoCollect?.on || window.LoreEchoFind?.active?.() || window.LoreEchoPage?.active?.()) return;
     const draft = $("text").value.trim();
-    F.pending = { function: f.id, blank: !draft };
-    if (!draft) $("text").value = f.label;
-    send();
-    F.pending = null;
+    // handed over with the call: kept here it was gone before send() came to read it, and the button became plain talk
+    send(undefined, false, { function: f.id, text: draft || f.label, blank: !draft });
   }
 
   function take() {
-    const p = F.pending;
-    F.pending = null;
     if (!F.cur) return null;
-    if (p) return p;
     const t = typed();
     return t && F.typedOn ? { function: t.id, blank: false } : null;
   }
@@ -123,6 +119,7 @@ window.LoreEchoFocus = (() => {
     const ta = h("textarea", { class: "fx-draft-text", rows: 5, "aria-label": lbl.title, spellcheck: "false" }, text);
     const save = h("button", { type: "button", class: "btn small primary" }, h("span", { "data-icon": "check" }), lbl.ok);
     const no = h("button", { type: "button", class: "btn small" }, "不要");
+    ta.addEventListener("input", () => { save.disabled = !ta.value.trim(); });
     const el = h(
       "div",
       { class: "fx-draft" },
@@ -139,16 +136,25 @@ window.LoreEchoFocus = (() => {
         LoreShell.toast(lbl.done);
       } catch (e) {
         save.disabled = no.disabled = false;
-        if (e.message.includes("沒有等你確認的草稿")) closeDraft();
         LoreShell.toast(e.message, { err: true });
       }
     });
     no.addEventListener("click", () => { api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); });
     F.draft = el;
+    F.draftAt = F.cur && { app: F.cur.app, doc: F.cur.doc };
     $("form").before(el);
-    box().classList.add("fx-drafting");
+    draftHere();
     paintIcons(el);
     ta.focus();
+  }
+
+  /** Out of sight while another app or document is in front, there again when he comes back:
+   *  a look at another window used to throw away what he had edited. */
+  function draftHere() {
+    if (!F.draft) return;
+    const here = !!F.cur && F.cur.app === F.draftAt?.app && F.cur.doc === F.draftAt?.doc;
+    F.draft.style.display = here ? "" : "none";
+    box().classList.toggle("fx-drafting", here);
   }
 
   function closeDraft() {
@@ -160,7 +166,7 @@ window.LoreEchoFocus = (() => {
   return {
     current: () => F.cur,
     draft,
-    escape: () => { if (!F.draft) return false; api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); return true; },
+    escape: () => { if (!F.draft || F.draft.style.display) return false; api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); return true; },
     start: () => { if (!started) { started = true; follow(); } },
     take,
     refresh: () => paint(),

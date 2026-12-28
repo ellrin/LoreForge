@@ -129,10 +129,7 @@ impl Focuser {
     fn set(&self, r: FocusReport) {
         let mut c = self.current.lock().unwrap();
         let changed = c.as_ref() != Some(&r);
-        // another app in front: its draft is no longer wanted
-        if c.as_ref().is_some_and(|x| x.app != r.app) {
-            self.drop_pending();
-        }
+        // a draft stays while he looks at another app: a glance away used to throw his words out
         *c = Some(r);
         drop(c);
         if changed {
@@ -320,11 +317,10 @@ struct Keep {
 
 /// He confirmed the draft (maybe edited): it goes to the app; its refusal comes back and the draft stays.
 async fn keep_post(State(s): State<Shared>, Json(b): Json<Keep>) -> Response {
-    // the app that asked must still be the one in front, or the draft is gone
+    // only while the app that asked is in front: the draft goes to what he sees
     let front = s.focus.current().map(|r| r.app);
     let pending = s.focus.pending.lock().unwrap().clone().filter(|p| front.as_deref() == Some(p.report.app.as_str()));
     let Some(p) = pending else {
-        s.focus.drop_pending();
         return err(StatusCode::CONFLICT, "沒有等你確認的草稿");
     };
     if b.answer.trim().is_empty() {

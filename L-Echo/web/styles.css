@@ -129,6 +129,7 @@ html, body { background: transparent; height: 100%; overflow: hidden; }
 .hist .hist-empty {
   margin: auto 0; text-align: center; color: var(--faint); font-size: 13.5px; line-height: 1.65;
   padding: 18px 12px; user-select: none;
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
 }
 
 .hist .msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }

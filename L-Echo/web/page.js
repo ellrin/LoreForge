@@ -65,7 +65,7 @@ window.LoreEchoPage = (() => {
     $("hist").hidden = true;
     P.scope = h("div", { class: "pg-scope" });
     const flip = h("div", { class: "seg pg-flip", role: "group", "aria-label": "顯示" },
-      [["before", "前"], ["after", "後"]].map(([id, t]) => h("button", { type: "button", "data-side": id, onclick: () => { P.side = id; paintSide(); } }, t)));
+      [["before", "原稿"], ["after", "修改後"]].map(([id, t]) => h("button", { type: "button", "data-side": id, onclick: () => { P.side = id; paintSide(); } }, t)));
     const close = h("button", { type: "button", class: "ico small", "aria-label": "結束 Esc", title: "結束 Esc", onclick: () => end() }, h("span", { "data-icon": "x" }));
     P.body = h("div", { class: "pg-body" });
     P.notes = h("div", { class: "pg-notes" });
@@ -110,8 +110,10 @@ window.LoreEchoPage = (() => {
     const stack = (side, label, urls) => h("div", { class: "pg-stack", "data-side": side },
       h("span", { class: "pg-cap" }, label),
       h("div", { class: "pg-set" }, (urls ?? []).map((u) => h("button", { type: "button", class: "pg-pic", "aria-label": `${label}（放大）`, onclick: () => zoom(src(u), label) }, h("img", { src: src(u), alt: label, draggable: "false" })))));
+    const some = (r.plan?.edits ?? []).length > 0;   // nothing survived the checks: the page as it is, and 再改
+    P.panel.classList.toggle("none", !some);
     const finds = (r.findings ?? []).filter((f) => f?.text);
-    P.body.replaceChildren(h("div", { class: "pg-pics" }, stack("before", "前", r.before), stack("after", "後", r.after)));
+    P.body.replaceChildren(h("div", { class: "pg-pics" }, stack("before", "原稿", r.before), some ? stack("after", "修改後", r.after) : null));
     // under the pictures and outside their scroller: what the check found is always in sight
     P.notes.replaceChildren(...[
       finds.length ? h("ul", { class: "pg-finds", "aria-label": "檢查發現的問題" }, finds.map((f) => h("li", { title: f.kind || null }, h("span", { "data-icon": "alert" }), h("span", {}, pageOf(f) ? h("b", {}, pageOf(f)) : null, f.text)))) : null,
@@ -122,9 +124,8 @@ window.LoreEchoPage = (() => {
     P.foot.replaceChildren(...[
       applied && r.undo !== false ? h("button", { type: "button", class: "btn small", "data-act": "undo", onclick: undo }, h("span", { "data-icon": "undo" }), "復原") : null,
       h("span", { class: "pg-gap", title: (applied && r.message) || null }, applied ? r.message : null),   // the app's own words, beside 已套用 (no toast: it would cover the field)
-      applied ? null : h("button", { type: "button", class: "btn small", "data-act": "again", "aria-pressed": String(P.armed), onclick: again }, "再改"),
-      // nothing of the plan survived the checks: there is nothing to apply, only 再改
-      h("button", { type: "button", class: "btn small primary", "data-act": "apply", disabled: applied || !(r.plan?.edits ?? []).length, onclick: apply }, applied ? "已套用" : "套用"),
+      applied ? null : h("button", { type: "button", class: `btn small${some ? "" : " primary"}`, "data-act": "again", "aria-pressed": String(P.armed), onclick: again }, "再改"),
+      some ? h("button", { type: "button", class: "btn small primary", "data-act": "apply", disabled: applied, onclick: apply }, applied ? "已套用" : "套用") : null,
     ].filter(Boolean));
     paintIcons(P.panel);
     paintSide();
@@ -199,7 +200,7 @@ window.LoreEchoPage = (() => {
     if (!out) return;
     if (!out.ok || !out.data.id) { back(out.error); return; }
     P.res = out.data; P.ver++;
-    P.phase = "result"; P.side = "after";
+    P.phase = "result"; P.side = (P.res.plan?.edits ?? []).length ? "after" : "before";
     say("");
     render();
     P.body.scrollTop = 0;

@@ -525,14 +525,16 @@ async fn the_apps_refusal_to_keep_passes_through() {
 }
 
 #[tokio::test]
-async fn a_draft_is_dropped_when_another_app_comes_in_front() {
+async fn a_draft_waits_while_he_looks_at_another_app() {
     let (t, _) = T::mock(vec!["草稿。".into()]);
     draft_turn(&t).await;
     t.json("POST", "/api/focus", Some(report("sc"))).await;
-    // even when the first app comes back
-    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    // not kept into the app he is looking at
     assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
-    // and when the app is gone
+    // there again when the first app comes back
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::OK);
+    // dropped when the app is gone
     let (t, _) = T::mock(vec!["草稿。".into()]);
     draft_turn(&t).await;
     t.fake.alive.store(false, Ordering::SeqCst);

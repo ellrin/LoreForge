@@ -335,6 +335,11 @@ function wire() {
   $("nametag").addEventListener("click", characterMenu);
   wireChoices();
   $("form").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  $("send").addEventListener("click", (e) => {
+    if (!S.busy) return;
+    e.preventDefault();
+    S.busy.stopped = true; S.busy.abort();
+  });
   const t = $("text");
   t.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
@@ -356,20 +361,40 @@ function wire() {
   });
 }
 
+/** While an answer is on its way the send button stops it: there was no way out of a slow answer. */
+function sendButton() {
+  const b = $("send"), on = !!S.busy;
+  b.disabled = false;
+  b.setAttribute("aria-label", on ? "停止" : "送出 ↵");
+  b.replaceChildren(h("span", { "data-icon": on ? "square" : "send" }));
+  paintIcons(b);
+  window.LoreEchoFocus?.refresh?.();
+}
+
 function grow() {
   const t = $("text");
   t.style.height = "auto";
-  t.style.height = `${Math.min(t.scrollHeight, 120)}px`;
+  t.style.height = `${Math.min(t.scrollHeight + t.offsetHeight - t.clientHeight, 120)}px`;   // with its border, or a scrollbar stands in one line
 }
 
 // ── unified single-stream conversation ──────────────────────────
-const GREETING = "想聊什麼都可以。切換 Lore 應用程式時對話會持續延續。";
+// What to say when nothing was said yet: sentences L-Echo really answers, by the app in front. One that ends in a space waits for the rest.
+const OPENERS = {
+  "": ["考我今天到期的卡", "今天有什麼快到期", "幫我找檔案 "],
+  kb: ["考我今天到期的卡", "抽三張卡複習", "有哪些卡關於 "],
+  ch: ["今天有什麼快到期", "下一步要做什麼"],
+  ls: ["幫我找檔案 "],
+};
 
 function renderEmptyState() {
   const hist = $("hist");
-  if (!hist.children.length) {
-    hist.append(h("li", { class: "hist-empty", id: "histEmpty" }, GREETING));
-  }
+  if (hist.children.length && !$("histEmpty")) return;
+  $("histEmpty")?.remove();
+  const cur = window.LoreEchoFocus?.current?.() ?? null;
+  const say = cur?.functions?.length ? [] : OPENERS[cur?.app ?? ""] ?? OPENERS[""];   // an app with its own functions already shows them below
+  hist.append(h("li", { class: "hist-empty", id: "histEmpty" }, say.length
+    ? say.map((t) => h("button", { type: "button", class: "btn", onclick: () => { $("text").value = t; grow(); $("text").focus(); if (!t.endsWith(" ")) send(); } }, t.trim() + (t.endsWith(" ") ? "…" : "")))
+    : `問我${cur.title ? `「${cur.title}」` : cur.name}的事，或按下面的功能`));
 }
 
 function clearEmptyState() {
@@ -466,40 +491,45 @@ function newChat() {
   renderEmptyState();
   S.chip.actual("");
   setState("idle");
-  $("send").disabled = false;
+  sendButton();
   if (S.expanded) $("text").focus();
 }
 
-async function send(engine) {
+/** `again`: the same question once more, not a new one. `turn`: a function button's own turn
+ *  `{function, text, blank}`, which goes straight to that function. */
+async function send(engine, again = false, turn = null) {
   if (S.busy) return;
   window.LoreVoice?.beforeSend();
-  if (!engine && window.LoreEchoFind?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
-  if (!engine && $("text").value.trim() && await window.LoreEchoActions?.takeChron($("text").value.trim())) { $("text").value = ""; grow(); return; }
-  if (!engine && window.LoreEchoCollect?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
-  if (!engine && window.LoreEchoPage?.take()) return;
+  const fresh = !engine && !again && !turn;
+  if (fresh && window.LoreEchoFind?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
+  if (fresh && $("text").value.trim() && await window.LoreEchoActions?.takeChron($("text").value.trim())) { $("text").value = ""; grow(); return; }
+  if (fresh && window.LoreEchoCollect?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
+  if (fresh && window.LoreEchoPage?.take()) return;
   const speak = !!window.LoreVoice?.wantsSpeech();
   const focusCur = window.LoreEchoFocus?.current?.() ?? null;
   const turnMeta = focusCur
     ? { app: focusCur.app, app_name: focusCur.name, doc_title: focusCur.title || "" }
     : { app: "", app_name: "自由對話", doc_title: "" };
-  if (!engine) {
-    const text = $("text").value.trim();
+  if (!engine && !again) {
+    const text = turn?.text ?? $("text").value.trim();
     if (!text) return;
     $("text").value = ""; grow();
     maybeAddSwitchDivider(focusCur ? { app: focusCur.app, name: focusCur.name, doc: focusCur.doc || "", title: focusCur.title || "" } : null);
     S.msgs.push({ role: "user", text, ...turnMeta });
     addHist("user", text);
     S.turnSel = window.LoreEchoSel?.take() ?? null;
-    S.turnApp = window.LoreEchoFocus?.take() ?? null;
+    S.turnApp = turn ?? window.LoreEchoFocus?.take() ?? null;
   }
   const ctrl = new AbortController();
   S.busy = ctrl;
-  $("send").disabled = true;
+  sendButton();
   clearTimeout(S.timers.mood);
   setState("thinking");
   clearTimeout(S.timers.wait);
   S.timers.wait = setTimeout(() => { if (S.busy === ctrl && !reply) setState("waiting"); }, 8000);
   // create the assistant message bubble for this reply right in the unified stream
+  for (const b of document.querySelectorAll("#hist .pending")) b.classList.remove("pending");   // its voice was cut: the text is whole
+  for (const b of document.querySelectorAll("#hist .again")) b.remove();   // an older one would ask the newest question
   const replyBody = addHist("assistant", "", "pending");
   S.chip.actual("");
   S.chip.busy(true);
@@ -520,7 +550,7 @@ async function send(engine) {
       body: JSON.stringify({
         messages: payloadMsgs,
         character: S.char?.id,
-        engine: engine ?? (S.models.chat || undefined),
+        engine: engine || (S.models.chat || undefined),
         kb: window.LoreEchoKb?.ask(),
         open: window.LoreEchoOpen?.pending(),
         asked: window.LoreEchoOpen?.asked(),
@@ -531,6 +561,7 @@ async function send(engine) {
     });
     if (!r.ok || !(r.headers.get("content-type") || "").startsWith("text/event-stream")) {
       const data = await r.json().catch(() => ({}));
+      follow?.all();                             // else the voice's empty text is painted over the error
       failed(data.error || `${r.status}`, data.alternative, replyBody);
       return;
     }
@@ -562,7 +593,8 @@ async function send(engine) {
     clearTimeout(S.timers.wait);
     S.chip.busy(false);
     if (S.busy === ctrl) {
-      S.busy = null; $("send").disabled = false;
+      S.busy = null; sendButton();
+      if (ctrl.stopped) { follow?.all(); if (reply) keep(reply, null, streamed, turnMeta, paintReply); else failed("已停止", null, replyBody); }
       const mood = reply.trim() ? moodOf(reply) : null;
       if (window.LoreVoice) window.LoreVoice.afterReply(speak && !!reply.trim(), () => { follow?.all(); if (!S.busy) settle(mood); });
       else settle(mood);
@@ -577,6 +609,9 @@ function keep(reply, follow, streamed, turnMeta, paintReply) {
 }
 
 function failed(msg, alt, targetBody) {
+  const none = String(msg).startsWith("沒有可用的模型");   // the list of refused models helps nobody who only wants an answer
+  const why = msg;
+  if (none) msg = "還沒有可以用的模型。";
   let el;
   if (targetBody && targetBody.isConnected) {
     targetBody.className = "msg-body err";
@@ -585,6 +620,9 @@ function failed(msg, alt, targetBody) {
   } else {
     el = addHist("err", msg, "err");
   }
+  el.title = why;
+  if (none) el.append(h("button", { type: "button", class: "btn", onclick: () => LoreShell.settings("model") }, "選模型"));
+  else if (!alt?.engine) el.append(h("button", { type: "button", class: "btn again", onclick: (e) => { e.currentTarget.closest("li")?.remove(); send(S.models.chat || "", true); } }, "再試一次"));
   if (alt?.engine) {
     el.append(h("button", { type: "button", class: "btn", onclick: (e) => { e.currentTarget.remove(); send(alt.engine); } }, alt.label || "改用另一個"));
   }
