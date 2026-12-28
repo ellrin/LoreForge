@@ -610,7 +610,8 @@ mod tests {
         (host.kind, host.address, host.user, host.port, host.jump_host, host.ssh_key_path) = (HostKind::GpuServer, "gpu.invalid".into(), "ellrin".into(), 2222, String::new(), String::new());
         let (ssh, url) = b.git_source(&host, "~/.lorelab/results/s1");
         assert_eq!(url, "ellrin@gpu.invalid:.lorelab/results/s1");
-        assert_eq!(ssh.unwrap(), "ssh '-o' 'BatchMode=yes' '-o' 'ConnectTimeout=6' '-o' 'StrictHostKeyChecking=accept-new' '-p' '2222'");
+        let shared: String = crate::mux::args().iter().map(|a| format!(" {}", shell_quote(a))).collect();
+        assert_eq!(ssh.unwrap(), format!("ssh '-o' 'BatchMode=yes' '-o' 'ConnectTimeout=6' '-o' 'StrictHostKeyChecking=accept-new'{shared} '-p' '2222'"));
         host.kind = HostKind::LocalMac;
         assert_eq!(b.git_source(&host, "/tmp/r"), (None, "/tmp/r".to_string()));
     }

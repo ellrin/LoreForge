@@ -5,6 +5,7 @@
 //! inside a git work tree, and never modifies dataset folders during verification.
 
 mod jobs;
+pub mod mux;
 
 use async_trait::async_trait;
 use lb_core::jobs::{JobSpec, JobStatus};
@@ -69,6 +70,7 @@ impl SystemHostBackend {
             "-o".into(),
             "StrictHostKeyChecking=accept-new".into(),
         ];
+        args.extend(mux::args());
         if host.port != 0 && host.port != 22 {
             args.push("-p".into());
             args.push(host.port.to_string());
@@ -147,6 +149,12 @@ impl SystemHostBackend {
             return Err("此遠端主機尚未填寫位址".into());
         }
         let mut args = self.ssh_args(host);
+        let gate = mux::for_host(&args);
+        // 255 is what ssh itself exits with when it cannot connect
+        let _place = match gate.enter(&args).await {
+            Ok(p) => p,
+            Err(why) => return Ok((255, String::new(), why)),
+        };
         args.push(script.to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.run_local("ssh", &refs, None, timeout).await
@@ -957,6 +965,8 @@ impl HostBackend for SystemHostBackend {
         }
         // Remote write via stdin over ssh (auto-create parent dir if needed)
         let mut args = self.ssh_args(host);
+        let gate = mux::for_host(&args);
+        let _place = gate.enter(&args).await?;
         let pq = shell_quote_path(path);
         args.push(format!("mkdir -p \"$(dirname {pq})\" && cat > {pq}"));
         let mut cmd = Command::new("ssh");
@@ -1223,7 +1233,7 @@ impl HostBackend for SystemHostBackend {
         let (code, out, err) = self
             .run_local(
                 "rsync",
-                &["-an", "--stats", &format!("{src}/"), &format!("{dst}/")],
+                &["-an", "--stats", "-e", &self.rsync_shell(from, to), &format!("{src}/"), &format!("{dst}/")],
                 None,
                 Duration::from_secs(30),
             )
@@ -1274,7 +1284,7 @@ impl HostBackend for SystemHostBackend {
         let (code, out, err) = self
             .run_local(
                 "rsync",
-                &["-avh", "--partial", "--stats", &format!("{src}/"), &format!("{dst}/")],
+                &["-avh", "--partial", "--stats", "-e", &self.rsync_shell(from, to), &format!("{src}/"), &format!("{dst}/")],
                 None,
                 SYNC_TIMEOUT,
             )
@@ -1304,6 +1314,16 @@ impl HostBackend for SystemHostBackend {
 }
 
 impl SystemHostBackend {
+    /// The ssh of an rsync, with the port, key and shared connection of the host: by itself rsync knows
+    /// only the address, and a host on another port could not be copied to.
+    fn rsync_shell(&self, from: &HostConfig, to: &HostConfig) -> String {
+        let Some(host) = [from, to].into_iter().find(|h| h.kind != HostKind::LocalMac) else { return "ssh".into() };
+        let mut args = self.ssh_args(host);
+        args.pop();
+        // macOS's rsync splits this at spaces and knows no quotes, so they come only where they must
+        args.iter().fold("ssh".to_string(), |line, a| line + " " + &if a.contains(char::is_whitespace) { shell_quote(a) } else { a.clone() })
+    }
+
     /// An rsync end. rsync runs without a shell here, so a local `~` is expanded first.
     fn sync_endpoint(&self, host: &HostConfig, path: &str) -> Result<String, String> {
         if path.trim().trim_end_matches('/').is_empty() {

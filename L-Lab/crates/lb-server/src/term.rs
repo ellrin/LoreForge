@@ -138,6 +138,8 @@ fn remote_launch(host: &HostConfig, cwd: &str, taken: &str, fresh: &str, has_tmu
         return Err("主機位址或帳號不能用 - 開頭，請到連線設定改掉".into());
     }
     let mut argv: Vec<String> = ["ssh", "-tt", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new"].map(String::from).to_vec();
+    // a password typed here also opens the way for everything that cannot ask for one
+    argv.extend(lb_ssh::mux::args());
     if host.port != 0 && host.port != 22 {
         argv.extend(["-p".into(), host.port.to_string()]);
     }
@@ -724,12 +726,15 @@ mod tests {
         std::fs::write(home.path().join(".ssh/k"), "").unwrap();
         let mut h = host(HostKind::GpuServer);
         let plain = remote_launch(&h, "", "", "lore_a", Some(true), home.path()).unwrap();
-        assert_eq!(plain.argv, ["ssh", "-tt", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new", "ellrin@host.invalid", &for_far(&far_script("", "lore_a", false))]);
+        let shared = lb_ssh::mux::args();
+        assert_eq!(plain.argv[..6], ["ssh", "-tt", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new"]);
+        assert_eq!(plain.argv[6..6 + shared.len()], shared);
+        assert_eq!(plain.argv[6 + shared.len()..], ["ellrin@host.invalid", &for_far(&far_script("", "lore_a", false))]);
         assert_eq!((plain.session.as_str(), plain.cwd, plain.remote), ("lore_a", None, true));
         (h.port, h.ssh_key_path, h.jump_host, h.user) = (2222, "~/.ssh/k".into(), " jump.invalid ".into(), String::new());
         let full = remote_launch(&h, "~/p", "eval-prep", "lore_a", Some(false), home.path()).unwrap();
         let key = home.path().join(".ssh/k").to_string_lossy().into_owned();
-        assert_eq!(full.argv[6..], ["-p", "2222", "-i", &key, "-J", "jump.invalid", "host.invalid", &for_far(&far_script("~/p", "eval-prep", true))]);
+        assert_eq!(full.argv[6 + shared.len()..], ["-p", "2222", "-i", &key, "-J", "jump.invalid", "host.invalid", &for_far(&far_script("~/p", "eval-prep", true))]);
         assert_eq!(full.session, "", "no tmux there: it ends with the tab");
         assert!(!full.argv.iter().any(|a| a.contains("BatchMode")));
         h.ssh_key_path = "~/.ssh/absent".into();
