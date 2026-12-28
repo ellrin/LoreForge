@@ -462,8 +462,8 @@ pub fn from_lab(bundle: &Value) -> Result<Material, String> {
         let [id, title, change, purpose, metrics, result] = ["id", "title", "change", "purpose", "metrics", "result"].map(|k| text(&e[k]));
         let id = if id.is_empty() { format!("E{}", i + 1) } else { id };
         let head = format!("{id} {title}").trim().to_string();
-        // `?` is L-Lab's mark for a result still to come
-        let planned = result.is_empty() || result == "?";
+        // 999 (`?` in an older record) is L-Lab's mark for a result still to come
+        let planned = result.is_empty() || result == "?" || result == "999";
         if planned {
             m.warnings.push(format!("{head}：還沒有結果，當作規畫中"));
         }
@@ -483,7 +483,7 @@ pub fn from_lab(bundle: &Value) -> Result<Material, String> {
     for (i, t) in list(&record["tables"]).iter().enumerate() {
         let caption = text(&t["caption"]);
         let columns: Vec<String> = list(&t["columns"]).iter().map(cell).collect();
-        let rows: Vec<Vec<String>> = list(&t["rows"]).iter().map(|r| list(r).iter().map(cell).collect()).collect();
+        let rows: Vec<Vec<String>> = list(&t["rows"]).iter().map(|r| list(r).iter().map(cell).map(|c| if c.trim() == "999" { "?".into() } else { c }).collect()).collect();
         if columns.is_empty() || rows.is_empty() || rows.iter().any(|r| r.len() != columns.len()) {
             m.warnings.push(format!("表格「{caption}」是空的或欄數不對，沒有放"));
             continue;
@@ -492,6 +492,12 @@ pub fn from_lab(bundle: &Value) -> Result<Material, String> {
         let from: Vec<String> = list(&t["from"]).iter().map(text).collect();
         notes.push(format!("{id}: {caption}. {} (from {})", text(&t["note"]), from.join(", ")));
         m.tables.push(Fig { id, caption, grid: Some(std::iter::once(columns).chain(rows).collect()), ..Default::default() });
+    }
+    for x in list(&record["methods"]) {
+        let known: Vec<String> = text(&x["text"]).lines().filter(|l| !l.ends_with(": 999")).map(String::from).chain(list(&x["equations"]).iter().map(|e| format!("${}$", text(e)))).collect();
+        if !known.is_empty() {
+            m.sections.push((text(&x["title"]), known.join("\n")));
+        }
     }
     let timeline = list(&record["timeline"]).iter().map(|s| format!("{}. {}; observed: {}; changed: {}", text(&s["step"]), text(&s["what"]), text(&s["observed"]), text(&s["changed"]))).collect();
     let thoughts = list(&record["thoughts"])
@@ -962,12 +968,15 @@ mod lab_tests {
         let m = from_lab(&json!({ "pending_count": 1, "record": {
             "summary": "研究「街樹降溫」的結構化實驗紀錄。",
             "experiments": [{ "title": "Wet soil", "result": "?" }, { "title": "Dry", "result": 4.5 }],
-            "tables": [{ "caption": "Ragged", "columns": ["a", "b"], "rows": [["1"]] }, { "caption": "Fine", "columns": ["a"], "rows": [[" ? "]] }] } }))
+            "tables": [{ "caption": "Ragged", "columns": ["a", "b"], "rows": [["1"]] }, { "caption": "Fine", "columns": ["a"], "rows": [[" ? "], ["999"]] }],
+            "methods": [{ "title": "Model", "text": "Net: MLP\nTraining: 999", "equations": ["r = w v"] }] } }))
         .unwrap();
         assert!(m.lab);
         assert_eq!((m.title.as_str(), m.sections[0].0.as_str()), ("街樹降溫", "E1 Wet soil"));
         assert!(m.sections[0].1.contains("planned") && m.sections[1].1.contains("Result: 4.5"), "{:?}", m.sections);
         assert_eq!((m.tables.len(), m.tables[0].id.as_str(), m.tables[0].grid.as_ref().unwrap()[1][0].as_str()), (1, "tab2", " ? "));
+        assert_eq!(m.tables[0].grid.as_ref().unwrap()[2][0], "?");
+        assert!(m.sections.iter().any(|(h, b)| h == "Model" && b == "Net: MLP\n$r = w v$"), "{:?}", m.sections);
         assert!(m.warnings.iter().any(|w| w.contains("Ragged")) && m.warnings.iter().any(|w| w.contains("1 個待補")), "{:?}", m.warnings);
     }
 }
