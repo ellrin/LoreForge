@@ -38,11 +38,13 @@
       try { ui.set(await ui.api("PUT", "topics", { term, state })); } catch (e) { LoreShell.toast(e.message, { err: true }); }
     };
     const drop = async (term) => { try { ui.set(await ui.api("DELETE", `topics?term=${encodeURIComponent(term)}`)); } catch (e) { LoreShell.toast(e.message, { err: true }); } };
+    // the names go along: an empty form made him type the concept again
+    const make = (t) => { window.addEventListener("hashchange", () => newFromTitle(t.zh || t.term, t.zh ? t.term : ""), { once: true }); S.from = `#/research/${v.id}`; location.hash = "#/new"; };
     const card = (t) => {
       const el = h("button", { type: "button", class: "rk-card", draggable: "true",
         onclick: () => LoreShell.menu(el, [
           ...COLS.map(([state, label]) => ({ label, current: t.state === state, run: () => say(t.term, state) })), "-",
-          t.card ? { label: "看知識卡", icon: "cards", run: () => (location.hash = `#/node/${t.card}`) } : { label: "加成知識卡", icon: "plus", run: () => (location.hash = "#/new") },
+          t.card ? { label: "看知識卡", icon: "cards", run: () => { S.from = `#/research/${v.id}`; location.hash = `#/node/${t.card}`; } } : { label: "加成知識卡", icon: "plus", run: () => make(t) },
           { label: "不需要這個概念", icon: "trash", run: () => drop(t.term) },
         ]),
         ondragstart: (e) => { held = t.term; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", t.term); el.classList.add("drag"); },

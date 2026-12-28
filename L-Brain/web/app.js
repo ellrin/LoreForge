@@ -210,6 +210,7 @@ function setView(v) {
   return showView(v);
 }
 function showView(v) {
+  if (v !== "editor") S.from = null;
   S.view = v;
   // 知識卡 is a family like the others: it is drawn by the hub's page
   const shown = v === "cards" ? "hub" : v;
@@ -454,7 +455,11 @@ function applyState(st) {
 }
 
 function wireEditor() {
-  $("edBack").onclick = () => setView(S.ed?.pending ? "pending" : "cards");
+  // opened from a research: back there, not to the list
+  $("edBack").onclick = async () => {
+    if (!S.from) return setView(S.ed?.pending ? "pending" : "cards");
+    if (!isDirty() || await askLeave()) location.hash = S.from;
+  };
   $("edDiscard").onclick = discardPending;
   $("edSave").onclick = saveCard;
   $("edForm").addEventListener("submit", (e) => { e.preventDefault(); saveCard(); });
@@ -602,8 +607,8 @@ function sourceItem(src) {
   return h("li", { class: "muted" }, src.type ? `${src.type}：${label}` : label);
 }
 
-function newFromTitle(t) {
-  openEditor(null).then(() => { if (S.view === "editor" && !S.ed?.id) { $("edTitle").value = t; renderPreview(); updateDirty(); } });
+function newFromTitle(t, alias = "") {
+  openEditor(null).then(() => { if (S.view === "editor" && !S.ed?.id) { $("edTitle").value = t; $("edAliases").value = alias; renderPreview(); updateDirty(); } });
 }
 
 function renderEdLists() {

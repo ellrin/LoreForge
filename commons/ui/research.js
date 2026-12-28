@@ -133,7 +133,7 @@ window.LoreResearch = (() => {
     window.addEventListener("hashchange", look);
     window.addEventListener("popstate", look);
     // another app may have moved it on meanwhile
-    window.addEventListener("focus", () => { if (P?.view && !P.busy && !P.root.contains(document.activeElement?.closest?.("input, textarea"))) reload(); });
+    window.addEventListener("focus", () => { if (P?.view && !P.busy && !P.root.contains(document.activeElement?.closest?.("input, textarea"))) reload(false, true); });
     // the brand goes home, as everywhere
     document.addEventListener("click", (e) => { if (P && !LINE && e.target.closest?.(".brand")) close(); }, true);
     look();
@@ -169,11 +169,13 @@ window.LoreResearch = (() => {
     history.replaceState(null, "", `${location.pathname}${q.size ? `?${q}` : ""}${location.hash.startsWith("#/research/") ? "" : location.hash}`);
     window.dispatchEvent(new Event("lore-research-closed"));
   }
-  async function reload(first) {
+  async function reload(first, quiet) {
     const p = P;
     try {
       const v = await call("GET", `/api/research/${p.id}`);
       if (P !== p) return;
+      // nothing new: drawing again would close the menu his click just opened
+      if (quiet && JSON.stringify(v) === JSON.stringify(p.view)) return;
       p.view = v;
       draw();
     } catch (e) {
