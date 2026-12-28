@@ -957,7 +957,9 @@
         syncSeatFocusClasses();
         return;
       }
-      const cx = W / 2, cy = 0.685 * H, rx = 0.47 * W, ry = 0.165 * H, top = 0.04 * H, sh = 0.4 * H, x0 = cx - 0.345 * W, w = 0.69 * W, gap = 16;
+      const cx = W / 2, cy = 0.685 * H, rx = 0.47 * W, ry = 0.165 * H, top = 0.04 * H, sh = 0.4 * H, x0 = cx - 0.345 * W, gap = 16;
+      // an open drawer lay over the end of the box, its errors, 送出 and the second screen's buttons
+      const side = stage.querySelector(".drawer:not([hidden])"), w = Math.min(0.69 * W, W - (side ? side.offsetWidth + 16 : 0) - x0);
       const span = 104; // central revolving arc for KOLs (-52°..+52°); support stations anchor outside at ±66°..±82°
       tableGeom = { cx, cy, rx, ry, W, H, span };
       tableDefs();
@@ -1421,6 +1423,7 @@
         return { clear: { left: b.left, top: s.top, width: b.width, height: s.height }, room: { left: b.right + 12, top: b.top, width: Math.max(0, s.right - b.right - 24), height: b.height } };
       },
       input,
+      redraw: draw,
     };
   }
 

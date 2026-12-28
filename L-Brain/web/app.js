@@ -1207,9 +1207,12 @@ boot();
 // 確認. The editor opens in 待審 mode: 確認 (primary) makes a normal card, 丟掉 throws it away,
 // and a card with the same title or alias as an existing one offers 合併到既有卡.
 S.pending = [];
+const fromApp = (s) => (s || "").replace(/^Lore(?=[A-Z])/, "L-");
 async function refreshPending() {
   try {
     const { pending } = await api("GET", "/api/pending");
+    // a card another app sent waits for his 確認: folded away, nobody knew it was there
+    if (pending.length > S.pending.length) foldCards(true);
     S.pending = pending;
     $("cPending").textContent = pending.length || "";
     $("navPending").hidden = !pending.length;
@@ -1224,7 +1227,7 @@ function renderPending() {
   list.replaceChildren(h("ul", {}, S.pending.map((c) => h("li", {}, h("button", { type: "button", onclick: () => { location.hash = `#/pending/${c.id}`; } },
     h("span", { class: "t" }, c.title),
     c.duplicates.length ? h("span", { class: "dup", title: `已有同名卡：${c.duplicates.map((d) => d.title).join("、")}` }, "重複") : null,
-    h("span", { class: "src" }, c.source || "—"),
+    h("span", { class: "src" }, fromApp(c.source) || "—"),
     h("span", { class: "when mono" }, fmtWhen(c.created)))))));
 }
 
@@ -1252,7 +1255,7 @@ async function openPending(id) {
   $("edKind").value = S.reg.kinds.some((k) => k.id === c.kind) ? c.kind : "concept";
   $("edTags").value = (c.tags ?? []).join(", "); $("edDomains").value = (c.domains ?? []).join(", ");
   $("edSummary").value = c.summary ?? ""; $("edBody").value = c.body ?? "";
-  $("edMeta").textContent = [c.source, fmtWhen(c.created)].filter(Boolean).join(" · ");
+  $("edMeta").textContent = [fromApp(c.source), fmtWhen(c.created)].filter(Boolean).join(" · ");
   $("edBacklinks").replaceChildren(); $("edProgress").replaceChildren();
   renderEdLists(); renderPreview();
   S.ed.snap = edState(); paintStatus();

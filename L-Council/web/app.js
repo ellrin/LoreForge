@@ -166,7 +166,7 @@
   }
   const seatName = (id) => (id === "author" ? "作者" : S.meeting.seats.find((x) => x.id === id)?.role.name || id);
   const PROPOSAL = { applied: "已寫入", rejected: "不要了", undone: "已復原", stale: "段落已經變了" };
-  const PARKED = { waiting: "待處理", drafted: "有草稿", saved: "已存到 L-Brain" };
+  const PARKED = { waiting: "待處理", drafted: "有草稿", saved: "待 L-Brain 確認" };
   // one decision at a time: a second click while L-Paper is written does nothing
   const decide = (id, action) => () => {
     if (deciding) return;
@@ -193,7 +193,7 @@
       const st = x.parked.state;
       const actions = st === "waiting" ? [{ label: "不要", run: card(x.term, "drop") }, { label: "查資料", primary: true, run: card(x.term, "draft") }]
         : st === "drafted" ? [{ label: "不要", run: card(x.term, "drop") }, { label: "存到 L-Brain", primary: true, run: card(x.term, "save") }] : [];
-      return { head: [x.term, PARKED[st]], text: x.draft ? x.draft.body : x.parked.context || "", plain: true, actions };
+      return { head: [x.term, PARKED[st]], text: x.draft ? x.draft.body.replace(/^#+ /gm, "") : x.parked.context || "", plain: true, actions };
     }
     return null;
   }
@@ -247,6 +247,7 @@
       api.references(S.meeting.id).then((d) => { refsData = d; if (open === "refs") fillDrawer(); }).catch(fail);
     }
     if (open) fillDrawer();
+    room.redraw();   // the screens and the box leave the drawer its room
   }
 
   // A warning of the meeting comes with no event: the list is read again each time it is opened.
