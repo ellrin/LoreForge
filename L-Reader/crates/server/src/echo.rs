@@ -386,16 +386,18 @@ async fn turn_of(s: &AppState, done: TurnDone) -> Result<(), Refusal> {
 }
 
 impl Host for ReaderHost {
-    fn functions(&self, doc: &str, _state: &Value) -> Vec<Function> {
+    fn functions(&self, doc: &str, state: &Value) -> Vec<Function> {
         if title_of(&self.shared, doc).is_none() {
             return Vec::new();
         }
+        // a note hangs on a passage: offered with none chosen it only answered with an error
+        let at = state["paragraph"].as_str().is_some_and(|p| !p.is_empty());
         vec![
             function("ask", "問問題", "chat", Needs::Doc, true),
             function("translate", "翻譯", "languages", Needs::Doc, false),
             function("explain", "解釋", "spark", Needs::Doc, false),
             function("summary", "摘要", "listUl", Needs::Doc, false),
-            function("note", "做註記", "pen", Needs::Doc, false),
+            function("note", "做註記", "pen", if at { Needs::Doc } else { Needs::Selection }, false),
         ]
     }
 

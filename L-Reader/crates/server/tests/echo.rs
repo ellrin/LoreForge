@@ -95,7 +95,9 @@ async fn functions_for_a_known_paper_and_none_otherwise() {
     let icons: Vec<&str> = f.iter().map(|f| f.icon.as_str()).collect();
     assert_eq!(icons, ["chat", "languages", "spark", "listUl", "pen"]);
     assert!(f.iter().all(|f| f.kind == Kind::Talk));
-    assert_eq!(f.iter().map(|f| f.needs).collect::<Vec<_>>(), [Needs::Doc; 5]);
+    assert_eq!(f.iter().map(|f| f.needs).collect::<Vec<_>>(), [Needs::Doc, Needs::Doc, Needs::Doc, Needs::Doc, Needs::Selection]);
+    // at a paragraph a note has its passage without a selection
+    assert_eq!(e.host.functions(&e.sha, &json!({ "page": 1, "paragraph": "p1" }))[4].needs, Needs::Doc);
     assert_eq!(f.iter().map(|f| f.typed).collect::<Vec<_>>(), [true, false, false, false, false]);
     assert!(e.host.functions("", &Value::Null).is_empty());
     assert!(e.host.functions("not-a-sha", &Value::Null).is_empty());
@@ -348,7 +350,7 @@ async fn note_is_offered_after_summary() {
     let f = e.host.functions(&e.sha, &json!({}));
     let n = f.last().unwrap();
     assert_eq!(f[f.len() - 2].id, "summary");
-    assert_eq!((n.id.as_str(), n.label.as_str(), n.icon.as_str(), n.kind, n.needs, n.typed), ("note", "做註記", "pen", Kind::Talk, Needs::Doc, false));
+    assert_eq!((n.id.as_str(), n.label.as_str(), n.icon.as_str(), n.kind, n.needs, n.typed), ("note", "做註記", "pen", Kind::Talk, Needs::Selection, false));
 }
 
 #[tokio::test]

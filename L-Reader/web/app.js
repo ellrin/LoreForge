@@ -266,6 +266,8 @@ function renderHome() {
   // 02 最近: papers opened here, newest first
   const recent = HOME.papers.filter((p) => p.present && order.includes(p.sha256)).sort((x, y) => rank(x) - rank(y)).slice(0, 8);
   $("#recentBlock").hidden = !recent.length;
+  $("#libNo").textContent = recent.length ? "03" : "02";
+  $("#libSort").hidden = HOME.papers.length < 2;
   $("#recentList").replaceChildren(...recent.map((p) => {
     const frame = h("div", { class: "frame" });
     const card = h("button", {
@@ -3326,6 +3328,7 @@ function wire() {
   document.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
   let drag = 0;
   const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+  $("#tileAdd").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } });
   document.addEventListener("dragenter", (e) => { if (hasFiles(e)) { drag++; $("#tileAdd").classList.add("over"); } });
   document.addEventListener("dragleave", (e) => { if (hasFiles(e) && --drag <= 0) { drag = 0; $("#tileAdd").classList.remove("over"); } });
   document.addEventListener("drop", () => { drag = 0; $("#tileAdd").classList.remove("over"); }, true);
