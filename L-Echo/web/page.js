@@ -117,7 +117,8 @@ window.LoreEchoPage = (() => {
     // under the pictures and outside their scroller: what the check found is always in sight
     P.notes.replaceChildren(...[
       finds.length ? h("ul", { class: "pg-finds", "aria-label": "檢查發現的問題" }, finds.map((f) => h("li", { title: f.kind || null }, h("span", { "data-icon": "alert" }), h("span", {}, pageOf(f) ? h("b", {}, pageOf(f)) : null, f.text)))) : null,
-      ...(r.warnings ?? []).filter(Boolean).map((w) => h("div", { class: "pg-warn" }, w)),
+      ...(some ? (r.warnings ?? []).filter(Boolean).map((w) => h("div", { class: "pg-warn" }, w))
+        : [h("div", { class: "pg-warn", title: (r.warnings ?? []).filter(Boolean).join("\n") || null }, "這次沒有改成，換個說法再試")]),
     ].filter(Boolean));
     const applied = P.phase === "applied";
     P.foot.hidden = false;

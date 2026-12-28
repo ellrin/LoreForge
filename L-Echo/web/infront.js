@@ -75,7 +75,7 @@ window.LoreEchoFocus = (() => {
     }
 
     const t = typed();
-    if (!window.LoreEchoSel?.active()) {
+    if (!window.LoreEchoSel?.active() && !window.LoreEchoPage?.active?.()) {
       $("text").placeholder = t && F.typedOn ? `${t.label}…` : "說點什麼…";
     }
   }
@@ -110,6 +110,8 @@ window.LoreEchoFocus = (() => {
   function draftLabels(fn) {
     if (fn === "share") return { title: "確認分享給會議", ok: "分享給會議", done: "已分享給會議" };
     if (fn === "notes") return { title: "確認講者備註", ok: "存入講者備註", done: "已存入講者備註" };
+    if (fn === "append-note") return { title: "確認研究筆記", ok: "加進研究筆記", done: "已加進研究筆記" };
+    if (fn === "draft") return { title: "確認研究草案", ok: "用這份草案", done: "已存成研究草案" };
     return { title: "確認註記草稿", ok: "存成註記", done: "已存成註記" };
   }
 
