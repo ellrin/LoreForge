@@ -4,6 +4,8 @@
 
 <p align="center">Eleven Mac apps that work from what you already know.<br>Your knowledge is kept as files on your Mac, in your own private git repository.</p>
 
+<p align="center"><a href="https://ellrin.github.io/LoreForge/">Interactive map</a> · <a href="#quick-start">Install</a></p>
+
 ## How the apps work together
 
 Follow the numbers 1 to 7: that is one piece of research, from the first plan to the talk. Solid lines are its path; dashed lines are help along the way.
@@ -73,12 +75,56 @@ A *research* is one record with seven stages: plan, what you know, literature, t
 
 ## Quick start
 
-You need:
+You do not need to write code, but you do need an AI agent: it installs LoreForge for you.
 
-- macOS. The apps are built and used on Apple Silicon; L-Deck needs macOS 14 or later.
-- Xcode command line tools, git with `user.name` and `user.email` set, and python3 (commit checks).
-- [Rust](https://rustup.rs) 1.88 or newer.
-- Node 20.19 or newer, for L-Course only.
+**Before you start, have these three:**
+
+- A Mac. The apps are built and used on Apple Silicon; L-Deck needs macOS 14 or later. The interface is in Traditional Chinese.
+- A [GitHub](https://github.com/signup) account. What you know is backed up there, in a repository only you can see.
+- Any AI agent that can run commands on your Mac, signed in with your own subscription: [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or [Antigravity](https://antigravity.google).
+
+**Then copy this text and paste it to your agent:**
+
+```text
+Install LoreForge on this Mac for me: https://github.com/ellrin/LoreForge
+
+Talk to me in my language, one step at a time, in plain words. Ask me before you
+install a program, create anything on GitHub, or sign in. I do every sign-in myself;
+never ask me to paste a password, key or token into this chat.
+
+1. Clone it to ~/LoreForge, or where I say. Not in a folder that iCloud syncs, and it
+   must not be moved later. Read README.md.
+2. Run `scripts/setup.sh --check` and install what it says is missing, once I agree.
+   Install the GitHub CLI too, let me run `gh auth login`, then run `gh auth setup-git`.
+3. Ask me for a short id, my name and my field. Then run
+   `scripts/setup.sh --yes --id ID --name "NAME" --field "FIELD"`
+   (add `--taiwan` if I write Traditional Chinese).
+4. My data needs its own PRIVATE repository. Create it with
+   `gh repo create LoreForge-private --private`. If that name is taken, stop and ask me.
+5. Check it before anything is uploaded:
+   `gh repo view LoreForge-private --json url,visibility`
+   Show me the answer. Go on only if visibility is PRIVATE; otherwise stop.
+   Then run `scripts/setup.sh --yes --remote URL` with that url.
+6. Ask me which apps I want; the table "The apps" in README.md says what each one does.
+   Read the README of those apps and tell me which extra tools they use, and what I
+   lose without them. Then run `cargo install tauri-cli --version "^2" --locked` and
+   `scripts/install-apps.sh --no-dock APP APP`.
+7. Open one app and make sure it starts. Run `scripts/sync.sh --status`, and check once
+   more that my repository is PRIVATE.
+8. Tell me what you installed, what failed, how to back up (`scripts/sync.sh`), and how
+   to update (`git pull`, then `scripts/install-apps.sh` again).
+
+Never put anything from the `private/` folder into the public LoreForge repository.
+```
+
+**Check it yourself at the end:** open your `LoreForge-private` page on GitHub. It must say **Private** beside the name. If it says Public, stop, and change it under Settings before you write anything.
+
+<details>
+<summary><b>Install by hand instead</b></summary>
+
+<br>
+
+You need Xcode command line tools, git with `user.name` and `user.email` set, python3 (commit checks), [Rust](https://rustup.rs) 1.88 or newer, and Node 20.19 or newer for L-Course only.
 
 ```sh
 git clone https://github.com/ellrin/LoreForge.git && cd LoreForge
@@ -102,6 +148,8 @@ scripts/install-apps.sh                     # all eleven
 scripts/install-apps.sh L-Slide L-Brain     # or only some
 sh scripts/set-default-apps.sh              # optional: .pdf → L-Reader, .pptx → L-Slide, .docx/.tex → L-Paper
 ```
+
+</details>
 
 Do not move the repo after installing: the apps find `private/` from the folder they were built in. If you move it, install again.
 
