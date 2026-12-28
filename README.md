@@ -1,12 +1,14 @@
 <p align="center">
-  <a href="#03-the-apps"><img src="docs/assets/readme/loreforge.svg" alt="LoreForge: from a loose idea to a finished talk" width="100%"></a>
+  <a href="https://ellrin.github.io/LoreForge/"><img src="site/preview.png" alt="LoreForge, from a loose idea to a finished talk. Click for the interactive map." width="100%"></a>
 </p>
 
 <p align="center"><b>An agentic research toolkit built on git.</b></p>
 
 <p align="center">Eleven local-first macOS apps; what you know stays in your own private git repo.</p>
 
-<p align="center"><img src="docs/assets/readme/research-flow.svg" alt="One research through the apps: L-Echo takes the idea, L-Chron plans it, your knowledge in L-Brain says what is missing, L-Reader and L-Course fill the gaps, L-Lab runs the experiments, L-Paper writes, L-Slide presents." width="100%"></p>
+<p align="center"><img src="docs/assets/readme/research-map.svg" alt="One research through the apps: L-Echo takes the idea, L-Chron plans it, your knowledge in L-Brain says what is missing, L-Reader and L-Course fill the gaps, L-Lab runs the experiments, L-Paper writes, L-Slide presents. Beside them, L-Council sends decisions to L-Chron, L-Shelf finds files, and L-Deck shows the cards that are due." width="100%"></p>
+
+Two apps run alongside the rest. **L-Brain** holds what you know; the reading, teaching and writing apps use it to tell which terms are new to you. **L-Echo** follows the app in front (all but L-Course and L-Deck, so far) and changes something only after you agree. Each of the others owns one part of the work.
 
 ## Three ways through it
 
@@ -53,19 +55,19 @@ A *research* is one record with seven stages (plan, what you know, literature, t
 
 ## The apps
 
-| App | What it does |
-|---|---|
-| [L-Brain](L-Brain/README.md) | Knowledge cards, one file each, asked again before you forget them |
-| [L-Reader](L-Reader/README.md) | PDF reader that marks the terms you do not know yet |
-| [L-Paper](L-Paper/README.md) | LaTeX editor on the typeset page, with one registry for symbols and equations |
-| [L-Slide](L-Slide/README.md) | PowerPoint editor that keeps files intact, and decks from papers or experiment records |
-| [L-Echo](L-Echo/README.md) | Study partner in the corner of the desktop that knows your cards |
-| [L-Chron](L-Chron/README.md) | What you did, toward which goal, and how far you are |
-| [L-Course](L-Course/README.md) | A field taught as a small 3D academy built from its papers |
-| [L-Lab](L-Lab/README.md) | Experiments on your Mac or a GPU server: runs, numbers, tables |
-| [L-Council](L-Council/README.md) | Round table with several AI specialists about a paper or a question |
-| [L-Shelf](L-Shelf/README.md) | Catalog of the files on your Mac; on first start you pick folders and scan |
-| [L-Deck](L-Deck/README.md) | Your desktop as a board of widgets, with a research panel |
+| App | What it does | Works with |
+|---|---|---|
+| [L-Brain](L-Brain/README.md) | Knowledge cards, one file each, asked again before you forget them | L-Reader, L-Echo and L-Course send it new cards; L-Paper, L-Slide and L-Deck read them |
+| [L-Reader](L-Reader/README.md) | PDF reader that marks the terms you do not know yet | Marks terms from L-Brain; gives quotes to L-Paper and papers to L-Slide and L-Course |
+| [L-Paper](L-Paper/README.md) | LaTeX editor on the typeset page, with one registry for symbols and equations | Takes quotes from L-Reader and records from L-Lab; L-Slide makes a deck from the paper |
+| [L-Slide](L-Slide/README.md) | PowerPoint editor that keeps files intact, and decks from papers or experiment records | Takes papers from L-Paper and L-Reader, and records from L-Lab |
+| [L-Echo](L-Echo/README.md) | Study partner in the corner of the desktop that knows your cards | Reads L-Brain cards, finds files through L-Shelf, saves notes to L-Paper |
+| [L-Chron](L-Chron/README.md) | What you did, toward which goal, and how far you are | Keeps the research the other apps report to; takes decisions from L-Council; L-Deck shows it |
+| [L-Course](L-Course/README.md) | A field taught as a small 3D academy built from its papers | Takes papers from L-Reader; sends concepts to L-Brain and book outlines to L-Paper |
+| [L-Lab](L-Lab/README.md) | Experiments on your Mac or a GPU server: runs, numbers, tables | Sends results to L-Paper and L-Slide, and progress to L-Chron |
+| [L-Council](L-Council/README.md) | Round table with several AI specialists about a paper or a question | Revises papers in L-Paper; sends literature to L-Reader and decisions to L-Chron |
+| [L-Shelf](L-Shelf/README.md) | Catalog of the files on your Mac; on first start you pick folders and scan | Opens files in L-Reader, L-Slide and L-Paper; L-Echo searches it |
+| [L-Deck](L-Deck/README.md) | Your desktop as a board of widgets, with a research panel | Shows L-Brain cards, L-Chron research, L-Course steps and L-Lab runs |
 
 ## Quick start
 

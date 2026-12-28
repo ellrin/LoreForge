@@ -23,3 +23,6 @@ target/
 # Personal local planning, testing and tuning logs (independent of private/ repos).
 /docs/local/
 
+
+# The website, put together by site/build.sh
+/site/dist/
