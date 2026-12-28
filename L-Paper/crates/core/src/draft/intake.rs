@@ -1193,6 +1193,9 @@ pub fn truncate_records_with_notice(records: &str, max: usize) -> (String, Optio
 /// inserted tables, and existing timeline/thoughts are never silently wiped.
 pub fn apply_record_rerun(sess: &mut Session, r: super::prompts::RecordReply, source_label: &str) {
     // Without incremental merge on re-run, re-organizing records overwrites user-edited experiments, timeline, thoughts, and tables.
+    if !r.methods.is_empty() {
+        sess.methods = r.methods;
+    }
     let has_existing = !sess.experiments.is_empty()
         || !sess.tables.is_empty()
         || !sess.timeline.is_empty()
@@ -1609,6 +1612,7 @@ Confidence intervals use BCa bootstrap CI.
         });
 
         let rerun = super::super::prompts::RecordReply {
+            methods: vec![],
             summary: "New summary".into(),
             experiments: vec![Experiment {
                 id: "E1".into(),

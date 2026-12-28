@@ -469,6 +469,17 @@ pub struct Finding {
     pub resolved: bool,
 }
 
+/// One block of an L-Lab study (`.lore.json`, `methods`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MethodNote {
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    /// LaTeX, without delimiters.
+    #[serde(default)]
+    pub equations: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Session {
     #[serde(default)]
@@ -492,6 +503,9 @@ pub struct Session {
     pub defer_record_jobs: bool,
     #[serde(default)]
     pub experiments: Vec<Experiment>,
+    /// Data, model, equations as L-Lab's study states them: what Methods is written from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<MethodNote>,
     #[serde(default)]
     pub timeline: Vec<TimelineStep>,
     #[serde(default)]
@@ -978,6 +992,7 @@ impl Session {
             self.record_summary.clear();
             self.defer_record_jobs = false;
             self.experiments.clear();
+            self.methods.clear();
             self.timeline.clear();
             self.thoughts.clear();
             self.tables.clear();

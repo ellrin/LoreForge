@@ -112,6 +112,15 @@ pub fn context(key_value: &str, s: &Session, material: &str) -> String {
             );
         }
     }
+    if !s.methods.is_empty() {
+        c += "\nMethods as the study states them (999 = not known yet, never a value; equations are LaTeX):\n";
+        for m in &s.methods {
+            c += &format!("- {}: {}\n", m.title, m.text.replace('\n', "; "));
+            for e in &m.equations {
+                c += &format!("  $${e}$$\n");
+            }
+        }
+    }
     if !s.timeline.is_empty() {
         c += "\nTimeline (what was tried, in order):\n";
         for t in &s.timeline {
@@ -233,6 +242,9 @@ pub struct RecordReply {
     pub thoughts: Vec<Thought>,
     pub tables: Vec<ResultTable>,
     pub conflicts: Vec<String>,
+    /// Only in L-Lab's record; no model is asked for it.
+    #[serde(default)]
+    pub methods: Vec<super::session::MethodNote>,
 }
 
 pub fn parse_record(reply: &str, lens: &Lens) -> Result<RecordReply, String> {

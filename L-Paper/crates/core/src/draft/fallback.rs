@@ -152,7 +152,7 @@ fn split_lines(s: &str, max: usize) -> Vec<String> {
 /// them in thoughts and tables follow), duplicate experiments (same title)
 /// and tables (same caption) merged, summaries joined.
 pub fn merge_records(parts: Vec<RecordReply>) -> RecordReply {
-    let mut out = RecordReply { summary: String::new(), experiments: vec![], timeline: vec![], thoughts: vec![], tables: vec![], conflicts: vec![] };
+    let mut out = RecordReply { summary: String::new(), experiments: vec![], timeline: vec![], thoughts: vec![], tables: vec![], conflicts: vec![], methods: vec![] };
     let mut summaries: Vec<String> = vec![];
     for part in parts {
         let mut ids: HashMap<String, String> = HashMap::new();
