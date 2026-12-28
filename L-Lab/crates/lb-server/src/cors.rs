@@ -19,6 +19,11 @@ pub async fn origins(req: Request, next: Next) -> Response {
     if !origin.to_str().is_ok_and(allowed) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // these run commands or write files on a host: for L-Lab's own page only, like the terminals
+    let strong = ["/api/ide/", "/api/terminal/", "/api/agent/"].iter().any(|p| req.uri().path().starts_with(p));
+    if strong && req.method() != Method::GET && !own(origin.to_str().unwrap_or_default(), req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let preflight = req.method() == Method::OPTIONS && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let mut res = if preflight { StatusCode::NO_CONTENT.into_response() } else { next.run(req).await };
     let h = res.headers_mut();
@@ -60,6 +65,22 @@ mod tests {
         for (o, h) in [("http://127.0.0.1:3000", "127.0.0.1:9120"), ("deck://app", "127.0.0.1:9120"), ("http://evil.com:9120", "evil.com:9120"), ("", "")] {
             assert!(!own(o, h), "{o}");
         }
+    }
+
+    #[tokio::test]
+    async fn another_local_page_may_read_but_not_run_or_write() {
+        use tower::ServiceExt;
+        let app = axum::Router::new().route("/{*p}", axum::routing::any(|| async { "ok" })).layer(axum::middleware::from_fn(origins));
+        let ask = |method: &str, path: &str, origin: &str| {
+            let req = axum::http::Request::builder().method(method).uri(path).header("host", "127.0.0.1:9120").header("origin", origin).body(axum::body::Body::empty()).unwrap();
+            let app = app.clone();
+            async move { app.oneshot(req).await.unwrap().status().as_u16() }
+        };
+        let (mine, other) = ("http://127.0.0.1:9120", "http://127.0.0.1:3000");
+        for (m, p) in [("PUT", "/api/ide/file"), ("POST", "/api/terminal/sessions"), ("POST", "/api/agent/run"), ("POST", "/api/ide/git/push")] {
+            assert_eq!((ask(m, p, mine).await, ask(m, p, other).await), (200, 403), "{p}");
+        }
+        assert_eq!((ask("GET", "/api/ide/tree", other).await, ask("POST", "/api/studies", other).await), (200, 200));
     }
 
     #[test]

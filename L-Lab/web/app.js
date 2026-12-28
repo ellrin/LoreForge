@@ -19,6 +19,10 @@
     editingNotes: false,
     // Files and code
     openFilePath: null,
+    openHost: "",
+    openStudy: "",
+    savedText: "",
+    diff: "",
     openFileContent: "",
     fileDirty: false,
     codeOpen: false,
@@ -319,8 +323,9 @@
   }
 
   function activeWorkDir() {
-    const studyDir = state.studyDetail?.bundle?.study?.work_dir;
-    if (studyDir && studyDir.trim()) return studyDir.trim();
+    // the study's folder is a path on its own host; on another one, that host's root, as the agent does
+    const st = state.studyDetail?.bundle?.study;
+    if (st?.work_dir?.trim() && (st.default_host_id || state.activeHostId) === state.activeHostId) return st.work_dir.trim();
     const host = state.overview?.hosts?.find((h) => h.id === state.activeHostId);
     return host?.work_root || "~";
   }
@@ -464,10 +469,7 @@
           return;
         }
         state.activeHostId = b.dataset.rhost;
-        state.openFilePath = null;
-        renderTopSlots();
-        renderRail();
-        renderMain();
+        renderAll();
       };
     });
   }
@@ -480,7 +482,7 @@
 
   function hostMenu(ev) {
     LoreShell.menu(ev.currentTarget, [
-      ...state.overview.hosts.filter((h) => h.kind !== "nas").map((h) => ({ label: h.name, current: h.id === state.activeHostId, run: () => { state.activeHostId = h.id; state.codeOpen = false; renderAll(); } })),
+      ...state.overview.hosts.filter((h) => h.kind !== "nas").map((h) => ({ label: h.name, current: h.id === state.activeHostId, run: () => { state.activeHostId = h.id; renderAll(); } })),
       "-",
       { label: "這台主機的 CLI…", run: () => page.clisDialog() },
       { icon: "plus", label: "管理主機", run: () => openConnectStep("hosts") },
@@ -751,7 +753,6 @@
           return;
         }
         state.activeHostId = hid;
-        state.openFilePath = null;
         await switchView("overview");
       };
     });
@@ -1135,7 +1136,6 @@
               work_dir: fb.pick.path,
             });
             state.activeHostId = fb.pick.hostId;
-            state.openFilePath = null;
             await loadAll();
             toast(`已設定工作區：${fb.pick.path}`);
             dlg.close();
@@ -3593,7 +3593,6 @@
             if (!payload.title) { toast("請輸入實驗名稱", true); return false; }
             const exp = await api.addExperiment(state.activeStudyId, payload);
             state.activeExpId = exp?.id || state.activeExpId;
-            state.openFilePath = null;
             await loadAll();
             toast(`已新增 ${exp?.id || "新實驗"}`);
             showLaunchDialog(exp?.id);

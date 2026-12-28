@@ -56,15 +56,22 @@ window.LabStudy = (L) => {
     return `<section class="blk${b.wide ? " wide" : ""}${b.state === "asked" ? " asked" : ""}${b.kind === "experiments" ? " accent-top" : ""}" data-block="${esc(b.id)}"><div class="blk-head"><span class="blk-label"><span class="n">${String(i + 1).padStart(2, "0")}</span><span>${esc(b.title)}</span>${b.state === "draft" ? `<span class="pill warn">${b.beside ? "新版待確認" : "待確認"}</span>` : ""}</span><div class="blk-acts">${acts}<button type="button" class="ico tiny" data-more="${esc(b.id)}" aria-label="${esc(b.title)}的選項">${ic("more")}</button></div></div>${body}</section>`;
   }
 
-  async function saveBlocks(blocks) {
-    // an agent may have added or filled a block since this page read them: what was not touched here stays as it is there
-    const seen = new Map(bundle().blocks.map((b) => [b.id, b])), now = (await api.study(state.activeStudyId)).bundle.blocks, live = new Map(now.map((b) => [b.id, b]));
-    blocks = [...blocks.map((b) => (b === seen.get(b.id) && live.get(b.id)) || b), ...now.filter((b) => !seen.has(b.id))];
-    await api.putBlocks(state.activeStudyId, blocks);
+  // fn gets the blocks as they are stored now: an agent may have added or filled one since this page read them
+  async function saveBlocks(fn) {
+    const sid = state.activeStudyId;
+    await api.putBlocks(sid, fn((await api.study(sid)).bundle.blocks));
     await reload();
     L.renderMain();
   }
-  const change = (id, fn) => saveBlocks(bundle().blocks.map((b) => (b.id === id ? fn({ ...b }) : b))).catch(say);
+  const change = (id, fn) => saveBlocks((l) => l.map((b) => (b.id === id ? fn({ ...b }) : b))).catch(say);
+  // a new version of a confirmed block takes that one's place, never a second one of the same name; what it left empty stays
+  const settle = (l, x) => {
+    const was = l.find((y) => y.id === x.beside), done = { ...x, state: "" };
+    delete done.beside;
+    if (!was) return l.some((y) => y.id === x.id) ? l.map((y) => (y.id === x.id ? done : y)) : [...l, done];
+    const news = x.fields.filter((f) => (f.value || "").trim());
+    return l.filter((y) => y.id !== x.id).map((y) => (y === was ? { ...was, title: x.title, fields: [...was.fields.map((f) => news.find((n) => n.label === f.label) || f), ...news.filter((n) => !was.fields.some((f) => f.label === n.label))] } : y));
+  };
 
   function editBlock(b) {
     const isNew = !b;
@@ -77,7 +84,7 @@ window.LabStudy = (L) => {
       own.state = "";
       return true;
     };
-    const store = () => saveBlocks(isNew ? [...bundle().blocks, own] : bundle().blocks.map((x) => (x.id === own.id ? own : x)));
+    const store = () => saveBlocks((l) => settle(l, own));
     L.form({
       title: isNew ? "新增區塊" : own.title,
       build(body) {
@@ -100,7 +107,7 @@ window.LabStudy = (L) => {
     dock.ask = b.id;
     paintDock();
     const box = $("#chatIn");
-    if (box) { box.value = `把「${b.title}」補齊`; box.focus(); box.select(); }
+    if (box) { box.value = dock.texts[study().id] = `把「${b.title}」補齊`; box.focus(); box.select(); }
   }
 
   function stepDialog(step) {
@@ -124,13 +131,13 @@ window.LabStudy = (L) => {
 
   function blockMenu(ev, id) {
     const list = bundle().blocks, i = list.findIndex((b) => b.id === id), b = list[i], drawn = DRAWN.includes(b.kind);
-    const move = (d) => { const l = [...list]; l.splice(i + d, 0, l.splice(i, 1)[0]); saveBlocks(l).catch(say); };
+    const move = (d) => saveBlocks((l) => { const k = l.findIndex((x) => x.id === id); if (k >= 0) l.splice(k + d, 0, l.splice(k, 1)[0]); return l; }).catch(say);
     LoreShell.menu(ev.currentTarget, [
       ...(drawn ? [] : [{ icon: "pen", label: "編輯", run: () => editBlock(b) }, { icon: "spark", label: "請 agent 補", run: () => askAgent(b) }, "-"]),
       { label: "往前移", disabled: i === 0, run: () => move(-1) },
       { label: "往後移", disabled: i === list.length - 1, run: () => move(1) },
       { label: b.wide ? "改成半排" : "佔整排", run: () => change(id, (x) => ({ ...x, wide: !x.wide })) },
-      ...(drawn ? [] : ["-", { icon: "trash", label: "移除", run: async () => { const at = $(`[data-more="${CSS.escape(id)}"]`); if (await LoreShell.ask(at, [`移除「${b.title}」？`], [{ label: "取消", value: false }, { label: "移除", value: true, primary: true }])) saveBlocks(list.filter((x) => x.id !== id)).catch(say); } }]),
+      ...(drawn ? [] : ["-", { icon: "trash", label: "移除", run: async () => { const at = $(`[data-more="${CSS.escape(id)}"]`); if (await LoreShell.ask(at, [`移除「${b.title}」？`], [{ label: "取消", value: false }, { label: "移除", value: true, primary: true }])) saveBlocks((l) => l.filter((x) => x.id !== id)).catch(say); } }]),
     ]);
   }
 
@@ -167,9 +174,8 @@ window.LabStudy = (L) => {
           box.style.translate = "";
           over?.classList.remove("drop-here");
           if (!ok || !on || !over) return;
-          const l = [...bundle().blocks], a = l.findIndex((b) => b.id === box.dataset.block), b = l.findIndex((q) => q.id === over.dataset.block);
-          [l[a], l[b]] = [l[b], l[a]];
-          saveBlocks(l).catch(say);
+          const one = box.dataset.block, two = over.dataset.block;
+          saveBlocks((l) => { const a = l.findIndex((b) => b.id === one), b = l.findIndex((q) => q.id === two); if (a >= 0 && b >= 0) [l[a], l[b]] = [l[b], l[a]]; return l; }).catch(say);
         };
         const up = () => end(true), cancel = () => end(false), esc2 = (k) => k.key === "Escape" && end(false);
         addEventListener("pointermove", move);
@@ -198,18 +204,14 @@ window.LabStudy = (L) => {
     on("[data-edit]", (el) => editBlock(b.blocks.find((x) => x.id === el.dataset.edit)));
     on("[data-ask]", (el) => askAgent(b.blocks.find((x) => x.id === el.dataset.ask)));
     on("[data-keep]", (el) => {
-      const x = b.blocks.find((y) => y.id === el.dataset.keep), was = b.blocks.find((y) => y.id === x.beside);
-      if (!was) return change(x.id, (y) => ({ ...y, state: "", beside: undefined }));
-      // a new version of a block that was confirmed: it takes that one's place, never a second one of the same name
-      const names = x.fields.map((f) => f.label);
-      const fields = [...was.fields.filter((f) => !names.includes(f.label)), ...x.fields];
-      saveBlocks(b.blocks.filter((y) => y !== x).map((y) => (y === was ? { ...was, fields } : y))).catch(say);
+      const x = b.blocks.find((y) => y.id === el.dataset.keep);
+      saveBlocks((l) => settle(l, x)).catch(say);
     });
     on("[data-drop]", (el) => {
       const x = b.blocks.find((y) => y.id === el.dataset.drop);
       // a built-in block goes back to empty; one an agent added goes away
       if (x.kind !== "custom" && !x.beside) change(x.id, (y) => ({ ...y, state: "", fields: y.fields.map((f) => ({ ...f, value: "" })) }));
-      else saveBlocks(b.blocks.filter((y) => y.id !== x.id)).catch(say);
+      else saveBlocks((l) => l.filter((y) => y.id !== x.id)).catch(say);
     });
     $("#addBlock", main).onclick = () => editBlock(null);
     L.wireNotes(main);
@@ -233,10 +235,10 @@ window.LabStudy = (L) => {
     rail.insertBefore(box, $(".rail-foot", rail));
     if (!w.set) { box.innerHTML = `<button type="button" class="btn small" data-ws>${ic("folder")}<span>選資料夾</span></button>`; $("[data-ws]", box).onclick = () => L.workspace(s); return; }
     const key = `${w.host}|${w.dir}`;
-    if (tree.key !== key) Object.assign(tree, { key, open: {}, kids: {} });
+    if (tree.key !== key) { Object.assign(tree, { key, open: {}, kids: {} }); state.gitStatus = tree.tab === "git" ? await api.ideGitStatus(w.host, w.dir).catch(() => null) : null; }
     if (!tree.kids[w.dir]) await loadDir(w.dir);
     if (!box.isConnected) return;
-    const rows = (dir, depth) => (tree.kids[dir] || []).map((f) => `<button type="button" class="file-row${f.path === state.openFilePath && state.codeOpen ? " on" : ""}" style="padding-left:${8 + depth * 14}px" data-p="${esc(f.path)}" data-d="${f.is_dir ? 1 : ""}" title="${esc(f.path)}">${ic(f.is_dir ? "folder" : "file")}<span>${esc(f.name)}</span></button>${f.is_dir && tree.open[f.path] ? rows(f.path, depth + 1) : ""}`).join("");
+    const rows = (dir, depth) => (tree.kids[dir] || []).map((f) => `<button type="button" class="file-row${f.path === state.openFilePath && state.codeOpen && state.openHost === w.host ? " on" : ""}" style="padding-left:${8 + depth * 14}px" data-p="${esc(f.path)}" data-d="${f.is_dir ? 1 : ""}" title="${esc(f.path)}">${ic(f.is_dir ? "folder" : "file")}<span>${esc(f.name)}</span></button>${f.is_dir && tree.open[f.path] ? rows(f.path, depth + 1) : ""}`).join("");
     const git = state.gitStatus;
     box.innerHTML = `<div class="tree-top"><button type="button" class="wb-path" data-ws title="${esc(w.dir)}"><span>${esc(w.dir)}</span>${ic("chevron")}</button><button type="button" class="ico tiny" data-re aria-label="重新整理">${ic("refresh")}</button><button type="button" class="ico tiny" data-new aria-label="新增檔案">${ic("plus")}</button></div>
       <div class="pane-tabs">${[["files", "檔案"], ["git", "版本"], ["data", "變數"]].map(([k, t]) => `<button type="button" class="pane-tab${tree.tab === k ? " on" : ""}" data-tt="${k}">${t}</button>`).join("")}</div>
@@ -258,10 +260,12 @@ window.LabStudy = (L) => {
   }
 
   async function openCode(path) {
-    if (state.fileDirty && state.openFilePath !== path && !(await LoreShell.ask($("#code") || $("#rail"), ["還沒存檔，要丟掉修改？"], [{ label: "回去存檔", value: false }, { label: "丟掉", value: true, primary: true }]))) return;
+    const host = state.activeHostId;
+    if (state.fileDirty && state.openFilePath === path && state.openHost === host) return;
+    if (state.fileDirty && !(await LoreShell.ask($("#code"), ["還沒存檔，要丟掉修改？"], [{ label: "回去存檔", value: false }, { label: "丟掉", value: true, primary: true }]))) return;
     try {
-      const f = await api.ideRead(state.activeHostId, path);
-      Object.assign(state, { openFilePath: f.path, openFileContent: f.content, fileDirty: false, codeOpen: true, diff: "" });
+      const f = await api.ideRead(host, path);
+      Object.assign(state, { openFilePath: f.path, openFileContent: f.content, openHost: host, savedText: f.content, fileDirty: false, openStudy: state.activeStudyId, codeOpen: true, diff: "" });
       paintCode(); paintTree();
     } catch (e) { say(e); }
   }
@@ -275,7 +279,7 @@ window.LabStudy = (L) => {
       const one = all.find((d) => d.split("\n", 1)[0].endsWith(` b/${path}`));
       if (!one) return toast("這個檔案沒有可以比的差異");
       if (state.fileDirty) return toast("先存檔再看差異", true);
-      Object.assign(state, { openFilePath: path, codeOpen: true, diff: one });
+      Object.assign(state, { openFilePath: path, openHost: w.host, openStudy: state.activeStudyId, codeOpen: true, diff: one });
       paintCode();
     } catch (e) { say(e); }
   }
@@ -286,12 +290,14 @@ window.LabStudy = (L) => {
     el.hidden = !on;
     $("#lab").classList.toggle("with-code", on);
     if (!on) { el.innerHTML = ""; return; }
+    // a file of another host says so
+    const from = state.openHost === state.activeHostId ? "" : `${state.overview.hosts.find((h) => h.id === state.openHost)?.name || state.openHost} · `;
     if (state.diff) {
       el.innerHTML = `<div class="bar-hd"><span class="bar-title mono" title="${esc(state.openFilePath)}">${ic("branch")}<span>${esc(state.openFilePath.split("/").pop())}</span></span><button type="button" class="ico small" id="codeX" aria-label="關閉">${ic("x")}</button></div><pre class="diff-box">${diffHtml(state.diff)}</pre>`;
       $("#codeX", el).onclick = () => { Object.assign(state, { codeOpen: false, openFilePath: null, diff: "" }); paintCode(); };
       return;
     }
-    el.innerHTML = `<div class="bar-hd"><span class="bar-title mono" title="${esc(state.openFilePath)}">${ic("file")}<span>${esc(state.openFilePath.split("/").pop())}</span></span><span class="code-acts"><button type="button" class="btn small" id="codeSave" hidden>${ic("save")}<span>存檔</span></button><button type="button" class="ico small" id="codeX" aria-label="關閉">${ic("x")}</button></span></div><div class="editor-body"><pre class="line-gutter" aria-hidden="true"></pre><div class="code-stage"><pre class="code-hl" aria-hidden="true"></pre><textarea class="code-area" spellcheck="false" aria-label="程式碼"></textarea></div></div>`;
+    el.innerHTML = `<div class="bar-hd"><span class="bar-title mono" title="${esc(state.openFilePath)}">${ic("file")}<span>${esc(from + state.openFilePath.split("/").pop())}</span></span><span class="code-acts"><button type="button" class="btn small" id="codeSave" hidden>${ic("save")}<span>存檔</span></button><button type="button" class="ico small" id="codeX" aria-label="關閉">${ic("x")}</button></span></div><div class="editor-body"><pre class="line-gutter" aria-hidden="true"></pre><div class="code-stage"><pre class="code-hl" aria-hidden="true"></pre><textarea class="code-area" spellcheck="false" aria-label="程式碼"></textarea></div></div>`;
     const ed = $(".code-area", el), hl = $(".code-hl", el), gut = $(".line-gutter", el);
     const draw = () => { hl.innerHTML = L.highlight(ed.value, state.openFilePath) + "\n"; gut.textContent = ed.value.split("\n").map((_, i) => i + 1).join("\n"); $("#codeSave", el).hidden = !state.fileDirty; };
     ed.value = state.openFileContent;
@@ -304,11 +310,41 @@ window.LabStudy = (L) => {
 
   async function saveCode() {
     if (!state.fileDirty || !state.openFilePath) return;
-    try { await api.ideWrite(state.activeHostId, state.openFilePath, state.openFileContent); state.fileDirty = false; $("#codeSave").hidden = true; toast("已存檔"); } catch (e) { say(e); }
+    // the host the file was opened on, whatever host is chosen by now: it once went to the same path on another one
+    const host = state.openHost, path = state.openFilePath, text = state.openFileContent;
+    try {
+      const there = await api.ideRead(host, path).then((f) => f.content, () => null);
+      if (there !== null && there !== state.savedText && there !== text && !(await LoreShell.ask($("#codeSave"), ["這個檔案在主機上被改過了，要蓋掉嗎？"], [{ label: "先不要", value: false }, { label: "蓋掉", value: true, primary: true }]))) return;
+      await api.ideWrite(host, path, text);
+      state.savedText = text;
+      state.fileDirty = state.openFileContent !== text;
+      if ($("#codeSave")) $("#codeSave").hidden = !state.fileDirty;
+      toast("已存檔");
+    } catch (e) { say(e); }
+  }
+
+  // an agent has worked: the open file is read again, unless the author is in the middle of changing it
+  async function rereadCode() {
+    if (!state.codeOpen || state.diff || state.fileDirty) return;
+    const path = state.openFilePath, f = await api.ideRead(state.openHost, path).catch(() => null);
+    if (!f || state.fileDirty || state.openFilePath !== path || f.content === state.openFileContent) return;
+    state.openFileContent = state.savedText = f.content;
+    paintCode();
+  }
+
+  // the study as it is stored now; a repaint of the middle would throw away what is being typed in the notes
+  async function refresh() {
+    const sid = state.activeStudyId;
+    const detail = await api.study(sid);
+    if (sid !== state.activeStudyId) return;
+    state.studyDetail = detail;
+    tree.kids = {};
+    if (!state.editingNotes) return L.renderAll();
+    paintTree(); paintDock();
   }
 
   // ── dock: agent and terminals ──────────────────────────────
-  const dock = { open: keep("dock") !== false, h: keep("dockH") || 260, tab: "agent", ask: "", chat: null, chatOf: "", clis: null, clisOf: "", models: {}, usage: {}, terms: [], xt: {}, pick: keep("pick") || {}, poll: 0 };
+  const dock = { open: keep("dock") !== false, h: keep("dockH") || 260, tab: "agent", ask: "", texts: {}, chat: null, chatOf: "", clis: null, clisOf: "", models: {}, usage: {}, terms: [], xt: {}, pick: keep("pick") || {}, poll: 0 };
   const KIND = { claude: "Claude Code", codex: "Codex", agy: "agy" }, EFF = { none: "無", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" }, SAFE = { plan_read_only: "只看不改", workspace_edit: "可改檔案", full_with_confirm: "可執行指令" };
   const pick = () => { const all = dock.clis || [], ok = all.filter((c) => c.there && KIND[c.id]); const t = last(), p = dock.pick[state.activeHostId] || (t ? { kind: t.kind, model: t.host_id === state.activeHostId ? t.model : "", safety: t.safety } : {}); return { kind: ok.some((c) => c.id === p.kind) ? p.kind : ok[0]?.id || "", model: p.model || "", effort: p.effort || "", safety: p.safety || "workspace_edit" }; };
   const setPick = (x) => { dock.pick[state.activeHostId] = { ...pick(), ...x }; keep("pick", dock.pick); paintDock(); };
@@ -317,7 +353,7 @@ window.LabStudy = (L) => {
   async function loadDock() {
     const s = study(), h = state.activeHostId;
     if (!s) return;
-    if (dock.chatOf !== s.id) { dock.chatOf = s.id; dock.chat = null; api.chat(s.id).then((c) => { if (dock.chatOf === s.id) { dock.chat = c; paintDock(); watchChat(); } }).catch((e) => { dock.chat = { turns: [], err: e.message }; paintDock(); }); }
+    if (dock.chatOf !== s.id) { dock.chatOf = s.id; dock.chat = null; dock.ask = ""; api.chat(s.id).then((c) => { if (dock.chatOf !== s.id) return; dock.chat = c; paintDock(); watchChat(); /* asking may have ended a turn, and its notes are in the study now */ if (c.turns.length && last().state !== "running") return refresh(); }).catch((e) => { if (dock.chatOf !== s.id) return; dock.chat = { turns: [], err: e.message }; paintDock(); }); }
     if (dock.clisOf !== h) { dock.clisOf = h; dock.clis = null; dock.clisErr = ""; api.clis(h).then((c) => { if (dock.clisOf === h) { dock.clis = c; paintDock(); } }).catch((e) => { dock.clis = []; dock.clisErr = e.message; paintDock(); }); api.terms2().then((t) => { dock.terms = t; paintDock(); }).catch(() => {}); }
   }
   function need(kind) {
@@ -332,7 +368,7 @@ window.LabStudy = (L) => {
     if (last()?.state !== "running") return;
     dock.poll = setTimeout(async () => {
       const sid = dock.chatOf;
-      try { const c = await api.chat(sid); if (sid !== dock.chatOf) return; dock.chat = c; paintFeed(); if (last()?.state !== "running") { paintDock(); await reload(); tree.kids = {}; dock.models = {}; L.renderAll(); } } catch { /* the next look tells */ }
+      try { const c = await api.chat(sid); if (sid !== dock.chatOf) return; dock.chat = c; paintFeed(); if (last()?.state !== "running") { dock.models = {}; paintDock(); await refresh(); rereadCode(); } } catch { /* the next look tells */ }
       watchChat();
     }, 1500);
   }
@@ -366,7 +402,8 @@ window.LabStudy = (L) => {
     try {
       const t = await api.chatSend(s.id, { host_id: state.activeHostId, ...p, prompt: text, block_id: block });
       dock.chat = dock.chat && !dock.chat.err ? dock.chat : { turns: [] };
-      dock.chat.turns.push(t); dock.ask = "";
+      if (dock.chatOf !== s.id) return;
+      dock.chat.turns.push(t); dock.ask = ""; dock.texts[s.id] = ""; box.value = "";
       if (block) { await reload(); L.renderMain(); } // the server marks the block as asked
       paintDock(); watchChat();
     } catch (e) { say(e); $("#chatGo") && ($("#chatGo").disabled = false); }
@@ -404,7 +441,7 @@ window.LabStudy = (L) => {
     dock.open = true;
     try {
       const t = await api.termOpen({ host_id: state.activeHostId, cwd: where().set ? where().dir : "", session: "", run: "", cols: 100, rows: 24, ...o });
-      dock.terms.push(t); dock.tab = t.id; paintDock();
+      dock.terms.push(t); dock.tab = dock.focus = t.id; paintDock();
     } catch (e) { say(e); }
   }
   function attach(id) {
@@ -424,7 +461,7 @@ window.LabStudy = (L) => {
     const enc = new TextEncoder();
     term.onData((d) => x.ws?.readyState === 1 && x.ws.send(enc.encode(d)));
     term.onResize(({ cols, rows }) => x.ws?.readyState === 1 && x.ws.send(JSON.stringify({ cols, rows })));
-    x.start = () => { if (!x.open) { term.open(el); x.open = true; fit.fit(); link(); } else fit.fit(); term.focus(); };
+    x.start = (focus) => { if (!x.open) { term.open(el); x.open = true; fit.fit(); link(); } else fit.fit(); if (focus) term.focus(); };
     new ResizeObserver(() => el.clientWidth && x.open && fit.fit()).observe(el);
     return x;
   }
@@ -434,21 +471,22 @@ window.LabStudy = (L) => {
     el.hidden = !on;
     if (!on) return;
     if (dock.tab !== "agent" && !dock.terms.some((t) => t.id === dock.tab)) dock.tab = "agent";
-    const draft = $("#chatIn")?.value || "", focused = document.activeElement?.id === "chatIn", n = (t) => { const same = dock.terms.filter((x) => x.host_id === t.host_id); return (state.overview.hosts.find((h) => h.id === t.host_id)?.name || t.title) + (same.length > 1 ? ` ${same.indexOf(t) + 1}` : ""); };
+    const draft = dock.texts[s.id] || "", focused = document.activeElement?.id === "chatIn", n = (t) => { const same = dock.terms.filter((x) => x.host_id === t.host_id); return (state.overview.hosts.find((h) => h.id === t.host_id)?.name || t.title) + (same.length > 1 ? ` ${same.indexOf(t) + 1}` : ""); };
     el.classList.toggle("shut", !dock.open);
     el.style.height = dock.open ? `${dock.h}px` : "";
-    el.innerHTML = `<div class="dock-grip" aria-hidden="true"></div><div class="dock-hd"><button type="button" class="dock-t${dock.tab === "agent" ? " on" : ""}" data-t="agent">${ic("spark")}<span>Agent</span></button>${dock.terms.map((t) => `<span class="dock-tw"><button type="button" class="dock-t${dock.tab === t.id ? " on" : ""}" data-t="${esc(t.id)}">${ic("term")}<span>${esc(n(t))}</span></button><button type="button" class="ico tiny" data-tx="${esc(t.id)}" aria-label="關閉終端機">${ic("x")}</button></span>`).join("")}<button type="button" class="ico small" id="termNew" aria-label="新終端機" title="新終端機">${dock.terms.length ? ic("plus") : ic("term")}</button><span class="sp"></span><span id="dockPick"></span><button type="button" class="ico small" id="dockShut" aria-label="${dock.open ? "收起" : "展開"}">${ic(dock.open ? "chevron" : "chevronUp")}</button></div>${dock.open ? `<div class="dock-body">${dock.tab === "agent" ? `<div id="chatFeed"></div><form id="chatForm">${dock.ask ? `<span class="pill">${esc(bundle().blocks.find((b) => b.id === dock.ask)?.title || "")}</span>` : ""}<textarea id="chatIn" rows="1" placeholder="跟 agent 說…"></textarea>${last()?.state === "running" ? `<button type="button" class="btn" id="chatStop">停止</button>` : `<button type="submit" class="btn accent2" id="chatGo">${ic("send")}<span>送出</span></button>`}</form>` : ""}</div>` : ""}`;
+    el.innerHTML = `<div class="dock-grip" aria-hidden="true"></div><div class="dock-hd"><button type="button" class="dock-t${dock.tab === "agent" ? " on" : ""}" data-t="agent">${ic("spark")}<span>Agent</span></button>${dock.terms.map((t) => `<span class="dock-tw"><button type="button" class="dock-t${dock.tab === t.id ? " on" : ""}" data-t="${esc(t.id)}">${ic("term")}<span>${esc(n(t))}</span></button><button type="button" class="ico tiny" data-tx="${esc(t.id)}" aria-label="關閉終端機">${ic("x")}</button></span>`).join("")}<button type="button" class="ico small" id="termNew" aria-label="新終端機" title="新終端機">${dock.terms.length ? ic("plus") : ic("term")}</button><span class="sp"></span><span id="dockPick"></span><button type="button" class="ico small" id="dockShut" aria-label="${dock.open ? "收起" : "展開"}">${ic(dock.open ? "chevron" : "chevronUp")}</button></div>${dock.open ? `<div class="dock-body">${dock.tab === "agent" ? `<div id="chatFeed"></div><form id="chatForm">${dock.ask ? `<span class="pill">${esc(bundle().blocks.find((b) => b.id === dock.ask)?.title || "")} <button type="button" class="ghost" id="askX" aria-label="不指定區塊">✕</button></span>` : ""}<textarea id="chatIn" rows="1" placeholder="跟 agent 說…"></textarea>${last()?.state === "running" ? `<button type="button" class="btn" id="chatStop">停止</button>` : `<button type="submit" class="btn accent2" id="chatGo">${ic("send")}<span>送出</span></button>`}</form>` : ""}</div>` : ""}`;
     const body = $(".dock-body", el);
     if (body && dock.tab === "agent") {
       paintFeed(); paintBar();
       const box = $("#chatIn"), grow = () => { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight + 2, 130)}px`; };
-      box.value = draft; box.oninput = grow; grow(); if (focused) box.focus();
+      if ($("#askX")) $("#askX").onclick = () => { dock.ask = ""; paintDock(); };
+      box.value = draft; box.oninput = () => { dock.texts[s.id] = box.value; grow(); }; grow(); if (focused) box.focus();
       // Enter while a Chinese input method is choosing a word is not a send
       box.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if ($("#chatGo")) send(); } };
       $("#chatForm").onsubmit = (e) => { e.preventDefault(); send(); };
       if ($("#chatStop")) $("#chatStop").onclick = async () => { const id = last().id; try { await api.chatStop(s.id, id); } catch (e) { say(e); if (!(await LoreShell.ask($("#chatStop"), ["不等這一句了？它可能還在主機上跑。"], [{ label: "繼續等", value: false }, { label: "不等了", value: true, primary: true }]))) return; try { await api.chatStop(s.id, id, true); } catch (x) { return say(x); } } dock.chat = await api.chat(s.id).catch(() => dock.chat); paintDock(); };
-    } else if (body) { const x = attach(dock.tab); body.append(x.el); requestAnimationFrame(x.start); const g = L.gpu(); if (g) $("#dockPick").innerHTML = g; }
-    el.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { dock.tab = b.dataset.t; dock.open = true; keep("dock", true); paintDock(); }));
+    } else if (body) { const x = attach(dock.tab); body.append(x.el); requestAnimationFrame(() => x.start(dock.focus === dock.tab)); dock.focus = ""; const g = L.gpu(); if (g) $("#dockPick").innerHTML = g; }
+    el.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { dock.tab = dock.focus = b.dataset.t; dock.open = true; keep("dock", true); paintDock(); }));
     el.querySelectorAll("[data-tx]").forEach((b) => (b.onclick = async () => { const id = b.dataset.tx; try { await api.termClose(id); } catch (e) { return say(e); } const x = dock.xt[id]; delete dock.xt[id]; x?.ws?.close(); x?.term.dispose(); dock.terms = dock.terms.filter((t) => t.id !== id); paintDock(); }));
     $("#termNew").onclick = async (e) => { const at = e.currentTarget, live = await api.termSessions(state.activeHostId).catch(() => []), open = dock.terms.map((t) => t.session), more = live.filter((x) => !open.includes(x)); if (!more.length) return openTerm(); LoreShell.menu(at, [{ icon: "plus", label: "新終端機", run: () => openTerm() }, "-", ...more.map((x) => ({ label: `接回 ${x}`, run: () => openTerm({ session: x }) }))]); };
     $("#dockShut").onclick = () => { dock.open = !dock.open; keep("dock", dock.open); paintDock(); };
@@ -462,13 +500,16 @@ window.LabStudy = (L) => {
     const s = study();
     if (!s || synced === s.id) return;
     synced = s.id;
-    try { const r = await api.resultsSync(s.id); if (r.runs?.length) { await reload(); L.renderAll(); toast(`收回 ${r.runs.length} 次執行的結果`); } if (r.problems?.length) toast(r.problems[0], true); } catch (e) { say(e); }
+    try { const r = await api.resultsSync(s.id); if (r.runs?.length) { if (state.activeStudyId === s.id) await refresh(); toast(`收回 ${r.runs.length} 次執行的結果`); } if (r.problems?.length) toast(r.problems[0], true); } catch (e) { say(e); }
   }
 
   return {
     agentOf: (h) => dock.pick[h]?.kind || "",
     useAgent(h, kind) { dock.pick[h] = { ...dock.pick[h], kind, model: "", effort: "" }; keep("pick", dock.pick); paintDock(); },
     openDiff, renderOverview, paintTree, paintCode, paintDock, openCode, saveCode, clisDialog,
-    around() { paintTree(); paintCode(); loadDock(); paintDock(); syncResults(); },
+    around() {
+      // another host or study: a file without changes closes; one with changes stays, and saves to where it came from
+      if (state.codeOpen && !state.fileDirty && (state.openHost !== state.activeHostId || state.openStudy !== state.activeStudyId)) Object.assign(state, { codeOpen: false, openFilePath: null, diff: "" });
+      paintTree(); paintCode(); loadDock(); paintDock(); syncResults(); },
   };
 };
