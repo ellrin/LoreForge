@@ -154,7 +154,7 @@ else
       echo "id = \"${id}\""
       echo "name = \"$(toml_string "$name")\""
       if [ -n "$field" ]; then echo "field = \"$(toml_string "$field")\""
-      else echo "# field = \"researcher in medical image analysis and deep learning\""; fi
+      else echo "# field = \"researcher in robot reinforcement learning\""; fi
       if [ -n "$taiwan" ]; then echo "chinese = \"taiwan\""; else echo "# chinese = \"taiwan\""; fi
     } >"$profile"
     say new "profile: ${id} (private/shared/profile.toml)"

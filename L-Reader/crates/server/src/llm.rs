@@ -203,7 +203,7 @@ impl Llm {
         let route = router.provider_for_with(task, &RouteOptions::default()).await.map_err(|e| LlmFail(e.payload(false)))?;
         let r = route.provider.send(&route.apply(req.web(true))).await.map_err(|e| LlmFail::message(e.to_string()))?;
         if r.sources.is_empty() {
-            return Err(LlmFail::message(format!("{} 沒有上網查資料，沒有建立卡片", route.provider.id())));
+            return Err(LlmFail::message("模型沒有上網查資料，沒有建立卡片，請再試一次"));
         }
         Ok((Answer { text: r.text.trim().to_string(), engine: route.provider.id().to_string(), fallback_used: route.fallback_used }, r.sources))
     }

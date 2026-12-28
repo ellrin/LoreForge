@@ -52,7 +52,7 @@ pub async fn summary<H: Search>(host: &H, term: &str) -> Result<(String, Vec<Web
     let req = route.apply(LlmRequest::prompt(CARD_SYSTEM, user).max_tokens(2000).web(true));
     let r = route.provider.send(&req).await.map_err(|e| crate::CardError::new(502, format!("沒有查好：{e}")))?;
     if r.sources.is_empty() {
-        return Err(crate::CardError::new(422, format!("{} 沒有上網查資料，沒有建立卡片", route.provider.id())));
+        return Err(crate::CardError::new(422, "模型沒有上網查資料，沒有建立卡片，請再試一次"));
     }
     let v = lore_llm::json::extract_json(&r.text).ok_or_else(|| crate::CardError::new(502, format!("模型（{}）沒有回 JSON", route.provider.id())))?;
     let s = v["summary"].as_str().map(str::trim).unwrap_or_default().to_string();

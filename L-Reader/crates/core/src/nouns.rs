@@ -64,7 +64,8 @@ pub const SPECIALIST: [&str; 6] = ["方法", "指標", "資料集", "統計", "�
 pub const CLASSIFY_VERSION: u32 = 2;
 
 /// The field and level "basic" is judged for, unless the author sets their own.
-pub const DEFAULT_FIELD: &str = "researcher in medical image analysis and deep learning";
+/// Neutral: naming one field here judged every new user's words by it.
+pub const DEFAULT_FIELD: &str = "graduate-level researcher in the paper's own field";
 
 pub fn is_specialist(category: Option<&str>) -> bool {
     category.is_some_and(|c| SPECIALIST.contains(&c))

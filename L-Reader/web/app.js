@@ -2520,7 +2520,7 @@ function defaultLabel(ref) {
 // ── model menu ────────────────────────────────────────────────────────────
 /** Asked once, where the red terms are: the field decides what counts as basic. */
 function fieldAsk() {
-  const inp = h("input", { placeholder: "例如：視網膜影像分析", "aria-label": "你的領域", maxlength: 200 });
+  const inp = h("input", { placeholder: "例如：機器人強化學習", "aria-label": "你的領域", maxlength: 200 });
   const save = async () => {
     const f = inp.value.trim();
     if (!f) return;
