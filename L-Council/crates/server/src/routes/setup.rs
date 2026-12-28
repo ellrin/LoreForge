@@ -305,6 +305,7 @@ fn mime_of(path: &std::path::Path) -> &'static str {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
         _ => "application/octet-stream",
     }
 }
@@ -325,10 +326,14 @@ fn echo_character_avatar(s: &Shared) -> Option<std::path::PathBuf> {
     if s.isolated {
         return None;
     }
-    let echo_dir = s.home.as_ref()?.app_dir("LoreEcho")?;
-    let avatar_dir = echo_dir.join("characters").join(chosen_character(&echo_dir)).join("avatar");
+    portrait_in(&s.home.as_ref()?.app_dir("LoreEcho")?)
+}
+
+fn portrait_in(echo_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let avatar_dir = echo_dir.join("characters").join(chosen_character(echo_dir)).join("avatar");
     for stem in ["idle", "happy", "speaking", "listening"] {
-        for ext in ["png", "webp", "jpg", "jpeg"] {
+        // svg too: the public example character is drawn in it, and a new user saw a robot in its seat
+        for ext in ["png", "webp", "jpg", "jpeg", "svg"] {
             let p = avatar_dir.join(format!("{stem}.{ext}"));
             if p.is_file() {
                 return Some(p);
@@ -562,6 +567,13 @@ mod tests {
             std::fs::write(d.path().join("settings.toml"), format!("character = \"{id}\"\n")).unwrap();
             assert_eq!(chosen_character(d.path()), want);
         }
+    }
+
+    #[test]
+    fn the_public_example_character_has_a_picture_for_its_seat() {
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../private-example/LoreEcho");
+        let p = portrait_in(&example).expect("the example character's portrait");
+        assert_eq!(mime_of(&p), "image/svg+xml");
     }
 
     #[async_trait]

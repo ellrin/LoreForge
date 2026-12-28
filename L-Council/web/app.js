@@ -204,13 +204,13 @@
       const role = roles.get(s.id);
       return {
         id: s.id, name: s.name, kind: s.kind, speaking: s.speaking,
-        picture: !MOCK ? seatPictureUrl(S.meeting.id, s.id) : (role.picture ? pictureUrl(role.id) : null),
+        picture: !MOCK ? seatPictureUrl(S.meeting.id, s.id) : (role.picture || s.kind === "echo" ? pictureUrl(role.id) : null),
         hand: s.line == null ? null : s.line || "舉手",
         status: s.link ? { link: s.link, label: s.updated, asking: s.asking } : null,
       };
     });
     if (!seats.some((s) => s.kind === "echo")) {
-      seats.push({ id: "echo", name: "echo", kind: "echo", speaking: false, picture: !MOCK ? seatPictureUrl(S.meeting.id, "echo") : null, hand: null, status: null });
+      seats.push({ id: "echo", name: "echo", kind: "echo", speaking: false, picture: MOCK ? pictureUrl("echo") : seatPictureUrl(S.meeting.id, "echo"), hand: null, status: null });
     }
     const sp = LC.speech(S), n = S.notice && S.notice.seq > quiet ? S.notice : null;
     const idle = !sp || (!sp.text && !sp.speaking);
