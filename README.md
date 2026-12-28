@@ -2,7 +2,7 @@
 
 <p align="center"><b>Productivity tools for academics, from a loose idea to a finished talk.</b></p>
 
-<p align="center">Eleven Mac apps that work from what you already know.<br>Your knowledge is kept as files on your Mac, in your own private git repository.</p>
+<p align="center">Twelve Mac apps that work from what you already know.<br>Your knowledge is kept as files on your Mac, in your own private git repository.</p>
 
 ## Demo
 

@@ -12,8 +12,8 @@ function word(t, h) { let x = 0, p = ""; for (const c of t.toUpperCase()) { cons
   const u = h / 6, w = (x - 1.5) * u, k = 1 / u; return `<svg width="${w + 4}" height="${h + 4}" viewBox="${-2 * k} ${-2 * k} ${x - 1.5 + 4 * k} ${6 + 4 * k}" fill="none" stroke-width="1" stroke-linecap="square" stroke-miterlimit="2" aria-label="${t}"><g stroke="#22E6FF" transform="translate(${-k} 0)">${p}</g><g stroke="#FF2E97" transform="translate(${k} 0)">${p}</g><g stroke="#fff">${p}</g></svg>`; }
 
 // ---- where the apps stand: a constellation around L-Brain, a taller one on a phone
-const WIDE = { echo:[-5.4,3.5,.8], chron:[-1.3,4.1,-1], brain:[0,.3,0], shelf:[-4.9,.5,-1.2], reader:[-5.3,-2.4,.8], course:[-2,-3.9,-.6], council:[1.7,-3.7,1], lab:[4.6,-1.9,-.6], deck:[6.3,-4.3,.8], paper:[6.2,.9,.4], slide:[4.4,3.9,-.4] };
-const TALL = { echo:[-2.8,5.6,.4], chron:[.5,5.2,-.6], brain:[0,1.5,0], shelf:[-3,2.4,-.6], reader:[-2.9,-.9,.4], course:[-2.7,-4.2,0], council:[.2,-4.9,.4], lab:[2.9,-3.8,-.4], deck:[.2,-1.9,.4], paper:[3,-.3,.2], slide:[2.9,3.4,-.2] };
+const WIDE = { echo:[-5.4,3.5,.8], chron:[-1.3,4.1,-1], brain:[0,.3,0], shelf:[-4.9,.5,-1.2], reader:[-5.3,-2.4,.8], course:[-2,-3.9,-.6], council:[1.7,-3.7,1], lab:[4.6,-1.9,-.6], deck:[6.3,-4.3,.8], paper:[6.2,.9,.4], slide:[4.4,3.9,-.4], control:[1.7,4.5,-.4] };
+const TALL = { echo:[-2.8,5.6,.4], chron:[.5,5.2,-.6], brain:[0,1.5,0], shelf:[-3,2.4,-.6], reader:[-2.9,-.9,.4], course:[-2.7,-4.2,0], council:[.2,-4.9,.4], lab:[2.9,-3.8,-.4], deck:[.2,-1.9,.4], paper:[3,-.3,.2], slide:[2.9,3.4,-.2], control:[2.9,5.7,-.2] };
 const FRONT = V(.1, .12, 1).normalize(), ROW = V(0, .04, 1).normalize();
 let flow = null, step = 0, sel = null, hov = null; const off = new Set();
 const spot = (k) => (narrow() && !wide() ? TALL : WIDE)[k];
@@ -62,7 +62,7 @@ function litEdge(e) { if (off.has(e.kind) && !(calm() && route.includes(e))) ret
   if (flow) return flowEdges().includes(e) ? (stepEdge(step) === e ? 1 : .6) : helpAt(step) === e ? .7 : F().steps.length <= 5 && F().steps.some((s, i) => helpAt(i) === e) ? .28 : 0; if (calm()) return route.includes(e) ? .9 : .1; if (e.kind === "next") return 0;
   const f = sel ?? hov; if (f?.t === "node") return e.a === f.id || e.b === f.id ? .95 : .05; if (f?.t === "edge") return f.id === e.i ? 1 : e.key === E[f.id].key ? .5 : .06; return .4; }
 function litNode(k) { if (flow) return flowNodes().includes(k) ? 1 : .1;
-  const f = hov?.t === "edge" ? hov : sel ?? hov; if (f?.t === "node") return k === f.id || E.some((e) => e.kind !== "next" && !off.has(e.kind) && ((e.a === f.id && e.b === k) || (e.b === f.id && e.a === k))) ? 1 : .2; if (f?.t === "edge") return [E[f.id].a, E[f.id].b].includes(k) ? 1 : .2; return 1; }
+  const f = hov?.t === "edge" ? hov : sel ?? hov; if (f?.t === "node") return k === f.id || APPS[f.id].sets?.includes(k) || E.some((e) => e.kind !== "next" && !off.has(e.kind) && ((e.a === f.id && e.b === k) || (e.b === f.id && e.a === k))) ? 1 : .2; if (f?.t === "edge") return [E[f.id].a, E[f.id].b].includes(k) ? 1 : .2; return 1; }
 const row = () => !!flow; // a chosen function stands in a row, in order; the rest step back
 function targets() {
   const on = flow ? flowNodes() : [], gap = narrow() && !wide() ? 2.2 : 3.7, up = narrow() && !wide() ? 1.5 : .55;

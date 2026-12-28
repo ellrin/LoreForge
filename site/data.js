@@ -18,6 +18,8 @@ const APPS = {
   slide: { c: "#FF8A3D", line: "Turn a paper into a deck without breaking a slide." },
   shelf: { c: "#B768FF", line: "Find any file by what you remember of it." },
   deck: { c: "#FFE14A", line: "Your desktop as a board of live widgets." },
+  // no line of its own on the map: it sets up the others, so pointing at it lights the apps it sets (ten more lines hid the journey)
+  control: { c: "#A5B4FF", line: "Models, AI services and backups for every app, in one place.", sets: ["paper","slide","brain","reader","echo","shelf","chron","council","course","lab"] },
 };
 for (const k in APPS) APPS[k].name = "L-" + k[0].toUpperCase() + k.slice(1);
 // [from, to, kind, what happens]
@@ -64,10 +66,10 @@ const LINKS = [
   ["echo","course","help","Explain a lesson in your own words. Echo asks about what you left out."],
   ["chron","echo","help","Ask L-Echo what is due and how far you are."],
 ];
-// The first is the main one, with every app; the others are small things done day to day.
+// The first is the main one, with every app that does a step; the others are small things done day to day.
 // recommended ways to use several apps together; via = the link this step travels, [from,to,kind]
 const FLOWS = [
-  { id:"all", name:"The whole journey", line:"From a loose idea to the talk, with all eleven apps.", steps:[
+  { id:"all", name:"The whole journey", line:"From a loose idea to the talk, one app after another.", steps:[
     ["echo","Talk the idea over."],
     ["chron","It becomes a question with dates.",["echo","chron","work"]],
     ["brain","See what you already know, and what is missing.",["chron","brain","work"]],
@@ -132,6 +134,7 @@ const ZH = {
   "Turn a paper into a deck without breaking a slide.": "把論文變成簡報，不弄壞任何一頁。",
   "Find any file by what you remember of it.": "記得多少說多少，就能找到檔案。",
   "Your desktop as a board of live widgets.": "把桌面變成即時更新的資訊看板。",
+  "Models, AI services and backups for every app, in one place.": "每個 app 的模型、AI 服務和備份，都在這裡設定。",
   "L-Reader checks a paper's terms against your cards and marks the ones you do not know.": "L-Reader 拿論文裡的詞對照你的知識卡，標出你還不懂的。",
   "New terms and reading notes go from the paper into L-Brain.": "論文裡的新詞和閱讀筆記，存進 L-Brain。",
   "L-Echo answers and quizzes you from your cards.": "L-Echo 根據你的知識卡回答問題，也考考你。",
@@ -174,7 +177,7 @@ const ZH = {
   "Explain a lesson in your own words. Echo asks about what you left out.": "用自己的話講一遍，Echo 會問你漏掉的地方。",
   "Ask L-Echo what is due and how far you are.": "問 L-Echo 什麼快到期、進度到哪裡。",
   "The whole journey": "完整旅程",
-  "From a loose idea to the talk, with all eleven apps.": "從一個念頭到上台報告，十一個 app 全程接力。",
+  "From a loose idea to the talk, one app after another.": "從一個念頭到上台報告，一個 app 接一個。",
   "Talk the idea over.": "先聊聊你的點子。",
   "It becomes a question with dates.": "變成一個有日期的研究問題。",
   "See what you already know, and what is missing.": "看看哪些你已經懂，還缺哪些。",
@@ -221,4 +224,4 @@ const ZH = {
   "It opens in the right app.": "用對的 app 打開。",
 };
 // the letters of the app names, as strokes in a box 6 high: [path, advance]
-const GLYPH = {"L": ["M0 0V6H3.7", 5.2], "-": ["M.2 3H2.2", 3.9], "E": ["M3.8 0H0V6H3.8M0 3H3.1", 5.3], "C": ["M4 0H1.3L0 1.3V6H4", 5.5], "H": ["M0 0V6M4 0V6M0 3H4", 5.5], "O": ["M1.3 0H4V4.7L2.7 6H0V1.3Z", 5.5], "R": ["M0 6V0H4V2.3L3 3.5H0M1.9 3.5L4 6", 5.5], "N": ["M0 6V0L4 6V0", 5.5], "U": ["M0 0V4.7L1.3 6H4V0", 5.5], "I": ["M.1 0V6", 1.7], "S": ["M4 0H1.2L0 1.2V3H4V4.8L2.8 6H0", 5.5], "F": ["M3.8 0H0V6M0 3H3.1", 5.5], "A": ["M0 6V1.4L1.4 0H4V6M0 3.7H4", 5.5], "D": ["M0 0H2.7L4 1.3V4.7L2.7 6H0Z", 5.5], "B": ["M0 0H3L4 1V2.2L3.2 3H0M3.2 3L4 3.8V5L3 6H0V0", 5.5], "P": ["M0 6V0H4V2.3L3 3.5H0", 5.5], "K": ["M0 0V6M4 0L1 3L4 6M0 3H1", 5.5], "Y": ["M0 0V1.6L2 3.3L4 1.6V0M2 3.3V6", 5.5], "W": ["M0 0V6L2.5 3.3L5 6V0", 6.5], "G": ["M4 0H1.3L0 1.3V6H4V3.1H2.1", 5.5]};
+const GLYPH = {"L": ["M0 0V6H3.7", 5.2], "-": ["M.2 3H2.2", 3.9], "E": ["M3.8 0H0V6H3.8M0 3H3.1", 5.3], "C": ["M4 0H1.3L0 1.3V6H4", 5.5], "H": ["M0 0V6M4 0V6M0 3H4", 5.5], "O": ["M1.3 0H4V4.7L2.7 6H0V1.3Z", 5.5], "R": ["M0 6V0H4V2.3L3 3.5H0M1.9 3.5L4 6", 5.5], "N": ["M0 6V0L4 6V0", 5.5], "T": ["M0 0H4M2 0V6", 5.5], "U": ["M0 0V4.7L1.3 6H4V0", 5.5], "I": ["M.1 0V6", 1.7], "S": ["M4 0H1.2L0 1.2V3H4V4.8L2.8 6H0", 5.5], "F": ["M3.8 0H0V6M0 3H3.1", 5.5], "A": ["M0 6V1.4L1.4 0H4V6M0 3.7H4", 5.5], "D": ["M0 0H2.7L4 1.3V4.7L2.7 6H0Z", 5.5], "B": ["M0 0H3L4 1V2.2L3.2 3H0M3.2 3L4 3.8V5L3 6H0V0", 5.5], "P": ["M0 6V0H4V2.3L3 3.5H0", 5.5], "K": ["M0 0V6M4 0L1 3L4 6M0 3H1", 5.5], "Y": ["M0 0V1.6L2 3.3L4 1.6V0M2 3.3V6", 5.5], "W": ["M0 0V6L2.5 3.3L5 6V0", 6.5], "G": ["M4 0H1.3L0 1.3V6H4V3.1H2.1", 5.5]};
