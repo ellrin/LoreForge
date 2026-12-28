@@ -78,17 +78,13 @@ pub fn sync_study_to_chron(
                     new_id
                 };
 
-                store
-                    .add_point(
-                        project_id,
-                        &sid,
-                        &Point {
-                            date: today,
-                            value: Value::Number(primary.mean),
-                            note: format!("{} {}", exp.id, exp.title),
-                        },
-                    )
-                    .map_err(|e| format!("無法寫入 L-Chron 數值：{e}"))?;
+                let point = Point { date: today, value: Value::Number(primary.mean), note: format!("{} {}", exp.id, exp.title) };
+                // the same result pressed twice is one point
+                if store.points(project_id, &sid, today, today).unwrap_or_default().last() != Some(&point) {
+                    store
+                        .add_point(project_id, &sid, &point)
+                        .map_err(|e| format!("無法寫入 L-Chron 數值：{e}"))?;
+                }
                 values.insert(sid.clone(), Value::Number(primary.mean));
                 series_updated = Some(sid);
             }
@@ -180,5 +176,6 @@ mod tests {
         let again = sync_study_to_chron(dir.path(), &pid, &bundle, None).unwrap();
         assert_eq!(again.entry_id, report.entry_id);
         assert_eq!(chron.entries(&pid, today, today).unwrap().len(), 1);
+        assert_eq!(chron.points(&pid, &report.series_updated.unwrap(), today, today).unwrap().len(), 1);
     }
 }
