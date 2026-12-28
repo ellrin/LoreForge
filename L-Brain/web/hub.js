@@ -196,7 +196,13 @@ const Hub = (() => {
       S.allFor = S.fam.id; S.allDirty = false;
     }
     // on a tree the middle shows one place, never the list of sections again: the first one to begin with
-    if (onTree() && !f.place && !f.q) { f.place = S.tree.tree[0].label; f.openPlaces.add(f.place); }
+    // (the first that holds something: an empty Abstract hid the 44 behind it)
+    if (onTree() && !f.place && !f.q) {
+      const has = (l) => S.allItems.some((it) => (it.tags?.place ?? []).some((p) => p === l || p.startsWith(`${l}/`)));
+      const loose = S.allItems.some((it) => TREE_FORMATS.has(it.format) && !(it.tags?.place ?? []).length);
+      f.place = S.tree.tree.map((x) => x.label).find(has) ?? (loose ? "?" : S.tree.tree[0].label);
+      f.openPlaces.add(f.place);
+    }
     const p = new URLSearchParams({ family: S.fam.id, sort: f.sort, limit: "1000" });
     const shortcut = placeShortcut(f.q);
     if (f.q && !shortcut) p.set("q", f.q);
