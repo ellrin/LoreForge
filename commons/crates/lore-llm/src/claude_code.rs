@@ -299,6 +299,7 @@ impl LlmProvider for ClaudeCode {
     async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
         check_request(NAME, &self.capabilities(), req)?;
         let bin = binary(self.cli.bin.as_deref()).ok_or_else(|| LlmError::NotConfigured("找不到 Claude Code，請先安裝並登入".into()))?;
+        let _using = crate::cli_updates::using("claude", self.timeout);
         let isolation = isolation_flags(&bin).await;
         // An empty folder of its own: Claude Code has nothing to read there.
         let dir = std::env::temp_dir().join(format!("{}-{}-{}", self.temp_prefix, std::process::id(), unique()));

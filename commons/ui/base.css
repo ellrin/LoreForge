@@ -257,13 +257,18 @@ body.panel-resizing iframe { pointer-events: none; }
 .menu.model .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); font-weight: 600; }
 .menu.model .new { font: 600 9.5px/13px var(--mono); color: var(--accent-2-text); border: 1px solid currentColor; border-radius: 3px; padding: 0 3px; margin-left: 5px; flex: none; }
 .menu.model .seg .new { margin-left: 3px; }
-.menu.model .sw { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0; border-radius: 0; font: 400 12px var(--sans); letter-spacing: 0; color: var(--muted); background: none; }
-.menu.model .sw:hover:not(:disabled), .menu.model .sw:focus-visible { background: none; color: var(--text); }
-.menu.model .sw i { width: 24px; height: 14px; border-radius: 7px; background: var(--line-strong); position: relative; flex: none; }
-.menu.model .sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--panel); }
-.menu.model .sw[aria-pressed="true"] { color: var(--text); }
-.menu.model .sw[aria-pressed="true"] i { background: var(--accent-text); }
-.menu.model .sw[aria-pressed="true"] i::after { left: 12px; }
+:is(.menu.model, .lore-settings) .sw { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0; border-radius: 0; font: 400 12px var(--sans); letter-spacing: 0; color: var(--muted); background: none; }
+:is(.menu.model, .lore-settings) .sw:hover:not(:disabled), :is(.menu.model, .lore-settings) .sw:focus-visible { background: none; color: var(--text); }
+:is(.menu.model, .lore-settings) .sw i { width: 24px; height: 14px; border-radius: 7px; background: var(--line-strong); position: relative; flex: none; }
+:is(.menu.model, .lore-settings) .sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--panel); }
+:is(.menu.model .sw[aria-pressed="true"], .lore-settings .sw[aria-checked="true"]) { color: var(--text); }
+:is(.menu.model .sw[aria-pressed="true"], .lore-settings .sw[aria-checked="true"]) i { background: var(--accent-text); }
+:is(.menu.model .sw[aria-pressed="true"], .lore-settings .sw[aria-checked="true"]) i::after { left: 12px; }
+.lore-settings .sw { margin-left: 0; border: 0; width: auto; height: 28px; flex: none; white-space: nowrap; }
+.lore-settings .new-mark { margin-left: 6px; color: var(--accent-text); font-size: 11px; }
+/* 有新版: a dot on the gear, no words */
+#actSettings.has-news { position: relative; }
+#actSettings.has-news::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-text); }
 
 /* ── settings (the gear dialog): one height for every tab ───────── */
 .lore-settings { height: min(680px, calc(100vh - 48px)); }

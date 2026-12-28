@@ -58,6 +58,7 @@
 //! router of the app then follows the class routes and overrides, read on each call.
 
 mod connect;
+mod updates;
 pub use connect::{Refused, Terminal, os_terminal};
 
 use axum::extract::Json;
@@ -148,6 +149,10 @@ pub struct Engines {
     pub terminal: Terminal,
     /// Held while a CLI updates itself ([`Engines::update_cli`]).
     updating: Arc<tokio::sync::Mutex<()>>,
+    /// Where the newest CLI versions are read, and the cache folder every app keeps them in
+    /// (`None` = never look: tests, isolated servers).
+    pub registry: Arc<dyn lore_llm::cli_updates::Registry>,
+    pub updates_dir: Option<std::path::PathBuf>,
 }
 
 /// A listing is refreshed by itself when older than this (a day).
@@ -231,6 +236,8 @@ impl Engines {
             agy_bin: None,
             terminal: Arc::new(connect::os_terminal),
             updating: Arc::default(),
+            registry: Arc::new(lore_llm::cli_updates::Npm::default()),
+            updates_dir: lore_home::ports::cache_dir(),
         }
     }
 
@@ -506,6 +513,7 @@ impl Engines {
         self.agy_lister = Arc::new(NoAgy);
         self.agy_file = None;
         self.claude_file = None;
+        self.updates_dir = None;
         let nowhere = |name: &str| Some(std::env::temp_dir().join(name));
         self.codex_bin = nowhere("lore-engines-no-codex");
         self.codex_models_file = None;
@@ -744,6 +752,7 @@ impl Engines {
             })
             .collect();
         json!({
+            "updates": self.updates_state(),
             "codex": self.codex_state(&s),
             "key": self.key_state(&s).await,
             "main": s.main_engine(),
@@ -767,6 +776,14 @@ impl Engines {
         self.watch();
         let obj = body.as_object().ok_or("要送 JSON 物件")?;
         let str_of = |v: &Value, what: &str| v.as_str().map(str::trim).map(String::from).ok_or(format!("{what}要是文字"));
+        // 自動更新 per CLI
+        let mut auto = Vec::new();
+        if let Some(u) = obj.get("updates").and_then(Value::as_object) {
+            for (cli, on) in u {
+                let on = on.as_bool().filter(|_| lore_llm::cli_updates::CLIS.contains(&cli.as_str())).ok_or("沒有這個 CLI")?;
+                auto.push((cli.clone(), on));
+            }
+        }
         // local
         let mut pick = None;
         let mut idle = None;
@@ -961,6 +978,14 @@ impl Engines {
         for (t, m) in overrides {
             self.home.set_override(&t, Some(&m)).map_err(io)?;
         }
+        let look = auto.iter().any(|(_, on)| *on);
+        for (cli, on) in auto {
+            self.home.set_auto_update(&cli, on).map_err(io)?;
+        }
+        if look {
+            let me = self.clone();
+            tokio::spawn(async move { me.look_for_updates().await });
+        }
         for (k, m) in tiers {
             self.home.set_tier(&k, m.as_deref()).map_err(io)?;
         }
@@ -1068,6 +1093,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
         // the server's URL is runtime data now: an old `[engine] url` goes
         let _ = e.home.forget_engine_url();
     }
+    e.watch_updates();
     e.probe_codex(); // so the first GET can already say whether Codex is signed in
     let e = Arc::new(e);
     let (k, l) = (e.clone(), e.clone());
@@ -1146,6 +1172,10 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
                 let e = u.clone();
                 async move {
                     let Some(Json(body)) = body else { return bad("要送 JSON 物件") };
+                    if body["told"].is_string() {
+                        e.update_told(body["told"].as_str().unwrap_or(""));
+                        return Json(json!({ "ok": true })).into_response();
+                    }
                     match e.update_cli(&body).await {
                         Ok(v) => Json(v).into_response(),
                         Err(x) => refused(x),

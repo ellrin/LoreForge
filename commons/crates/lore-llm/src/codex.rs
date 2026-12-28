@@ -288,6 +288,7 @@ impl LlmProvider for Codex {
         if self.model.as_deref().is_some_and(|m| !valid_model(m)) {
             return Err(LlmError::NotConfigured("請提供有效的 Codex 模型 ID".into()));
         }
+        let _using = crate::cli_updates::using("codex", 2 * self.timeout);
         let prompt = if req.system.trim().is_empty() { req.flatten() } else { format!("{}\n\n{}", req.system.trim(), req.flatten()) };
         let schema = req.json_schema.as_ref();
         let worded = |s: &Value| format!("{prompt}\n\nReply with exactly one JSON value matching this JSON Schema, and nothing else:\n{s}");

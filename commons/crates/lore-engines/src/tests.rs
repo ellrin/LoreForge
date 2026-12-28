@@ -888,3 +888,58 @@ async fn a_cli_updates_itself_and_says_its_versions() {
     assert_eq!(go("local").await.0, StatusCode::BAD_REQUEST);
     shared::uninstall();
 }
+
+struct Shelf(std::sync::Mutex<Result<String, String>>);
+
+#[async_trait::async_trait]
+impl lore_llm::cli_updates::Registry for Shelf {
+    async fn latest(&self, _: &str) -> Result<String, String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_cli_is_told_and_updates_itself_only_when_switched_on_and_idle() {
+    use lore_llm::cli_updates as cu;
+    use std::os::unix::fs::PermissionsExt;
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let (bin, v, cache) = (d.path().join("codex-cli"), d.path().join("v"), d.path().join("updates"));
+    std::fs::write(&v, "1.0.0").unwrap();
+    std::fs::write(&bin, format!("#!/bin/sh\nif [ \"$1\" = update ]; then printf 1.1.0 > '{0}'; else echo \"codex-cli $(cat '{0}')\"; fi\n", v.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut e = personal(d.path());
+    e.codex_bin = Some(bin);
+    e.agy_bin = Some(d.path().join("none"));
+    e.cli.bin = Some(d.path().join("none"));
+    let shelf = Arc::new(Shelf(std::sync::Mutex::new(Err("offline".into()))));
+    e.registry = shelf.clone();
+    e.updates_dir = Some(cache.clone());
+    let app: axum::Router = router(e.clone());
+    let codex = || async { call(&app, "GET", "/api/engines", None).await.1["updates"]["codex"].clone() };
+
+    e.look_for_updates().await;
+    assert_eq!(cu::Known::load(&cache.join(cu::FILE)).checked, 0, "offline: asked again at the next look");
+    *shelf.0.lock().unwrap() = Ok("1.1.0".into());
+    e.look_for_updates().await;
+    assert_eq!(codex().await, json!({ "version": "1.0.0", "latest": "1.1.0", "newer": true, "auto": false, "tell": null }), "told, not updated");
+
+    cu::used_in(&cache, "codex", lore_llm::agy::now());
+    let (st, b) = call(&app, "PUT", "/api/engines", Some(json!({ "updates": { "codex": true } }))).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await; // the look the switch started
+    assert_eq!((st, b["updates"]["codex"]["auto"].as_bool()), (StatusCode::OK, Some(true)));
+    assert_eq!(call(&app, "PUT", "/api/engines", Some(json!({ "updates": { "nothing": true } }))).await.0, StatusCode::BAD_REQUEST);
+    e.look_for_updates().await;
+    assert_eq!(std::fs::read_to_string(&v).unwrap(), "1.0.0", "an app is using it");
+
+    cu::used_in(&cache, "codex", 0);
+    e.look_for_updates().await;
+    let now = codex().await;
+    assert_eq!((now["version"].as_str(), now["newer"].as_bool(), now["tell"]["after"].as_str()), (Some("1.1.0"), Some(false), Some("1.1.0")), "{now}");
+    call(&app, "POST", "/api/engines/update", Some(json!({ "told": "codex" }))).await;
+    assert!(codex().await["tell"].is_null(), "told once");
+    call(&app, "PUT", "/api/engines", Some(json!({ "updates": { "codex": false } }))).await;
+    assert!(!saved(d.path()).contains("codex = true"), "{}", saved(d.path()));
+    shared::uninstall();
+}

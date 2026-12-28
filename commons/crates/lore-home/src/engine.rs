@@ -29,6 +29,9 @@
 //!
 //! [overrides]                        # per task id, wins over its class
 //! pc-draft-turn = "local"
+//!
+//! [updates]                          # CLIs that update themselves (missing = only told about)
+//! claude = true
 //! ```
 //!
 //! Where the running llama-server is (its URL, who uses it) is runtime data, kept by
@@ -125,6 +128,8 @@ pub struct EngineSettings {
     pub purpose: BTreeMap<String, String>,
     /// Semantic tier (`fast`, `balanced`, `strong`, `deep`, …) → concrete model ref, synced across all Lore apps.
     pub tiers: BTreeMap<String, String>,
+    /// CLIs that update themselves. Off unless chosen: a new CLI can bring a new model in the middle of a paper.
+    pub updates: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -139,6 +144,7 @@ struct EngineFile {
     overrides: BTreeMap<String, String>,
     purpose: BTreeMap<String, String>,
     tiers: BTreeMap<String, String>,
+    updates: BTreeMap<String, bool>,
 }
 
 fn clean(v: Option<String>) -> Option<String> {
@@ -201,6 +207,7 @@ impl Home {
             overrides,
             purpose: f.purpose.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| PURPOSES.contains(&k.as_str()) && named_model(v)).collect(),
             tiers: f.tiers.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| TIERS.contains(&k.as_str()) && named_model(v)).collect(),
+            updates: f.updates.into_iter().filter(|(_, on)| *on).map(|(k, _)| k).collect(),
         }
     }
 
@@ -345,6 +352,16 @@ impl Home {
             return Err(std::io::Error::other(format!("unknown tier or model: {tier} = {model:?}")));
         }
         self.edit_engine_file(|t| set_in(t, "tiers", tier, model))
+    }
+
+    /// `[updates] <cli> = true`: this CLI updates itself; off removes the line.
+    pub fn set_auto_update(&self, cli: &str, on: bool) -> std::io::Result<()> {
+        self.edit_engine_file(|t| {
+            set_in(t, "updates", cli, None);
+            if on && let Some(u) = t.get_mut("updates").and_then(|u| u.as_table_mut()) {
+                u.insert(cli.into(), toml::Value::Boolean(true));
+            }
+        })
     }
 
     /// `[overrides] <task> = <route>`; `auto` or `None` removes the task's line (back to its class).

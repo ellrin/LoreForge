@@ -349,6 +349,7 @@ impl LlmProvider for Agy {
         if args[0].len() > MAX_PROMPT_BYTES {
             return Err(LlmError::Unsupported(NAME.into(), "這麼長的文字".into()));
         }
+        let _using = crate::cli_updates::using("agy", 2 * self.timeout);
         let imgs = if self.vision { request_images(req) } else { vec![] };
         let strict = !(self.web && req.web_search);
         self.with_retry(|| {

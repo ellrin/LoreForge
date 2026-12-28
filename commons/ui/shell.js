@@ -322,6 +322,19 @@
       return v;
     },
   };
+  /** 有新版: a dot on the gear while a CLI that does not update itself has a newer version; an automatic
+   *  update is told once, by the first app that sees it. */
+  function updateNews() {
+    const U = engines.data?.updates ?? {}, late = Object.keys(U).filter((k) => U[k].newer && !U[k].auto);
+    S.gear?.classList.toggle("has-news", late.length > 0);
+    if (S.gear) S.gear.title = late.length ? `設定 ⌘,（${late.map((k) => ENGINE_NAME[k]).join("、")} 有新版）` : "設定 ⌘,";
+    for (const [k, u] of Object.entries(U)) {
+      if (!u.tell) continue;
+      const { after, error } = u.tell; u.tell = null;
+      engines.post("update", { told: k }).catch(() => {});
+      toast(error ? `${ENGINE_NAME[k]} 沒有自動更新：${error}` : `${ENGINE_NAME[k]} 已更新到 ${after}`, { err: !!error });
+    }
+  }
   /** The 更新模型清單 icon button (the model menu, 設定 → 模型): turns while the lists are read,
    *  a failure is the toast; `then(data)` after either. */
   function refreshButton(then, cls = "ico tiny") {
@@ -487,7 +500,12 @@
     const act = (label, run) => h("button", { type: "button", class: "btn small", onclick: run }, label);
     const chipOf = (ok, text) => h("span", { class: "chip" + (ok ? " ok" : "") }, text);
     // 更新: new models come with a new CLI, so each service that runs through one updates here
-    const renew = (engine) => act("更新", async (e) => {
+    const renew = (engine) => { const f = document.createDocumentFragment(), b = renewButton(engine), u = d.updates?.[engine];
+      if (u?.newer) { b.title = `${u.version} → ${u.latest}`; b.append(h("span", { class: "new-mark" }, "新")); }
+      // 自動更新 is each CLI's own choice, off until switched on: a new CLI can bring a new model in the middle of a paper
+      const sw = u && h("button", { type: "button", class: "sw", role: "switch", "aria-checked": String(u.auto), "aria-label": `${ENGINE_NAME[engine]} 自動更新`, onclick: () => engines.put({ updates: { [engine]: !u.auto } }).then(redraw).catch((e) => toast(e.message, { err: true })) }, "自動更新", h("i"));
+      f.append(...[sw, b].filter(Boolean)); return f; };
+    const renewButton = (engine) => act("更新", async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = "更新中…";
       try { const r = await engines.post("update", { engine }); toast(r.before === r.after ? `${ENGINE_NAME[engine]} 已是最新${r.after ? `（${r.after}）` : ""}` : `${ENGINE_NAME[engine]} 更新到 ${r.after}`); redraw(); }
       catch (x) { toast(x.message, { err: true }); }
@@ -1218,6 +1236,8 @@
     if (opts.export?.length) right.append(ico("download", "匯出", (e) => menu(e.currentTarget, opts.export), { id: "actExport", "aria-haspopup": "menu" }));
     S.gear = ico("gear", "設定 ⌘,", () => settings(), { id: "actSettings", "aria-haspopup": "dialog" });
     right.append(S.gear);
+    document.addEventListener("lore-engines", () => updateNews());
+    setTimeout?.(() => engines.get(), 1500); // apps without a model chip ask once, for the dot
     top.append(right);
     paintIcons(top);
 
