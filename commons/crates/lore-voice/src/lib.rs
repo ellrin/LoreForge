@@ -241,6 +241,20 @@ struct Inner {
     pending: Mutex<BTreeSet<u64>>,
     next: AtomicU64,
     listening: AtomicBool,
+    /// Pages that follow the events ([`Voice::page`]).
+    pages: AtomicU64,
+}
+
+/// A page that follows the voice. When the last one goes the microphone closes: a page reloaded or closed while
+/// its button was held left it open, and nobody was there to stop it.
+pub struct Page(Voice);
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        if self.0.inner.pages.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.stop_listening();
+        }
+    }
 }
 
 impl Inner {
@@ -308,7 +322,7 @@ impl Voice {
 
     fn make(backend: Option<Box<dyn Backend>>, why: String) -> Voice {
         let (tx, _) = broadcast::channel(256);
-        Voice { inner: Arc::new(Inner { backend, why, tx, pending: Mutex::new(BTreeSet::new()), next: AtomicU64::new(1), listening: AtomicBool::new(false) }) }
+        Voice { inner: Arc::new(Inner { backend, why, tx, pending: Mutex::new(BTreeSet::new()), next: AtomicU64::new(1), listening: AtomicBool::new(false), pages: AtomicU64::new(0) }) }
     }
 
     /// The Apple engines on macOS (the helper starts on first use), else [`Voice::unavailable`].
@@ -337,6 +351,12 @@ impl Voice {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.inner.tx.subscribe()
+    }
+
+    /// Held as long as a page is there; see [`Page`].
+    pub fn page(&self) -> Page {
+        self.inner.pages.fetch_add(1, Ordering::SeqCst);
+        Page(self.clone())
     }
 
     fn backend(&self) -> Result<&dyn Backend, String> {

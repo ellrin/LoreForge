@@ -92,14 +92,15 @@ async fn voices(State(s): State<Web>) -> Response {
 /// Every voice event as it happens (a page that falls behind skips the oldest).
 async fn events(State(s): State<Web>) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = s.voice.subscribe();
+    let page = s.voice.page();
     let first = SseEvent::default().event("hello").data(json!({ "listening": s.voice.listening(), "speaking": s.voice.speaking() }).to_string());
-    let rest = futures_util::stream::unfold(rx, |mut rx| async move {
+    let rest = futures_util::stream::unfold((rx, page), |(mut rx, page)| async move {
         loop {
             match rx.recv().await {
                 Ok(e) => {
                     let v = serde_json::to_value(&e).unwrap_or(Value::Null);
                     let name = v["type"].as_str().unwrap_or("voice").to_string();
-                    return Some((Ok(SseEvent::default().event(name).data(v.to_string())), rx));
+                    return Some((Ok(SseEvent::default().event(name).data(v.to_string())), (rx, page)));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return None,
@@ -274,6 +275,21 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{v}");
         assert_eq!(call(&app, "POST", "/api/voice/speak", Some(json!({ "text": "" }))).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/api/voice/open-settings", Some(json!({ "what": "microphone" }))).await.1["opened"], json!(false));
+    }
+
+    /// A page closed while its button was held left the microphone open until the app quit.
+    #[tokio::test]
+    async fn the_microphone_closes_when_the_last_page_goes() {
+        let (backend, fake) = FakeBackend::instant();
+        let app: Router = router(Voice::new(Box::new(backend)), Arc::new(SpeakRequest::default()));
+        let open = || app.clone().oneshot(Request::get("/api/voice/events").body(Body::empty()).unwrap());
+        let (one, two) = (open().await.unwrap(), open().await.unwrap());
+        call(&app, "POST", "/api/voice/listen", Some(json!({ "continuous": true }))).await;
+        let stops = || fake.calls().into_iter().filter(|c| matches!(c, Call::StopListening)).count();
+        drop(one);
+        assert_eq!(stops(), 0, "another page is still there");
+        drop(two);
+        assert_eq!(stops(), 1);
     }
 
     #[tokio::test]

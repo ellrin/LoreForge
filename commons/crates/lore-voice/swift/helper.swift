@@ -320,6 +320,9 @@ final class Listener {
     var stopping = false
     /// `stop` came while the microphone was still opening (a short press): it stops as soon as it is open.
     var stopWhenOpen = false
+    /// Which `start` this is. Opening takes a moment; a second press meanwhile put its microphone over the first
+    /// one's, and nothing could close the first any more: it heard the room until the app quit.
+    var turn = 0
 
     func start(language: String, continuous: Bool) {
         stopNow()
@@ -327,22 +330,26 @@ final class Listener {
         finished = ""
         stopping = false
         stopWhenOpen = false
+        let mine = turn
         withMicrophone { [self] in
-            Task { @MainActor in await self.choose(language) }
+            guard mine == turn else { return }
+            Task { @MainActor in await self.choose(language, mine) }
         }
     }
 
-    @MainActor func choose(_ language: String) async {
+    @MainActor func choose(_ language: String, _ mine: Int) async {
         if #available(macOS 26.0, *), SpeechTranscriber.isAvailable,
            let loc = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language)) {
             let installed = await SpeechTranscriber.installedLocales.contains { $0.identifier(.bcp47) == loc.identifier(.bcp47) }
+            guard mine == turn else { return }
             if installed {
-                do { try await startAnalyzer(loc); return } catch where isCancel(error) { return } catch { fail("failed", "SpeechTranscriber：\(error.localizedDescription)") }
+                do { try await startAnalyzer(loc, mine); return } catch where isCancel(error) { return } catch { guard mine == turn else { return }; fail("failed", "SpeechTranscriber：\(error.localizedDescription)") }
             } else {
                 download(loc)
             }
         }
-        withSpeechPermission { [self] in self.startSF(language) }
+        guard mine == turn else { return }
+        withSpeechPermission { [self] in if mine == turn { self.startSF(language) } }
     }
 
     @available(macOS 26.0, *)
@@ -362,7 +369,7 @@ final class Listener {
     }
 
     @available(macOS 26.0, *)
-    @MainActor func startAnalyzer(_ loc: Locale) async throws {
+    @MainActor func startAnalyzer(_ loc: Locale, _ mine: Int) async throws {
         let transcriber = SpeechTranscriber(locale: loc, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let (engine, inFmt) = micFormat()
@@ -386,10 +393,16 @@ final class Listener {
             }
             if err == nil && out.frameLength > 0 { cont.yield(AnalyzerInput(buffer: out)) }
         }
+        // whatever ends this turn before it is handed over closes its own microphone
+        var handedOver = false
+        defer { if !handedOver { engine.inputNode.removeTap(onBus: 0); engine.stop(); cont.finish() } }
         try await analyzer.prepareToAnalyze(in: fmt)
+        guard mine == turn else { return }
         engine.prepare()
         try engine.start()
         try await analyzer.start(inputSequence: stream)
+        guard mine == turn else { return }
+        handedOver = true
         self.engine = engine
         self.feed = { cont.finish() }
         self.running = true
@@ -400,7 +413,7 @@ final class Listener {
             do {
                 for try await r in transcriber.results {
                     let text = String(r.text.characters)
-                    await MainActor.run { self.result(text, final: r.isFinal) }
+                    await MainActor.run { if mine == self.turn { self.result(text, final: r.isFinal) } }
                 }
             } catch where isCancel(error) {
                 // stopping (or a new start) ends the stream this way: not an error
@@ -494,6 +507,7 @@ final class Listener {
         if !running { stopWhenOpen = true; return }
         guard !stopping else { return }
         stopping = true
+        let mine = turn   // a new press while this one winds down must not be ended by it
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         if let feed {
@@ -502,14 +516,14 @@ final class Listener {
             Task { @MainActor in
                 await s?()
                 _ = await self.results?.value
-                self.end()
+                if mine == self.turn { self.end() }
             }
         } else if sfRequest != nil {
             sfQuiet?.cancel()
             sfRequest?.endAudio()
             // SFSpeechRecognizer may never call back after endAudio with no speech
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                if self?.running == true { self?.finished += self?.sfLast ?? ""; self?.end() }
+                if self?.running == true, self?.turn == mine { self?.finished += self?.sfLast ?? ""; self?.end() }
             }
         } else {
             end()
@@ -529,6 +543,7 @@ final class Listener {
 
     /// Drop everything without results.
     func stopNow() {
+        turn += 1
         running = false
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()

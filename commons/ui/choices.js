@@ -98,6 +98,7 @@ window.LoreChoices = (() => {
       f.dataset.typed = "1";
       f.dispatchEvent(new Event("input"));
     };
+    let started = null;
     const start = async (e) => {
       e.preventDefault();
       if (!vEvents) {
@@ -108,12 +109,15 @@ window.LoreChoices = (() => {
       }
       vCur = { field, onFinal, base: field.value ? `${field.value.trimEnd()} ` : "" };
       b.classList.add("on");
-      try { await call("/api/voice/listen", { continuous: false, language: opts.language ?? "zh-TW" }); } catch (err) { b.classList.remove("on"); LoreShell.toast(err.message, { err: true }); }
+      started = call("/api/voice/listen", { continuous: false, language: opts.language ?? "zh-TW" });
+      try { await started; } catch (err) { b.classList.remove("on"); LoreShell.toast(err.message, { err: true }); }
     };
-    const stop = () => { if (!b.classList.contains("on")) return; b.classList.remove("on"); call("/api/voice/listen/stop", {}).catch(() => {}); };
+    const stop = () => { if (!b.classList.contains("on")) return; b.classList.remove("on"); Promise.resolve(started).catch(() => {}).then(() => call("/api/voice/listen/stop", {})).catch(() => {}); };   // a quick press: the stop never overtakes the start
     b.onpointerdown = start;
     b.onpointerup = stop;
     b.onpointerleave = stop;
+    b.onpointercancel = stop;
+    addEventListener("pagehide", () => { if (b.classList.contains("on")) navigator.sendBeacon("/api/voice/listen/stop"); });   // left while held
     return b;
   }
 

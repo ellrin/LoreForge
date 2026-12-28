@@ -157,7 +157,7 @@ window.LorePolish = (() => {
 
   function close() {
     if (!card) return;
-    if (cur?.listening) call("/api/voice/listen/stop", {}).catch(() => {});
+    if (cur?.listening) Promise.resolve(cur.started).catch(() => {}).then(() => call("/api/voice/listen/stop", {})).catch(() => {});
     events?.close(); events = null;
     card.remove(); card = null; cur = null;
     document.removeEventListener("keydown", esc, true);
@@ -240,6 +240,7 @@ window.LorePolish = (() => {
     }
     return voiceOk;
   }
+  addEventListener("pagehide", () => { if (cur?.listening) navigator.sendBeacon("/api/voice/listen/stop"); });   // left while listening
   function listenTo() {
     if (events) return;
     events = new EventSource("/api/voice/events");
@@ -264,12 +265,13 @@ window.LorePolish = (() => {
       c.base = c.input.value ? `${c.input.value.trimEnd()} ` : "";
       c.listening = true;
       c.mic.classList.add("on");
-      try { await call("/api/voice/listen", { continuous: false, language: listenLang(c.lang, c.text) }); }
+      c.started = call("/api/voice/listen", { continuous: false, language: listenLang(c.lang, c.text) });
+      try { await c.started; }
       catch (e) { c.listening = false; c.mic.classList.remove("on"); voiceOk = false; c.mic.hidden = true; LoreShell.toast(e.message, { err: true }); }
     } else if (c.listening) {
       c.listening = false;
       c.mic.classList.remove("on");
-      call("/api/voice/listen/stop", {}).catch(() => {});
+      Promise.resolve(c.started).catch(() => {}).then(() => call("/api/voice/listen/stop", {})).catch(() => {});   // never before the start
     }
   }
 

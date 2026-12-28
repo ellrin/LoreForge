@@ -89,7 +89,7 @@
     const es = new EventSource("/api/voice/events");
     const on = (name, f) => es.addEventListener(name, (e) => { try { f(JSON.parse(e.data)); } catch {} });
     // the server may already be listening (the page was reloaded meanwhile): the mic shows it
-    on("hello", (d) => { V.speaking = !!d.speaking; V.listening = !!d.listening; paintMic(); unwanted(); });
+    on("hello", (d) => { V.speaking = !!d.speaking; V.listening = !!d.listening; if (V.continuous && !V.paused && !V.listening) V.continuous = false; paintMic(); unwanted(); });   // the microphone closes when the page's stream breaks
     on("listen_started", () => { V.listening = true; paintMic(); app().setState?.("listening"); duck(); unwanted(); });
     on("partial", (d) => { if (V.listening || V.holding || V.continuous) put(d.text); });
     on("final", (d) => finalText(d.text));
@@ -169,6 +169,8 @@
   function unwanted() {
     if (V.listening && !wanted()) stopListening();
   }
+
+  addEventListener("pagehide", () => { if (V.listening || V.holding || V.continuous) navigator.sendBeacon("/api/voice/listen/stop"); });
 
   function wireMic(mic) {
     // press and hold: pointer or Space/Enter held on the button
