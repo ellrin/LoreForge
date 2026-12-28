@@ -94,25 +94,34 @@ fn mark(dir: &Path, cli: &str) -> PathBuf {
 }
 
 /// A call of a CLI: in use until it is dropped (at most `limit`, when the app dies meanwhile).
-pub struct Using(&'static str);
+/// Each call has its own file, so a short one that ends does not free the CLI under a longer one.
+pub struct Using {
+    cli: &'static str,
+    /// The folder and this call's file; `None`: no cache folder (failure changes nothing for the call).
+    at: Option<(PathBuf, PathBuf)>,
+}
 
 pub fn using(cli: &'static str, limit: Duration) -> Using {
-    note(cli, now() + limit.as_secs());
-    Using(cli)
+    match lore_home::ports::cache_dir().filter(|_| !cfg!(test)) {
+        Some(d) => using_in(&d, cli, limit),
+        None => Using { cli, at: None },
+    }
+}
+
+pub fn using_in(dir: &Path, cli: &'static str, limit: Duration) -> Using {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let own = dir.join(format!("cli-used-{cli}-{}-{n}", std::process::id()));
+    let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&own, (now() + limit.as_secs()).to_string()));
+    Using { cli, at: Some((dir.into(), own)) }
 }
 
 impl Drop for Using {
     fn drop(&mut self) {
-        note(self.0, now());
-    }
-}
-
-/// Failure changes nothing for the call.
-fn note(cli: &str, at: u64) {
-    if !cfg!(test)
-        && let Some(d) = lore_home::ports::cache_dir()
-    {
-        used_in(&d, cli, at);
+        if let Some((dir, own)) = &self.at {
+            used_in(dir, self.cli, now());
+            let _ = std::fs::remove_file(own);
+        }
     }
 }
 
@@ -120,10 +129,23 @@ pub fn used_in(dir: &Path, cli: &str, at: u64) {
     let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(mark(dir, cli), at.to_string()));
 }
 
-/// No app called `cli` in the last [`QUIET`] seconds.
+/// No app called `cli` in the last [`QUIET`] seconds, and no call is running.
 pub fn quiet(dir: &Path, cli: &str) -> bool {
-    let last = std::fs::read_to_string(mark(dir, cli)).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
-    now().saturating_sub(last) >= QUIET
+    let (last, calls) = (mark(dir, cli), format!("cli-used-{cli}-"));
+    let mut quiet = true;
+    for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        let call = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&calls));
+        if !call && p != last {
+            continue;
+        }
+        let at = std::fs::read_to_string(&p).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        if now().saturating_sub(at) < QUIET {
+            quiet = false;
+        } else if call {
+            let _ = std::fs::remove_file(&p); // of an app that died
+        }
+    }
+    quiet
 }
 
 /// Held while one app checks or updates; gone when dropped.
@@ -191,6 +213,17 @@ mod tests {
         assert!(!quiet(d.path(), "claude"), "just used");
         used_in(d.path(), "claude", now() - QUIET);
         assert!(quiet(d.path(), "claude"));
+        // two calls at once: the short one ends, the long one still holds the CLI
+        let long = using_in(d.path(), "claude", Duration::from_secs(7200));
+        drop(using_in(d.path(), "claude", Duration::from_secs(60)));
+        used_in(d.path(), "claude", now() - QUIET);
+        assert!(!quiet(d.path(), "claude") && quiet(d.path(), "codex"), "the long call still runs");
+        drop(long);
+        assert!(!quiet(d.path(), "claude"), "just used");
+        used_in(d.path(), "claude", now() - QUIET);
+        assert!(quiet(d.path(), "claude"));
+        std::fs::write(d.path().join("cli-used-claude-1-1"), (now() - QUIET).to_string()).unwrap();
+        assert!(quiet(d.path(), "claude") && !d.path().join("cli-used-claude-1-1").exists(), "of an app that died");
         let one = Lock::take(d.path());
         assert!(one.is_some() && Lock::take(d.path()).is_none());
         drop(one);

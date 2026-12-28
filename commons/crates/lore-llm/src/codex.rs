@@ -337,6 +337,7 @@ async fn run(
     let mut file = std::fs::File::create_new(dir.join("schema.json")).map_err(|_| io_error())?;
     serde_json::to_writer(&mut file, schema).map_err(|_| io_error())?;
     drop(file);
+    let _using = crate::cli_updates::using("codex", Duration::from_secs(180));
     let mut child = command(bin)
         .current_dir(&dir)
         .args(exec_args(Some(model), true))

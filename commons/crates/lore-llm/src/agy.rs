@@ -264,6 +264,7 @@ impl Agy {
         }
         let mut args = self.base_args(prompt, IMAGE_MODE);
         args.extend(IMAGE_EXTRA_ARGS.iter().map(|x| x.to_string()));
+        let _using = crate::cli_updates::using("agy", 2 * self.image_timeout);
         self.with_retry(|| {
             let bin = bin.clone();
             let args = args.clone();

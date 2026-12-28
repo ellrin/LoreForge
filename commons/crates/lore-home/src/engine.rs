@@ -144,7 +144,8 @@ struct EngineFile {
     overrides: BTreeMap<String, String>,
     purpose: BTreeMap<String, String>,
     tiers: BTreeMap<String, String>,
-    updates: BTreeMap<String, bool>,
+    /// Any value: a slip in this table must not take the model choices above with it.
+    updates: Option<toml::Value>,
 }
 
 fn clean(v: Option<String>) -> Option<String> {
@@ -207,7 +208,7 @@ impl Home {
             overrides,
             purpose: f.purpose.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| PURPOSES.contains(&k.as_str()) && named_model(v)).collect(),
             tiers: f.tiers.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| TIERS.contains(&k.as_str()) && named_model(v)).collect(),
-            updates: f.updates.into_iter().filter(|(_, on)| *on).map(|(k, _)| k).collect(),
+            updates: f.updates.as_ref().and_then(toml::Value::as_table).into_iter().flatten().filter(|(_, on)| on.as_bool() == Some(true)).map(|(k, _)| k.clone()).collect(),
         }
     }
 
@@ -532,5 +533,37 @@ mod tests {
         assert_eq!(s.claude.via, None);
         assert_eq!(s.route.into_iter().collect::<Vec<_>>(), vec![("tidy".to_string(), "local".to_string())]);
         assert_eq!(s.overrides.into_iter().collect::<Vec<_>>(), vec![("b".to_string(), "cloud".to_string())]);
+    }
+
+    #[test]
+    fn auto_update_never_touches_the_model_choices() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Home::at(d.path());
+        let f = d.path().join("private/shared/engine.toml");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let old = "[engine]\nmodel = \"q\"\n[local]\nhome = \"/models\"\n[claude]\nmodel = \"opus\"\n[key]\nurl = \"https://x/v1\"\n[tiers]\nstrong = \"claude:opus\"\n[overrides]\nlr-chat = \"local\"\n[later]\nx = 1\n";
+        std::fs::write(&f, old).unwrap();
+        let (before, table) = (home.engine_settings(), old.parse::<toml::Table>().unwrap());
+        home.set_auto_update("claude", true).unwrap();
+        let on = home.engine_settings();
+        assert!(on.updates.contains("claude"));
+        assert_eq!(EngineSettings { updates: Default::default(), ..on }, before);
+        // every other setter keeps the choice, and off leaves the rest as it was
+        home.set_claude(None, Some("sonnet")).unwrap();
+        home.set_tier("strong", Some("claude:sonnet")).unwrap();
+        home.set_override("lr-chat", None).unwrap();
+        assert!(home.engine_settings().updates.contains("claude"));
+        std::fs::write(&f, old).unwrap();
+        home.set_auto_update("claude", true).unwrap();
+        home.set_auto_update("claude", false).unwrap();
+        let mut now = std::fs::read_to_string(&f).unwrap().parse::<toml::Table>().unwrap();
+        now.remove("updates");
+        assert_eq!(now, table);
+        for bad in ["[updates]\nclaude = \"yes\"\n", "[updates]\nclaude = 1\ncodex = true\n"] {
+            std::fs::write(&f, format!("{old}{bad}")).unwrap();
+            let s = home.engine_settings();
+            assert_eq!(s.updates.contains("codex"), bad.contains("codex"));
+            assert_eq!(EngineSettings { updates: Default::default(), ..s }, before, "a slip in [updates] costs only itself");
+        }
     }
 }

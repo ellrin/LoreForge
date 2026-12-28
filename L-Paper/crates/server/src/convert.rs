@@ -466,6 +466,8 @@ pub async fn run(job: &mut Job, auth: Auth, model: &str, system: &str, instructi
         std::fs::OpenOptions::new().append(true).open(d.join("log.jsonl")).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())).map_err(|e| e.to_string())?;
     }
     c.stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::piped());
+    // it does not go through lore-llm: without this mark the CLI could update itself in the middle of a conversion
+    let using = lore_llm::cli_updates::using("claude", std::time::Duration::from_secs(2 * 3600));
     let child = c.spawn().map_err(|e| format!("無法啟動 Claude Code：{e}"))?;
     let pid = child.id().unwrap_or(0);
     RUNNING.lock().unwrap().get_or_insert_with(HashMap::new).insert(job.id.clone(), pid);
@@ -476,6 +478,7 @@ pub async fn run(job: &mut Job, auth: Auth, model: &str, system: &str, instructi
     let mut done = job.clone();
     tokio::spawn(async move {
         let out = child.wait_with_output().await;
+        drop(using);
         RUNNING.lock().unwrap().get_or_insert_with(HashMap::new).remove(&done.id);
         match out {
             Ok(o) if o.status.success() => done.status = "idle".into(),
