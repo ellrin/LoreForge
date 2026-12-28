@@ -390,10 +390,14 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
     let front = s.focus.current().map(|r| r.app);
     let same = front.is_some() && s.selection.current().map(|r| r.app) == front;
     let selection = if same { b.selection.as_ref() } else { None };
-    let (report, brief) = match crate::focus::brief(s, function, selection, &question).await {
+    let (report, mut brief) = match crate::focus::brief(s, function, selection, &question).await {
         Ok(x) => x,
         Err(r) => return crate::focus::refusal(r),
     };
+    // an app that keeps no turns: without these 「考我」 was followed by an answer L-Echo could not place
+    if brief.persona && brief.history.is_empty() {
+        brief.history = chat::same_document(&b.messages, &report.app, &report.title);
+    }
     let character = s.character(b.character.as_deref());
     let mut req = match chat::app_request(&character, &brief) {
         Ok(r) => r,

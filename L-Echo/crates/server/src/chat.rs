@@ -356,6 +356,23 @@ pub fn request(c: &Character, messages: Vec<Message>) -> LlmRequest {
     LlmRequest::chat(system_prompt(c), all).temperature(LOCAL_TEMPERATURE)
 }
 
+/// Newest turns of this conversation an app's own turn takes along.
+const SAME_DOC_TURNS: usize = 6;
+
+/// The latest earlier turns about the document in front (the last turn is the question itself).
+pub fn same_document(turns: &[Turn], app: &str, title: &str) -> Vec<lore_shell::focus::Turn> {
+    let earlier = turns.split_last().map_or(&[][..], |(_, e)| e);
+    let mut out: Vec<_> = earlier
+        .iter()
+        .rev()
+        .filter(|t| t.app.as_deref() == Some(app) && t.doc_title.as_deref().unwrap_or("") == title && !t.text.trim().is_empty())
+        .take(SAME_DOC_TURNS)
+        .map(|t| lore_shell::focus::Turn { role: t.role.clone(), text: t.text.clone() })
+        .collect();
+    out.reverse();
+    out
+}
+
 /// The request of a turn for the app in front: the app's rules (with the persona when it asks for the
 /// character), its earlier turns, then its context and the author's message. Never the brevity rule.
 pub fn app_request(c: &Character, brief: &lore_shell::focus::Brief) -> Result<LlmRequest, String> {
@@ -706,6 +723,15 @@ mod tests {
         let req = app_request(&c, &b).unwrap();
         assert!(req.messages.len() <= MAX_TURNS + 1);
         assert_eq!(req.messages[0].role, lore_llm::Role::User);
+    }
+
+    #[test]
+    fn an_app_turn_takes_along_only_what_was_said_about_this_document() {
+        let t = |role: &str, text: &str, app: &str, doc: &str| Turn { role: role.into(), text: text.into(), app: Some(app.into()), app_name: None, doc_title: Some(doc.into()) };
+        let turns = [t("user", "別堂課", "crs", "B"), t("user", "聊天", "", ""), t("user", "考我這一段", "crs", "A"), t("assistant", "為什麼要扣分？", "crs", "A"), t("user", "怕它跌倒", "crs", "A")];
+        let got: Vec<String> = same_document(&turns, "crs", "A").into_iter().map(|x| x.text).collect();
+        assert_eq!(got, ["考我這一段", "為什麼要扣分？"]);
+        assert!(same_document(&[], "crs", "A").is_empty());
     }
 
     #[test]
