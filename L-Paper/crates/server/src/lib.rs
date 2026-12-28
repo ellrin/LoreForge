@@ -4260,7 +4260,7 @@ pub fn router(paths: Paths) -> Router {
         .route("/api/claude-code/login", post(claude_code_login))
         .route("/api/compose", post(compose_paragraph))
         .merge(lore_chron::research_http::router(at.clone()))
-        .merge(research::routes().layer(axum::Extension(at.clone())))
+        .merge(research::routes().layer(book::local_cors()).layer(axum::Extension(at.clone())))
         .merge(draft::routes())
         .merge(home::routes())
         .merge(books::routes().layer(book::local_cors()))

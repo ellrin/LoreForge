@@ -111,6 +111,9 @@ async fn a_review_from_his_picks_and_the_progress_of_a_document() {
     assert_eq!((st, &job["options"]["research"]), (200, &json!(pid)), "{job}");
     let _ = post(&format!("/api/book/jobs/{}/stop", job["job"].as_str().unwrap()), json!({})).await;
     assert_eq!(post("/api/research/p_nowhere1/review", json!({})).await.0, 404);
+    // L-Reader's page asks from its own port; without this its button could never work
+    let r1 = http.request(reqwest::Method::OPTIONS, url(&format!("/api/research/{pid}/review"))).header("origin", "http://127.0.0.1:7890").header("access-control-request-method", "POST").header("access-control-request-headers", "content-type").send().await.unwrap();
+    assert_eq!((r1.status().as_u16(), r1.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap())), (200, Some("http://127.0.0.1:7890")));
 
     // a document of the research: its sections are the stage's checklist
     let doc = root.join("doc/main.tex");

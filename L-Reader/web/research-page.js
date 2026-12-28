@@ -47,7 +47,7 @@
       try { ui.set(await ui.api("PUT", "papers", { id: p.id, pick: p.pick === pick ? "found" : pick })); } catch (e) { LoreShell.toast(e.message, { err: true }); }
     };
     const fetchThem = async (ids) => {
-      const r = await ui.api("POST", "fetch", ids ? { ids } : {});
+      const r = await ui.api("POST", "fetch", { ids: ids ?? missing.map((p) => p.id) });
       for (const a of r.added) delete failed[a.id];
       for (const f of r.failed) failed[f.id] = f;
       ui.set(r.view);
@@ -55,7 +55,9 @@
       else if (r.added.length) LoreShell.toast(`${r.added.length} 篇進了書庫`);
     };
     const picked = v.papers.filter((p) => p.pick === "picked"), here = picked.filter((p) => p.reader);
-    const todo = picked.filter((p) => !p.reader && !failed[p.id]);
+    const missing = picked.filter((p) => !p.reader && !failed[p.id]);
+    // one without an open copy cannot be fetched: it kept the review behind a download that never works
+    const open = missing.filter((p) => p.pdf_url || p.arxiv), todo = open.length || here.length ? open : missing;
     const review = async () => {
       const port = await LoreLinks.ensure("pc", { onWait: () => LoreShell.toast("正在開啟 L-Paper…") });
       if (!port) throw new Error("L-Paper 沒有開啟，請開啟後再按一次");
@@ -71,7 +73,7 @@
     kept ??= new Set(v.papers.filter(test).map((p) => p.id));
     const list = v.papers.filter((p) => kept.has(p.id));
     const row = (p) => {
-      const f = failed[p.id];
+      const f = failed[p.id] ?? (p.pick === "picked" && !p.reader && here.length && !p.pdf_url && !p.arxiv ? { error: "沒有開放取用的 PDF", url: p.url } : null);
       return h("article", { class: `rp-row ${p.pick}` },
         h("button", { type: "button", class: "rp-t", "aria-expanded": String(seen.has(p.id)), onclick: () => { seen.has(p.id) ? seen.delete(p.id) : seen.add(p.id); ui.redraw(); } }, p.title),
         h("div", { class: "rp-s" }, by(p),
