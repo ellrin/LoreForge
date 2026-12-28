@@ -1290,8 +1290,10 @@ pub fn save_record_in(draft_root: &Path, name: &str, data: &[u8]) -> Result<Reco
         .collect();
     let clean = clean.trim_start_matches('.').to_string();
     let clean = if clean.is_empty() { "record.txt".to_string() } else { clean };
-    let (stem, ext) = match clean.rsplit_once('.') {
-        Some((s, e)) => (s.to_string(), format!(".{e}")),
+    // `.lore.json` stays whole: as `lab.lore-2.json` a second L-Lab export was no lab record any more
+    let whole = clean.len().checked_sub(".lore.json".len()).filter(|&n| n > 0 && clean.is_char_boundary(n) && clean[n..].eq_ignore_ascii_case(".lore.json"));
+    let (stem, ext) = match whole.or_else(|| clean.rfind('.')) {
+        Some(n) => (clean[..n].to_string(), clean[n..].to_string()),
         None => (clean.clone(), String::new()),
     };
     let mut file = clean.clone();
@@ -1633,6 +1635,8 @@ max_turns_per_group = 2
         let p = tmp("rec");
         let a = save_record(&p, "../../exp log.md", b"run 1: dice 0.70").unwrap();
         let b = save_record(&p, "exp-log.md", b"run 2").unwrap();
+        save_record(&p, "lab.lore.json", b"{}").unwrap();
+        assert_eq!(save_record(&p, "lab.lore.json", b"{ }").unwrap().file, "lab-2.lore.json");
         assert_eq!(a.file, "exp-log.md");
         assert_eq!(b.file, "exp-log-2.md");
         let text = records_text(&p, &[a, b], 1000);
