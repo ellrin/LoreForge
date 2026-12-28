@@ -20,6 +20,10 @@ header.top { display: none; }
 .ct-nav button[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); }
 
 .ct-main { overflow: auto; outline: none; }
+/* a page still being read is not an empty page */
+.ct-main:empty { display: grid; place-items: center; }
+.ct-main:empty::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 22px var(--accent); animation: ct-wait 1.2s .3s ease-in-out infinite alternate both; }
+@keyframes ct-wait { from { opacity: 0; } to { opacity: .9; } }
 .ct-page { max-width: 1180px; min-height: 100%; margin: 0 auto; padding: 48px 48px 48px 32px; box-sizing: border-box; display: flex; flex-direction: column; }
 .ct-page.wide { max-width: 1700px; }
 .ct-page.mid { justify-content: center; }
