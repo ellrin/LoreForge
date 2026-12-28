@@ -7,7 +7,7 @@
   const $ = (s, r = document) => r.querySelector(s);
 
   const state = {
-    view: "overview", // lobby | overview | workbench | experiments | datasets
+    view: "overview", // lobby | overview | experiments | datasets
     railCollapsed: false,
     userRailOverride: null,
     overview: null,
@@ -17,25 +17,15 @@
     studyDetail: null,
     datasetsData: null,
     editingNotes: false,
-    // Workbench
-    leftTab: "files", // files | git | data
-    files: [],
+    // Files and code
     openFilePath: null,
     openFileContent: "",
     fileDirty: false,
+    codeOpen: false,
     gitStatus: null,
-    terminals: [],
-    activeTermId: null,
-    showTerminal: true,
-    showAi: false, // collapsed by default for spacious code canvas; toggle via [✦ AI]
-    aiKind: "claude",
-    aiMode: "review", // readonly | review | auto_edit
-    aiCtxPlan: true,
-    aiCtxData: true,
-    aiCtxDelta: true,
-    aiHistory: [],
-    aiBusy: false,
-    aiSampleDismissed: false,
+    // Timeline block
+    timeAbout: "",
+    timeAll: false,
     // Experiments
     planOpen: true,
     recordTab: "timeline", // timeline | notes
@@ -79,6 +69,7 @@
     users: `<svg class="i" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.6-3 2.7-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="16.5" cy="9.5" r="2.3"/><path d="M16.5 14.5c2 0 3.5 1.1 4 3.5"/></svg>`,
     external: `<svg class="i" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-9 9M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`,
     chevronRight: `<svg class="i" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>`,
+    chevronUp: `<svg class="i" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>`,
     close: `<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6l-12 12"/></svg>`,
   };
 
@@ -212,13 +203,12 @@
         renderAll();
       },
       drawers: { left: "#rail", leftLabel: "研究", leftIcon: "panelLeft" },
-      save: () => { if (state.view === "workbench" && state.fileDirty) saveCurrentFile(); },
+      save: () => { page.saveCode(); },
       settingsTabs: [{ id: "connect", label: "連線", build: buildConnectTab }],
       keys: [
         { label: "切換總覽", keys: "1" },
-        { label: "切換工作台", keys: "2" },
-        { label: "切換實驗", keys: "3" },
-        { label: "切換資料", keys: "4" },
+        { label: "切換實驗", keys: "2" },
+        { label: "切換資料", keys: "3" },
       ],
     });
     window.LoreShell?.focus?.({
@@ -335,71 +325,9 @@
     return host?.work_root || "~";
   }
 
-  async function loadWorkbenchData() {
-    const study = state.studyDetail?.bundle?.study;
-    if (study && !(study.default_host_id && study.work_dir && study.work_dir.trim())) {
-      state.files = [];
-      state.gitStatus = null;
-      state.openFilePath = null;
-      state.openFileContent = "";
-      return;
-    }
-    const h = state.activeHostId;
-    if (!h) return;
-    const host = state.overview?.hosts?.find((x) => x.id === h);
-    const studyDir = (study?.work_dir || "").trim();
-    const relPath = studyDir && studyDir !== (host?.work_root || "").trim() ? studyDir : "";
-    const [files, git, terms] = await Promise.all([
-      api.ideTree(h, relPath).catch(() => []),
-      api.ideGitStatus(h, relPath).catch(() => null),
-      api.terms().catch(() => []),
-    ]);
-    state.files = Array.isArray(files) ? files : [];
-    state.gitStatus = git;
-    state.terminals = Array.isArray(terms) ? terms : [];
-    if (!state.activeTermId && terms.length) state.activeTermId = terms[0].id;
-    if (!state.openFilePath && files.length) {
-      // Match open file to active experiment (E3 -> e3_ext_val.yaml)
-      const expKey = (state.activeExpId || "").toLowerCase();
-      const matched =
-        (expKey && files.find((f) => !f.is_dir && f.path.toLowerCase().includes(expKey))) ||
-        files.find((f) => !f.is_dir && f.path.endsWith(".yaml")) ||
-        files.find((f) => !f.is_dir);
-      if (matched) await openFile(matched.path);
-    }
-  }
-
-  async function openFile(path) {
-    try {
-      const f = await api.ideRead(state.activeHostId, path);
-      state.openFilePath = f.path;
-      state.openFileContent = f.content;
-      state.fileDirty = false;
-      renderMain();
-    } catch (e) {
-      toast(e.message, true);
-    }
-  }
-
-  async function saveCurrentFile() {
-    if (!state.openFilePath) return;
-    try {
-      await api.ideWrite(state.activeHostId, state.openFilePath, state.openFileContent);
-      state.fileDirty = false;
-      toast("已存至遠端");
-      renderMain();
-    } catch (e) {
-      toast(e.message, true);
-    }
-  }
-
   async function switchView(view) {
     state.view = view;
     state.inspectExpId = null;
-    if (state.userRailOverride === null) {
-      state.railCollapsed = view === "workbench";
-    }
-    if (view === "workbench") await loadWorkbenchData();
     if (view === "datasets") state.datasetsData = await api.datasets();
     if (view === "experiments" && state.activeStudyId) {
       state.studyDetail = await api.study(state.activeStudyId);
@@ -411,6 +339,7 @@
     renderTopSlots();
     renderRail();
     renderMain();
+    page.around();
     syncStrip();
     window.LoreResearch?.redraw?.();
   }
@@ -502,7 +431,6 @@
           state.activeHostId = defH;
         }
         if (state.view === "lobby") state.view = "overview";
-        if (state.view === "workbench") await loadWorkbenchData();
         renderAll();
       };
     });
@@ -539,19 +467,31 @@
         state.openFilePath = null;
         renderTopSlots();
         renderRail();
-        if (state.view === "workbench") await loadWorkbenchData();
         renderMain();
       };
     });
   }
 
   // ── Stable View Header (.vtabs ALWAYS anchored right, never shifts!) ────
+  function hostChip() {
+    const h = state.overview.hosts.find((x) => x.id === state.activeHostId), on = state.overview.metrics.find((m) => m.host_id === state.activeHostId)?.online;
+    return `<i class="hdot${on ? "" : " off"}"></i><span>${esc(h?.name || "選主機")}</span>${ic("chevron")}`;
+  }
+
+  function hostMenu(ev) {
+    LoreShell.menu(ev.currentTarget, [
+      ...state.overview.hosts.filter((h) => h.kind !== "nas").map((h) => ({ label: h.name, current: h.id === state.activeHostId, run: () => { state.activeHostId = h.id; state.codeOpen = false; renderAll(); } })),
+      "-",
+      { label: "這台主機的 CLI…", run: () => page.clisDialog() },
+      { icon: "plus", label: "管理主機", run: () => openConnectStep("hosts") },
+    ]);
+  }
+
   function renderViewHeader() {
     const study = state.studyDetail?.bundle?.study;
     const studyName = study?.name || "L-Lab";
     const tabs = [
       { id: "overview", icon: "layout", label: "總覽" },
-      { id: "workbench", icon: "code", label: "工作台" },
       { id: "experiments", icon: "chart", label: "實驗" },
       { id: "datasets", icon: "database", label: "資料" },
     ];
@@ -561,6 +501,7 @@
           <h1 class="vhead-title">${esc(studyName)}</h1>
           ${study ? `<button type="button" class="ico tiny vhead-rename" id="vhRenameStudy" aria-label="重新命名研究" title="重新命名研究">${ic("pen")}</button>` : ""}
         </div>
+        ${study ? `<button type="button" class="meta-btn vh-host" id="vhHost" title="切換主機">${hostChip()}</button>` : ""}
         <nav class="vtabs" aria-label="檢視切換">
           ${tabs
             .map(
@@ -601,6 +542,8 @@
     main.querySelectorAll(".vtabs [data-tab]").forEach((b) => {
       b.onclick = () => switchView(b.dataset.tab);
     });
+    const vh = $("#vhHost", main);
+    if (vh) vh.onclick = hostMenu;
     const rn = $("#vhRenameStudy", main);
     if (rn) {
       rn.onclick = () => {
@@ -613,7 +556,7 @@
   function renderMain() {
     const main = $("#main");
     if (!main) return;
-    main.className = `main${state.view === "workbench" ? " wb-mode" : ""}`;
+    main.className = `main`;
     if (!state.overview) {
       main.innerHTML = `<div class="muted" style="padding:32px;">載入中…</div>`;
       return;
@@ -621,7 +564,6 @@
     if (state.view === "lobby" || (state.view === "overview" && !state.activeStudyId)) {
       renderLobby(main);
     } else if (state.view === "overview") renderOverview(main);
-    else if (state.view === "workbench") renderWorkbench(main);
     else if (state.view === "experiments") renderExperiments(main);
     else if (state.view === "datasets") renderDatasets(main);
   }
@@ -756,7 +698,7 @@
             ? `<div class="study-grid">${studyCardsHtml}</div>`
             : `<div class="lobby-empty">
                 <div class="lobby-empty-title">建立你的第一個研究</div>
-                <div class="lobby-empty-sub">集中管理研究筆記、實驗對照、跨主機資料與遠端工作台</div>
+                <div class="lobby-empty-sub">集中管理研究筆記、實驗對照、跨主機資料與遠端程式碼</div>
                 <div class="lobby-empty-acts">
                   <button type="button" class="btn primary" id="lbNewStudyEmpty">${ic("plus")}<span>建立研究</span></button>
                 </div>
@@ -810,7 +752,7 @@
         }
         state.activeHostId = hid;
         state.openFilePath = null;
-        await switchView("workbench");
+        await switchView("overview");
       };
     });
   }
@@ -830,154 +772,17 @@
 
   // ── Level 2: Study Home (100% Study-First: Progress + Living Notes + Cross-Server Data) ─
   function renderOverview(main) {
+    if (!state.studyDetail?.bundle?.study) return renderLobby(main);
+    page.renderOverview(main);
+  }
+
+  function notesHtml() {
     const ov = state.overview;
-    const detail = state.studyDetail;
-    const bundle = detail?.bundle;
-    const study = bundle?.study;
-    if (!study) {
-      renderLobby(main);
-      return;
-    }
-
-    const hasWorkspace = Boolean(study.default_host_id && study.work_dir && study.work_dir.trim());
-    const boundHostId = hasWorkspace ? study.default_host_id : null;
-    const boundHost = boundHostId ? ov.hosts.find((h) => h.id === boundHostId) : null;
-    const boundMetric = boundHost && ov.metrics.find((m) => m.host_id === boundHost.id);
-    const workDir = hasWorkspace ? study.work_dir.trim() : "";
+    const bundle = state.studyDetail.bundle, study = bundle.study;
+    const boundHost = study.default_host_id && (study.work_dir || "").trim() ? ov.hosts.find((h) => h.id === study.default_host_id) : null;
     const isRemoteHost = Boolean(boundHost && boundHost.kind !== "local_mac" && boundHost.kind !== "nas");
-
-    const dsData = state.datasetsData || { datasets: [], locations: [], hosts: ov.hosts };
-    const hostNameById = (id) => (dsData.hosts || ov.hosts).find((h) => h.id === id)?.name || id;
-    const boundDsIds = new Set(Object.values(study.dataset_bindings || {}));
-    const studyDatasets = boundDsIds.size
-      ? dsData.datasets.filter((d) => boundDsIds.has(d.id))
-      : dsData.datasets;
-    const missingOnBound = (detail.resolved_paths || []).filter((p) => !p.location);
-
-    const totalFiles = studyDatasets.reduce((sum, ds) => {
-      const locs = dsData.locations.filter((l) => l.dataset_id === ds.id);
-      const maxFiles = locs.reduce((m, l) => Math.max(m, l.file_count || 0), 0);
-      return sum + maxFiles;
-    }, 0);
-
-    const stats = detail.stats;
-    const exps = stats?.experiments || [];
     const latestPlan = bundle.plans?.[bundle.plans.length - 1] || null;
-    const syncedNames = (latestPlan?.synced_hosts || []).map(hostNameById);
-
-    const hasMissingCache = isRemoteHost && missingOnBound.length > 0;
-
-    main.innerHTML = `
-      ${renderViewHeader()}
-
-      <!-- Compact 1-Line Study Context Strip (Clear action affordance when workspace unset; omit passive 0-dataset counter) -->
-      <div class="study-meta-bar">
-        <div class="study-meta-pills">
-          <button type="button" class="meta-btn${hasWorkspace ? "" : " action"}" id="stEditBind" title="${hasWorkspace ? "切換運算主機與工作資料夾" : "連上主機並選擇工作資料夾"}">
-            ${
-              hasWorkspace
-                ? `<i class="hdot${boundMetric?.online ? "" : " off"}"></i>
-                   <span>${esc(boundHost?.name || "主機")}</span>
-                   <span class="mono faint">${esc(workDir)}</span>
-                   ${ic("pen")}`
-                : `${ic("folder")}<span>設定工作區</span>`
-            }
-          </button>
-          ${
-            studyDatasets.length
-              ? `<button type="button" class="meta-btn" id="stGoData" title="檢視與管理本研究跨主機資料來源">
-                   ${ic("database")}
-                   <span>${studyDatasets.length} 份資料集${totalFiles ? ` · ${totalFiles.toLocaleString()} 檔` : ""}</span>
-                 </button>`
-              : ""
-          }
-        </div>
-      </div>
-
-      <!-- 01 Experiment Progress (Study Hero!) -->
-      <section class="blk accent-top">
-        <div class="blk-head">
-          <span class="blk-label"><span class="n">01</span><span>實驗進度</span></span>
-          ${
-            exps.length
-              ? `<div class="blk-acts">
-                  <button type="button" class="ghost" id="ovGoExp">完整對照 ›</button>
-                  <button type="button" class="btn small${hasMissingCache || state.editingNotes ? "" : " primary"}" id="ovNewExp">${ic("plus")}<span>新實驗</span></button>
-                </div>`
-              : ""
-          }
-        </div>
-        ${
-          exps.length
-            ? `<div class="lineage-strip">
-          ${exps
-            .map((e, idx) => {
-              const expObj = bundle.experiments.find((x) => x.id === e.exp_id);
-              const pMetric = (expObj?.primary_metric || "").trim() || Object.keys(e.metrics || {})[0] || "";
-              const secEntry = Object.entries(e.metrics || {}).find(([k]) => k !== pMetric);
-              const isPending = e.done_run_count === 0;
-              const isBase = e.exp_id === stats?.baseline_exp_id;
-              const isBest = !isPending && e.vs_baseline?.significant_005;
-              const dotCol = isPending ? "plan" : isBase ? "" : "done";
-              return `
-                ${
-                  idx > 0
-                    ? `<div class="lin-conn" aria-hidden="true">
-                        <svg viewBox="0 0 36 20">
-                          <line x1="2" y1="10" x2="28" y2="10" stroke="currentColor" stroke-width="1.8" ${isPending ? 'stroke-dasharray="4 3"' : ""}/>
-                          <polyline points="22,5 29,10 22,15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
-                      </div>`
-                    : ""
-                }
-                <button type="button" class="reticle-tile lin-step${isBest ? " best" : ""}" data-lin-exp="${esc(e.exp_id)}" data-lin-pending="${isPending ? "1" : ""}">
-                  <div class="lin-top">
-                    <span class="lin-id"><i class="lin-dot ${dotCol}"></i>${esc(e.exp_id)}</span>
-                    ${
-                      e.vs_baseline
-                        ? `<span class="pill ok">${esc(e.vs_baseline.formatted_delta)}</span>`
-                        : isBase
-                          ? `<span class="pill plain">基準</span>`
-                          : expObj?.runs.some((r) => r.status === "running")
-                            ? `<span class="pill ok">執行中</span>`
-                            : `<span class="pill warn">${expObj?.runs.at(-1)?.status === "failed" ? "失敗" : missingOnBound.length > 0 ? "待同步" : "待執行"}</span>`
-                    }
-                  </div>
-                  <div class="lin-title">${esc(e.title)}</div>
-                  <div class="lin-metrics">
-                    ${
-                      isPending
-                        ? `<span style="font-size:13px;color:var(--accent-text);font-family:var(--sans);font-weight:600;display:inline-flex;align-items:center;gap:5px;">${ic("code")}<span>開啟 ${esc(e.exp_id)} 設定檔 ›</span></span>`
-                        : `${pMetric ? `<span class="lin-sub">${esc(pMetric)}</span>` : ""}<span class="lin-val">${esc(e.primary_display.split("±")[0].trim())}</span>
-                           ${secEntry ? `<span class="lin-sub">${esc(secEntry[0])} ${esc(formatMetricValue(secEntry[1].mean, secEntry[0], pMetric, expObj?.primary_unit || ""))}</span>` : ""}`
-                    }
-                  </div>
-                </button>`;
-            })
-            .join("")}
-        </div>`
-            : `<div class="blk-empty">
-                <div class="blk-empty-sub">尚未建立實驗組，從第一組基準實驗開始記錄</div>
-                <button type="button" class="btn primary" id="ovStartFirst">${ic(hasWorkspace ? "play" : "plus")}<span>${hasWorkspace ? "建立 E1 並進工作台" : "建立首組實驗 (E1)"}</span></button>
-              </div>`
-        }
-      </section>
-
-      <!-- 02 Single-Source Living Study Notes (Local Offline + Optional Remote L-LAB-NOTES.md Sync!) -->
-      <section class="blk">
-        <div class="blk-head">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="blk-label"><span class="n">02</span><span>研究筆記</span></span>
-            ${latestPlan ? `<span class="pill plain mono">v${latestPlan.version}</span>` : ""}
-            ${syncedNames.length ? `<span class="pill ok" title="遠端同步檔：${esc(workDir)}/L-LAB-NOTES.md">已同步至 ${esc(syncedNames.join("、"))}</span>` : `<span class="pill plain">本機 Git 備份</span>`}
-          </div>
-          ${
-            !state.editingNotes
-              ? `<button type="button" class="btn small" id="stEditNotes">${ic("pen")}<span>${latestPlan ? "編輯筆記" : "開始記筆記"}</span></button>`
-              : ""
-          }
-        </div>
-        ${
+    return `${
           state.editingNotes
             ? `<div class="notes-editor-wrap">
                 <textarea class="notes-area" id="noteMdIn" placeholder="# 研究方向與筆記&#10;&#10;## 研究假說與模型&#10;- &#10;&#10;## 資料與觀察&#10;- ">${esc(
@@ -1002,82 +807,14 @@
               : study.summary
                 ? `<div class="notes-hyp" style="margin-bottom:0;">${esc(study.summary)}</div>`
                 : `<button type="button" class="notes-empty-btn" id="stEmptyNotes">${ic("pen")}<span>記錄研究方向、模型設定、資料筆數與實驗觀察（本機離線可改）</span></button>`
-        }
-      </section>
+        }`;
+  }
 
-      <!-- 03 Cross-Server Study Dataset Inventory -->
-      <section class="blk">
-        <div class="blk-head">
-          <span class="blk-label"><span class="n">03</span><span>資料集</span></span>
-          ${
-            studyDatasets.length
-              ? `<div class="blk-acts">
-                   <button type="button" class="ghost" id="stManageDs">管理與同步 ›</button>
-                   <button type="button" class="btn small" id="stAddDs">${ic("plus")}<span>新增資料集</span></button>
-                 </div>`
-              : ""
-          }
-        </div>
-        ${
-          studyDatasets.length
-            ? `<table class="lab-table">
-                <thead>
-                  <tr>
-                    <th>資料集</th>
-                    <th>變數</th>
-                    <th>規模</th>
-                    <th>存放主機</th>
-                    <th>${esc(boundHost?.name || "主機")}狀態</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${studyDatasets
-                    .map((ds) => {
-                      const locs = dsData.locations.filter((l) => l.dataset_id === ds.id);
-                      const rep = locs.find((l) => l.file_count) || locs[0];
-                      const onBound = locs.some((l) => l.host_id === boundHost?.id);
-                      const hostTags = locs
-                        .map((l) => {
-                          const roleTag = l.role === "archive" ? " · 唯讀" : l.role === "hot_cache" ? " · 快取" : l.role === "dev_subset" ? " · 小樣本" : "";
-                          return `<span class="host-loc-chip" title="${esc(l.path)}">${esc(hostNameById(l.host_id))}${roleTag}</span>`;
-                        })
-                        .join("");
-                      return `
-                        <tr>
-                          <td><strong>${esc(ds.name)}</strong> <span class="faint mono" style="font-size:11.5px;">${esc(ds.version || "")}</span></td>
-                          <td><button type="button" class="pill plain mono" data-copy-env="${esc(ds.default_env_var)}" title="點擊複製環境變數">$${esc(ds.default_env_var)}</button></td>
-                          <td class="mono" style="white-space:nowrap;">${rep?.file_count ? `${rep.file_count.toLocaleString()} 檔 · ` : ""}${rep ? fmtBytes(rep.bytes) : "—"}</td>
-                          <td><div class="host-pills">${hostTags || `<span class="faint">尚未登記路徑</span>`}</div></td>
-                          <td style="text-align:right;white-space:nowrap;">
-                            ${
-                              !isRemoteHost || onBound
-                                ? `<span class="pill ok">✓ 就緒</span>`
-                                : `<button type="button" class="btn small${state.editingNotes ? "" : " primary"}" data-go-ds-sync="1" title="前往資料分頁將此資料集同步至 ${esc(boundHost.name)}">${ic("syncArrows")}<span>同步資料</span></button>`
-                            }
-                          </td>
-                        </tr>`;
-                    })
-                    .join("")}
-                </tbody>
-              </table>`
-            : `<div class="blk-empty">
-                <div class="blk-empty-sub">尚未登記資料集，支援跨伺服器、NAS 與本機路徑</div>
-                <button type="button" class="btn" id="stEmptyDs">${ic("plus")}<span>新增資料集</span></button>
-              </div>`
-        }
-      </section>`;
-
-    wireViewHeader(main);
-    $("#stEditBind", main).onclick = () => showEditStudyBindingDialog(study);
-    const stGoData = $("#stGoData", main);
-    if (stGoData) stGoData.onclick = () => switchView("datasets");
-    const stManageDs = $("#stManageDs", main);
-    if (stManageDs) stManageDs.onclick = () => switchView("datasets");
-    const stAddDs = $("#stAddDs", main);
-    if (stAddDs) stAddDs.onclick = showRegisterDatasetDialog;
-    const emptyDs = $("#stEmptyDs", main);
-    if (emptyDs) emptyDs.onclick = showRegisterDatasetDialog;
-
+  function wireNotes(main) {
+    const ov = state.overview;
+    const bundle = state.studyDetail.bundle, study = bundle.study;
+    const boundHost = study.default_host_id && (study.work_dir || "").trim() ? ov.hosts.find((h) => h.id === study.default_host_id) : null;
+    const latestPlan = bundle.plans?.[bundle.plans.length - 1] || null;
     const editNotesBtn = $("#stEditNotes", main);
     if (editNotesBtn) editNotesBtn.onclick = () => { state.editingNotes = true; renderMain(); };
     const emptyNotesBtn = $("#stEmptyNotes", main);
@@ -1111,37 +848,6 @@
     if (btnLocal) btnLocal.onclick = () => saveNotes(null);
     const btnSync = $("#noteSaveSync", main);
     if (btnSync) btnSync.onclick = () => saveNotes(boundHost?.id);
-
-    const ovNewExp = $("#ovNewExp", main);
-    if (ovNewExp) ovNewExp.onclick = showNewExperimentDialog;
-    const ovStartFirst = $("#ovStartFirst", main);
-    if (ovStartFirst) ovStartFirst.onclick = showNewExperimentDialog;
-    const goExp = $("#ovGoExp", main);
-    if (goExp) goExp.onclick = () => switchView("experiments");
-
-    main.querySelectorAll("[data-copy-env]").forEach((b) => {
-      b.onclick = () => {
-        navigator.clipboard?.writeText(b.dataset.copyEnv).catch(() => {});
-        toast(`已複製 $${b.dataset.copyEnv}`);
-      };
-    });
-    main.querySelectorAll("[data-go-ds-sync]").forEach((b) => {
-      b.onclick = () => switchView("datasets");
-    });
-    main.querySelectorAll("[data-lin-exp]").forEach((btn) => {
-      btn.onclick = async () => {
-        const eid = btn.dataset.linExp;
-        if (btn.dataset.linPending === "1") {
-          state.activeExpId = eid;
-          state.openFilePath = null;
-          await switchView("workbench");
-        } else {
-          state.inspectExpId = eid;
-          state.view = "experiments";
-          renderAll();
-        }
-      };
-    });
   }
 
   // Reusable Point-and-Click Remote/Local Folder Browser (ZERO manual path typing!)
@@ -1431,10 +1137,6 @@
             state.activeHostId = fb.pick.hostId;
             state.openFilePath = null;
             await loadAll();
-            if (state.view === "workbench") {
-              await loadWorkbenchData();
-              renderMain();
-            }
             toast(`已設定工作區：${fb.pick.path}`);
             dlg.close();
           };
@@ -1481,529 +1183,54 @@
   }
 
   // ── View 2: Workbench (Spacious IDE + Workspace Guard + Explicit 終端/AI) ──────
-  function renderWorkbench(main) {
-    const ov = state.overview;
-    const study = state.studyDetail?.bundle?.study;
-    const hasWorkspace = !study || Boolean(study.default_host_id && study.work_dir && study.work_dir.trim());
+  // The load of the active host's GPUs, small.
+  function gpuStrip() {
+    const metric = state.overview.metrics.find((m) => m.host_id === state.activeHostId);
+    return (metric?.gpus || []).map((g, i) => {
+      const u = Math.round(g.util_pct || 0);
+      return `<span class="gpu-mini-item" title="${esc(g.name)} · ${g.vram_used_gb.toFixed(1)}/${g.vram_total_gb.toFixed(0)} GB${g.temp_c ? ` · ${g.temp_c}°C` : ""}"><span>GPU${i}</span><span class="gpu-mini-bar${u >= 70 ? " hot" : ""}"><i style="width:${u}%"></i></span><span>${u}%</span></span>`;
+    }).join("");
+  }
 
-    if (study && !hasWorkspace) {
-      main.innerHTML = `
-        ${renderViewHeader()}
-        <div class="wb-gate">
-          <div class="wb-gate-ico">${ic("folder")}</div>
-          <div class="wb-gate-title">尚未設定工作區</div>
-          <div class="wb-gate-sub">選擇主機與工作資料夾後，即可在該主機瀏覽、編輯與新增檔案</div>
-          <button type="button" class="btn primary" id="wbSetWsBtn">${ic("folder")}<span>選擇主機與資料夾</span></button>
-        </div>`;
-      wireViewHeader(main);
-      $("#wbSetWsBtn", main).onclick = () => showEditStudyBindingDialog(study);
-      return;
-    }
-
-    const host = ov.hosts.find((h) => h.id === state.activeHostId);
-    const metric = ov.metrics.find((m) => m.host_id === state.activeHostId);
-    const exps = state.studyDetail?.bundle?.experiments || [];
-    const curExp = exps.find((e) => e.id === state.activeExpId) || exps[exps.length - 1];
-    const activeTerm = state.terminals.find((t) => t.id === state.activeTermId) || state.terminals[0];
-    const resolvedPaths = state.studyDetail?.resolved_paths || [];
-
-    const lineCount = Math.max(1, (state.openFileContent || "").split("\n").length);
-    const gutterNums = Array.from({ length: lineCount }, (_, i) => i + 1).join("\n");
-    const hlHtml = highlightCode(state.openFileContent, state.openFilePath);
-    const missingPaths = resolvedPaths.filter((p) => !p.location);
-
-    const gpuMiniHtml = (metric?.gpus || [])
-      .map((g, i) => {
-        const u = Math.round(g.util_pct || 0);
-        return `
-          <span class="gpu-mini-item" title="${esc(g.name)} · ${g.vram_used_gb.toFixed(1)}/${g.vram_total_gb.toFixed(0)} GB${g.temp_c ? ` · ${g.temp_c}°C` : ""}">
-            <span>GPU${i}</span>
-            <span class="gpu-mini-bar${u >= 70 ? " hot" : ""}"><i style="width:${u}%"></i></span>
-            <span>${u}%</span>
-          </span>`;
-      })
-      .join("");
-
-    const aiSendLabel = "送出";
-
-    const expShort = curExp ? curExp.id : "新實驗";
-    const launchText = curExp
-      ? curExp.status === "done"
-        ? `啟動 E${exps.length + 1}`
-        : `啟動 ${curExp.id}`
-      : "啟動";
-
-    const showSampleAi = Boolean(state.overview?.mock_mode && !state.aiHistory.length && !state.aiSampleDismissed);
-    const sampleAiBlock = showSampleAi
-      ? `<div class="ai-msg">
-            <div style="font-weight:600;font-size:12.5px;margin-bottom:2px;">補上外部評測輸出</div>
-            <div class="faint mono" style="font-size:11.5px;margin-bottom:6px;">${esc(state.openFilePath || "configs/e3_ext_val.yaml")}</div>
-            <div class="diff-box">${formatDiffHtml("checkpoint: runs/E2/best.pt\ndataset_env: DATA_EXT_VAL\n+save_json: runs/E3/metrics.json")}</div>
-            <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
-              <button type="button" class="btn small" id="aiSampleDismiss">放棄</button>
-              <button type="button" class="btn small accent2" id="aiSampleApply">${ic("check")}<span>套用</span></button>
-            </div>
-          </div>`
-      : "";
-
-    main.innerHTML = `
-      ${renderViewHeader()}
-
-      <div class="wb-bar">
-        <div class="wb-meta">
-          <button type="button" class="meta-btn" id="wbHostPicker" title="切換工作台連線主機" style="height:28px;">
-            <i class="hdot${metric?.online ? "" : " off"}"></i>
-            <span>${esc(host?.name || "這台 Mac")}</span>
-            ${ic("chevron")}
-          </button>
-          <button type="button" class="wb-path" id="wbChangeDir" title="點擊切換工作資料夾" style="background:none;border:0;cursor:pointer;">${ic("folder")}<span>${esc(activeWorkDir())}</span></button>
-          ${
-            state.gitStatus?.is_repo
-              ? `<span class="pill plain mono">${ic("branch")}${esc(state.gitStatus.branch)}</span>`
-              : ""
-          }
-          <button type="button" class="exp-bind-btn" id="wbExpPicker" title="切換目前修改與啟動對應的實驗組">
-            ${ic("flask")}<span>${esc(expShort)}</span>${ic("chevron")}
-          </button>
-          ${
-            missingPaths.length
-              ? `<button type="button" class="preflight-warn" id="wbMissingCache" title="此主機尚未同步資料集，點擊前往同步">⚠ 缺 $${esc(missingPaths[0].dataset.default_env_var)}</button>`
-              : ""
-          }
-        </div>
-
-        <div class="wb-acts">
-          <button type="button" class="btn small${state.showTerminal ? " toggle-on" : ""}" id="wbToggleTerm" aria-pressed="${state.showTerminal}">${ic("term")}<span>終端</span></button>
-          <button type="button" class="btn small${state.showAi ? " toggle-on" : ""}" id="wbToggleAi" aria-pressed="${state.showAi}">${ic("spark")}<span>AI</span></button>
-          <span class="vsep"></span>
-          ${
-            missingPaths.length
-              ? `<button type="button" class="btn primary" id="wbCacheFirstBtn" title="先同步資料至目前主機">${ic("syncArrows")}<span>同步資料</span></button>
-                 <button type="button" class="btn small" id="wbLaunchBtn" title="開啟啟動前確認（選擇 GPU 與獨立輸出目錄）">${ic("play")}<span>${esc(launchText)}</span></button>`
-              : `<button type="button" class="btn primary" id="wbLaunchBtn" title="開啟啟動前確認（選擇 GPU 與獨立輸出目錄）">${ic("play")}<span>${esc(launchText)}</span></button>`
-          }
-        </div>
-      </div>
-
-      <div class="wb-grid${state.showAi ? (window.innerWidth <= 1180 ? " force-ai" : "") : " no-ai"}">
-        <!-- Left Explorer -->
-        <aside class="wb-pane">
-          <div class="pane-tabs">
-            <button type="button" class="pane-tab${state.leftTab === "files" ? " on" : ""}" data-ltab="files">${ic("file")}<span>檔案</span></button>
-            <button type="button" class="pane-tab${state.leftTab === "git" ? " on" : ""}" data-ltab="git">${ic("branch")}<span>版本</span></button>
-            <button type="button" class="pane-tab${state.leftTab === "data" ? " on" : ""}" data-ltab="data">${ic("database")}<span>變數</span></button>
-          </div>
-          <div class="pane-scroll">
-            ${
-              state.leftTab === "files"
-                ? `<button type="button" class="file-row" id="wbNewFileBtn" style="color:var(--accent-2-text);font-weight:600;margin-bottom:4px;">${ic("plus")}<span>新增檔案</span></button>` +
-                  (state.files
-                    .map(
-                      (f) => `
-                  <button type="button" class="file-row${f.path === state.openFilePath ? " on" : ""}" data-file="${esc(f.path)}" title="${esc(f.path)}">
-                    ${ic(f.is_dir ? "folder" : "file")}<span>${esc(f.name)}</span>
-                  </button>`,
-                    )
-                    .join("") || `<div class="muted" style="padding:8px 10px;font-size:12.5px;">空目錄</div>`)
-                : state.leftTab === "git"
-                  ? renderGitTab()
-                  : renderDataTab(resolvedPaths)
-            }
-          </div>
-        </aside>
-
-        <!-- Center Editor + Terminal -->
-        <section class="wb-center">
-          <div class="editor-card">
-            <div class="bar-hd">
-              <span class="bar-title mono">${ic("file")}<span>${esc(state.openFilePath || "選擇檔案")}</span></span>
-              <span style="display:inline-flex;align-items:center;gap:10px;">
-                ${
-                  state.fileDirty
-                    ? `<button type="button" class="btn small" id="wbSaveBtn">${ic("save")}<span>存至遠端</span></button>`
-                    : `<span class="sync-pill">已存至遠端</span>`
-                }
-                <span class="faint mono" style="font-size:11.5px;">${lineCount} 行</span>
-              </span>
-            </div>
-            <div class="editor-body">
-              <pre class="line-gutter" id="lineGutter" aria-hidden="true">${gutterNums}</pre>
-              <div class="code-stage">
-                <pre class="code-hl" id="codeHl" aria-hidden="true">${hlHtml}\n</pre>
-                <textarea class="code-area" id="codeEditor" spellcheck="false">${esc(state.openFileContent)}</textarea>
-              </div>
-            </div>
-          </div>
-
-          ${
-            state.showTerminal
-              ? `
-          <div class="term-card">
-            <div class="bar-hd">
-              <span class="bar-title">
-                <span class="mono" style="color:var(--accent-2-text);font-weight:700;">&gt;_</span>
-                <span>終端</span>
-                ${
-                  activeTerm?.tmux_session
-                    ? `<span class="pill ok" title="tmux: ${esc(activeTerm.tmux_session)} · 斷網或關閉視窗不中斷">${ic("shield")}tmux 常駐</span>`
-                    : ""
-                }
-              </span>
-              <div class="gpu-mini-strip">
-                ${gpuMiniHtml}
-                <button type="button" class="btn small" id="termTmuxBtn" title="切換背景 tmux 終端（共 ${metric?.active_tmux?.length || 0} 個）">${ic("term")}<span>${esc(activeTerm?.tmux_session || "終端")}</span>${ic("chevron")}</button>
-              </div>
-            </div>
-            <div class="term-output" id="termOutput">${esc((activeTerm?.lines || []).join("\n"))}</div>
-            <form class="term-input-row" id="termForm">
-              <span class="mono faint">$</span>
-              <input class="term-input" id="termInput" placeholder="輸入指令...">
-              <button type="submit" class="btn small">執行</button>
-            </form>
-          </div>`
-              : ""
-          }
-        </section>
-
-        <!-- Right AI Drawer (ONLY opened when toggled via [✦ AI], cyan secondary CTA!) -->
-        ${
-          state.showAi
-            ? `
-        <aside class="wb-pane">
-          <div class="bar-hd">
-            <span class="bar-title">${ic("spark")}<span>AI</span></span>
-            <button type="button" class="ghost" id="aiModelPick" style="height:24px;padding:0 6px;font-size:12px;">
-              <span>${state.aiKind === "claude" ? "Claude Code" : state.aiKind === "codex" ? "Codex" : "Antigravity"}</span>
-              ${ic("chevron")}
-            </button>
-          </div>
-          <div class="ai-bar">
-            <div class="seg" style="width:100%;" id="aiModeSeg">
-              <button type="button" data-mode="readonly" aria-pressed="${state.aiMode === "readonly"}" style="flex:1;" title="只分析不改檔">唯讀</button>
-              <button type="button" data-mode="review" aria-pressed="${state.aiMode === "review"}" style="flex:1;" title="修改前先預覽差異再確認">先預覽</button>
-              <button type="button" data-mode="auto_edit" aria-pressed="${state.aiMode === "auto_edit"}" style="flex:1;" title="直接修改檔案，不啟動訓練">直接改</button>
-            </div>
-          </div>
-          <div class="ai-ctx-row">
-            <span class="faint" style="font-size:11.5px;margin-right:2px;">參考</span>
-            <button type="button" class="ctx-chip${state.aiCtxPlan ? " on" : ""}" data-ctx="plan">${state.aiCtxPlan ? "✓ " : ""}筆記</button>
-            <button type="button" class="ctx-chip${state.aiCtxData ? " on" : ""}" data-ctx="data">${state.aiCtxData ? "✓ " : ""}資料</button>
-            <button type="button" class="ctx-chip${state.aiCtxDelta ? " on" : ""}" data-ctx="delta">${state.aiCtxDelta ? "✓ " : ""}實驗</button>
-          </div>
-          <div class="ai-feed" id="aiFeed">
-            ${
-              state.aiHistory.length
-                ? state.aiHistory
-                    .map(
-                      (item, idx) => `
-                  <div class="ai-msg">
-                    <div style="font-weight:600;margin-bottom:4px;">${esc(item.prompt)}</div>
-                    <div class="muted" style="font-size:12.5px;margin-bottom:6px;">${esc(item.res.summary)}</div>
-                    ${
-                      item.res.diff_preview
-                        ? `<div class="diff-box">${formatDiffHtml(item.res.diff_preview)}</div>
-                           <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
-                             <button type="button" class="btn small" data-dismiss-ai="${idx}">放棄</button>
-                             <button type="button" class="btn small accent2" data-commit-ai="1">${ic("check")}<span>套用快照</span></button>
-                           </div>`
-                        : ""
-                    }
-                  </div>`,
-                    )
-                    .join("")
-                : `${sampleAiBlock}
-                  <div class="ai-prompts">
-                    <button type="button" class="ai-suggest" data-q="檢查目前遠端資料夾的檔案結構與資料筆數，整理成摘要讓我記進研究筆記">統計遠端資料筆數與結構</button>
-                    ${showSampleAi ? "" : `<button type="button" class="ai-suggest" data-q="補上外部資料集 DATA_EXT_VAL 的推論輸出 JSON">補上外部評測輸出</button>`}
-                    ${
-                      (state.openFilePath || "").includes("e3")
-                        ? `<button type="button" class="ai-suggest" data-q="確認僅唯讀載入 E2 權重並獨立輸出至 runs/E3">確認不覆蓋 E2 權重</button>`
-                        : `<button type="button" class="ai-suggest" data-q="檢查這份設定檔的資料路徑與隨機種子">檢查路徑與種子</button>`
-                    }
-                  </div>`
-            }
-          </div>
-          <form class="ai-compose" id="aiForm">
-            <textarea id="aiInput" placeholder="輸入提問或修改需求..."></textarea>
-            <div class="ai-compose-foot">
-              <span class="faint mono" style="font-size:11px;display:inline-flex;align-items:center;gap:4px;">${ic("file")}${esc(state.openFilePath || "")}</span>
-              <button type="submit" class="btn small accent2" ${state.aiBusy ? "disabled" : ""}>${ic("send")}<span>${state.aiBusy ? "執行中" : aiSendLabel}</span></button>
-            </div>
-          </form>
-        </aside>`
-            : ""
-        }
-      </div>`;
-
-    wireViewHeader(main);
-
-    const wbDirBtn = $("#wbChangeDir", main);
-    if (wbDirBtn && study) wbDirBtn.onclick = () => showEditStudyBindingDialog(study);
-
-    const newFileBtn = $("#wbNewFileBtn", main);
-    if (newFileBtn) {
-      newFileBtn.onclick = () => {
-        LoreShell.form({
-          title: "新增檔案",
-          build(body) {
-            body.innerHTML = `<div class="f-row" style="margin-bottom:0;"><label>檔案名稱（將建立於 ${esc(activeWorkDir())}）</label><input class="f-in mono" id="nfPath" placeholder="例如：train_e1.py 或 configs/e1.yaml"></div>`;
+  function newFileDialog(done) {
+    LoreShell.form({
+      title: "新增檔案",
+      build(body) {
+        body.innerHTML = `<div class="f-row" style="margin-bottom:0;"><label>檔案名稱（將建立於 ${esc(activeWorkDir())}）</label><input class="f-in mono" id="nfPath" placeholder="例如：train_e1.py 或 configs/e1.yaml"></div>`;
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "建立",
+          primary: true,
+          run: async (_dlg, body) => {
+            const rel = $("#nfPath", body).value.trim().replace(/^\/+/, "");
+            if (!rel) { toast("請輸入檔案名稱", true); return false; }
+            const base = activeWorkDir().replace(/\/+$/, "");
+            const full = base ? `${base}/${rel}` : rel;
+            await api.ideWrite(state.activeHostId, full, "");
+            await done?.();
+            await page.openCode(full);
+            toast(`已建立 ${rel}`);
           },
-          actions: [
-            { label: "取消" },
-            {
-              label: "建立",
-              primary: true,
-              run: async (_dlg, body) => {
-                const rel = $("#nfPath", body).value.trim().replace(/^\/+/, "");
-                if (!rel) { toast("請輸入檔案名稱", true); return false; }
-                const base = activeWorkDir().replace(/\/+$/, "");
-                const full = base ? `${base}/${rel}` : rel;
-                await api.ideWrite(state.activeHostId, full, "");
-                await loadWorkbenchData();
-                await openFile(full);
-                toast(`已建立 ${rel}`);
-              },
-            },
-          ],
-        });
-      };
-    }
-
-    const wbHostBtn = $("#wbHostPicker", main);
-    if (wbHostBtn) {
-      wbHostBtn.onclick = (ev) => {
-        const items = ov.hosts
-          .filter((h) => h.kind !== "nas")
-          .map((h) => {
-            const m = ov.metrics.find((x) => x.host_id === h.id);
-            return {
-              icon: h.kind === "local_mac" ? "code" : "layers",
-              label: `${h.name}${m?.gpus?.length ? ` · ${m.gpus.length} GPU` : ""}`,
-              current: h.id === state.activeHostId,
-              run: async () => {
-                state.activeHostId = h.id;
-                state.openFilePath = null;
-                await loadWorkbenchData();
-                renderAll();
-              },
-            };
-          });
-        items.push("-", { icon: "plus", label: "管理主機", run: () => openConnectStep("hosts") });
-        LoreShell.menu(ev.currentTarget, items);
-      };
-    }
-
-    $("#wbExpPicker", main).onclick = (ev) => {
-      const items = exps.map((e) => ({
-        icon: e.status === "done" ? "check" : "target",
-        label: `${e.id} · ${e.title}${e.status === "done" ? " · 已完成" : ""}`,
-        current: e.id === state.activeExpId,
-        run: async () => {
-          state.activeExpId = e.id;
-          state.openFilePath = null;
-          if (e.status === "done") toast(`${e.id} 已完成，啟動時將延伸新組 E${exps.length + 1}`);
-          await loadWorkbenchData();
-          renderMain();
         },
-      }));
-      items.push("-", { icon: "plus", label: "新實驗", run: showNewExperimentDialog });
-      LoreShell.menu(ev.currentTarget, items);
+      ],
+    });
+  }
+
+  // Always the study's own folder: with an empty path the server took the host's root, and a snapshot
+  // or a push went to another project.
+  function wireGit(box, dir) {
+    const again = async () => { state.gitStatus = await api.ideGitStatus(state.activeHostId, dir).catch(() => null); page.paintTree(); };
+    $("#gitCommitBtn", box).onclick = async () => {
+      const msg = $("#gitMsgIn", box).value.trim();
+      if (!msg) return toast("請輸入快照說明", true);
+      try { toast((await api.ideGitCommit(state.activeHostId, dir, msg)).message); again(); } catch (e) { toast(e.message, true); }
     };
-
-    const missBtn = $("#wbMissingCache", main);
-    if (missBtn) missBtn.onclick = () => switchView("datasets");
-    const cacheFirstBtn = $("#wbCacheFirstBtn", main);
-    if (cacheFirstBtn) cacheFirstBtn.onclick = () => switchView("datasets");
-
-    const saveBtn = $("#wbSaveBtn", main);
-    if (saveBtn) saveBtn.onclick = saveCurrentFile;
-    $("#wbToggleTerm", main).onclick = () => { state.showTerminal = !state.showTerminal; renderMain(); };
-    $("#wbToggleAi", main).onclick = () => { state.showAi = !state.showAi; renderMain(); };
-    $("#wbLaunchBtn", main).onclick = () => showLaunchDialog();
-
-    main.querySelectorAll("[data-ltab]").forEach((b) => {
-      b.onclick = () => { state.leftTab = b.dataset.ltab; renderMain(); };
-    });
-    main.querySelectorAll("[data-file]").forEach((b) => {
-      b.onclick = () => openFile(b.dataset.file);
-    });
-
-    const ed = $("#codeEditor", main);
-    const hl = $("#codeHl", main);
-    const gut = $("#lineGutter", main);
-    if (ed) {
-      ed.oninput = () => {
-        state.openFileContent = ed.value;
-        const wasDirty = state.fileDirty;
-        state.fileDirty = true;
-        hl.innerHTML = highlightCode(ed.value, state.openFilePath) + "\n";
-        const lc = Math.max(1, ed.value.split("\n").length);
-        gut.textContent = Array.from({ length: lc }, (_, i) => i + 1).join("\n");
-        if (!wasDirty) renderMain();
-      };
-      ed.onscroll = () => {
-        hl.scrollTop = ed.scrollTop;
-        hl.scrollLeft = ed.scrollLeft;
-        gut.scrollTop = ed.scrollTop;
-      };
-    }
-
-    const tf = $("#termForm", main);
-    if (tf) {
-      const execCmd = async (cmd) => {
-        if (!cmd.trim()) return;
-        try {
-          let tid = state.activeTermId;
-          if (!tid) {
-            const c = await api.createTerm(state.activeHostId, host?.work_root || "");
-            state.terminals.push(c);
-            tid = c.id;
-            state.activeTermId = tid;
-          }
-          const up = await api.execTerm(tid, cmd);
-          state.terminals = state.terminals.map((t) => (t.id === up.id ? up : t));
-          renderMain();
-          const out = $("#termOutput");
-          if (out) out.scrollTop = out.scrollHeight;
-        } catch (e) {
-          toast(e.message, true);
-        }
-      };
-      tf.onsubmit = (e) => {
-        e.preventDefault();
-        const inp = $("#termInput", main);
-        const cmd = inp.value;
-        inp.value = "";
-        execCmd(cmd);
-      };
-      $("#termTmuxBtn", main).onclick = (ev) => {
-        const list = metric?.active_tmux || [];
-        const items = list.map((s) => ({
-          icon: "code",
-          label: `接回 ${s}`,
-          run: () => execCmd(`tmux attach -t ${s}`),
-        }));
-        items.push("-", { icon: "refresh", label: "列出全部 (tmux ls)", run: () => execCmd("tmux ls") });
-        LoreShell.menu(ev.currentTarget, items);
-      };
-    }
-
-    const gCommit = $("#gitCommitBtn", main);
-    if (gCommit) {
-      gCommit.onclick = async () => {
-        const msg = $("#gitMsgIn", main).value.trim();
-        if (!msg) return toast("請輸入快照說明", true);
-        try {
-          const r = await api.ideGitCommit(state.activeHostId, "", msg);
-          toast(r.message);
-          state.gitStatus = await api.ideGitStatus(state.activeHostId);
-          renderMain();
-        } catch (e) {
-          toast(e.message, true);
-        }
-      };
-    }
-    const gPush = $("#gitPushBtn", main);
-    if (gPush) {
-      gPush.onclick = async () => {
-        try {
-          const r = await api.ideGitPush(state.activeHostId, "");
-          toast(r.message);
-        } catch (e) {
-          toast(e.message, true);
-        }
-      };
-    }
-
-    if (state.showAi) {
-      $("#aiModelPick", main).onclick = (ev) => {
-        LoreShell.menu(ev.currentTarget, [
-          { label: "Claude Code", current: state.aiKind === "claude", run: () => { state.aiKind = "claude"; renderMain(); } },
-          { label: "Codex", current: state.aiKind === "codex", run: () => { state.aiKind = "codex"; renderMain(); } },
-          { label: "Antigravity", current: state.aiKind === "agy", run: () => { state.aiKind = "agy"; renderMain(); } },
-        ]);
-      };
-      main.querySelectorAll("#aiModeSeg button").forEach((b) => {
-        b.onclick = () => { state.aiMode = b.dataset.mode; renderMain(); };
-      });
-      main.querySelectorAll("[data-ctx]").forEach((b) => {
-        b.onclick = () => {
-          if (b.dataset.ctx === "plan") state.aiCtxPlan = !state.aiCtxPlan;
-          if (b.dataset.ctx === "data") state.aiCtxData = !state.aiCtxData;
-          if (b.dataset.ctx === "delta") state.aiCtxDelta = !state.aiCtxDelta;
-          renderMain();
-        };
-      });
-      main.querySelectorAll("[data-q]").forEach((b) => {
-        b.onclick = () => {
-          const inp = $("#aiInput", main);
-          if (inp) { inp.value = b.dataset.q; inp.focus(); }
-        };
-      });
-      $("#aiForm", main).onsubmit = async (e) => {
-        e.preventDefault();
-        const prompt = $("#aiInput", main).value.trim();
-        if (!prompt) return;
-        state.aiBusy = true;
-        renderMain();
-        try {
-          const res = await api.runAgent({
-            kind: state.aiKind,
-            host_id: state.activeHostId,
-            study_id: state.activeStudyId,
-            work_dir: activeWorkDir(),
-            prompt,
-            safety_mode: state.aiMode === "readonly" ? "plan_read_only" : "workspace_edit",
-            include_plan: state.aiCtxPlan,
-            include_data_paths: state.aiCtxData,
-            include_prev_delta: state.aiCtxDelta,
-          });
-          state.aiHistory.push({ prompt, res });
-          toast("已完成分析");
-        } catch (err) {
-          toast(err.message, true);
-        } finally {
-          state.aiBusy = false;
-          renderMain();
-        }
-      };
-      const sampleApply = $("#aiSampleApply", main);
-      if (sampleApply) {
-        sampleApply.onclick = () => {
-          if (!state.openFileContent.includes("save_json:")) {
-            state.openFileContent = state.openFileContent.replace(/\s*$/, "") + "\nsave_json: runs/E3/metrics.json\n";
-            state.fileDirty = true;
-          }
-          state.aiSampleDismissed = true;
-          toast("已套用至編輯器，按「存至遠端」即可寫入");
-          renderMain();
-        };
-      }
-      const sampleDismiss = $("#aiSampleDismiss", main);
-      if (sampleDismiss) {
-        sampleDismiss.onclick = () => {
-          state.aiSampleDismissed = true;
-          renderMain();
-        };
-      }
-      main.querySelectorAll("[data-dismiss-ai]").forEach((b) => {
-        b.onclick = () => {
-          const i = Number(b.dataset.dismissAi);
-          if (!Number.isNaN(i)) state.aiHistory.splice(i, 1);
-          renderMain();
-        };
-      });
-      main.querySelectorAll("[data-commit-ai]").forEach((b) => {
-        b.onclick = async () => {
-          try {
-            const r = await api.ideGitCommit(state.activeHostId, "", `exp: ${state.activeExpId || "next"} AI 修改`);
-            toast(r.message);
-          } catch (e) {
-            toast(e.message, true);
-          }
-        };
-      });
-    }
+    box.querySelectorAll("[data-diff]").forEach((b) => (b.onclick = () => page.openDiff(b.dataset.diff, b.dataset.code)));
+    $("#gitPushBtn", box).onclick = async () => {
+      try { toast((await api.ideGitPush(state.activeHostId, dir)).message); } catch (e) { toast(e.message, true); }
+    };
   }
 
   function renderGitTab() {
@@ -2013,7 +1240,7 @@
       <div style="display:flex;flex-direction:column;gap:10px;padding:4px;">
         <div class="mono" style="font-size:12.5px;"><strong>${esc(g.branch)}</strong></div>
         <div style="display:flex;flex-direction:column;gap:4px;">
-          ${g.files.map((f) => `<div class="mono" style="font-size:12px;"><strong>${esc(f.code)}</strong> ${esc(f.path)}</div>`).join("") || `<div class="faint">無異動</div>`}
+          ${g.files.map((f) => `<button type="button" class="file-row" data-diff="${esc(f.path)}" data-code="${esc(f.code.trim())}" title="看差異"><strong>${esc(f.code)}</strong><span>${esc(f.path)}</span></button>`).join("") || `<div class="faint">無異動</div>`}
         </div>
         <input class="f-in" id="gitMsgIn" placeholder="快照說明">
         <div style="display:flex;gap:6px;">
@@ -2041,19 +1268,6 @@
       .join("");
   }
 
-  function formatDiffHtml(text) {
-    return esc(text)
-      .split("\n")
-      .filter((l) => !l.startsWith("--- ") && !l.startsWith("+++ ") && !l.startsWith("@@ "))
-      .map((l) => {
-        if (l.startsWith("+")) return `<span class="diff-add">${l}</span>`;
-        if (l.startsWith("-")) return `<span class="diff-del">${l}</span>`;
-        return l;
-      })
-      .join("\n");
-  }
-
-  /** The command of the newest run of this experiment, else of the study: he changes it, he does not retype it. */
   function lastRun(expId) {
     const exps = state.studyDetail?.bundle?.experiments || [];
     const own = exps.find((e) => e.id === expId)?.runs || [];
@@ -2529,15 +1743,6 @@
     }
     const drwLaunch = $("#drwLaunch", main);
     if (drwLaunch) drwLaunch.onclick = () => { const id = state.inspectExpId; state.inspectExpId = null; renderMain(); showLaunchDialog(id); };
-    const drwRun = $("#drwGoWb", main);
-    if (drwRun) {
-      drwRun.onclick = async () => {
-        state.activeExpId = state.inspectExpId;
-        state.inspectExpId = null;
-        state.openFilePath = null;
-        await switchView("workbench");
-      };
-    }
     const drwFork = $("#drwFork", main);
     if (drwFork) {
       drwFork.onclick = () => {
@@ -2857,8 +2062,7 @@
             <div style="margin-top:auto;display:flex;gap:8px;">
               ${
                 isDone
-                  ? `<button type="button" class="btn" id="drwGoWb" style="flex:1;justify-content:center;">${ic("code")}<span>工作台</span></button>
-                     <button type="button" class="btn primary" id="drwFork" style="flex:1;justify-content:center;">${ic("branch")}<span>延伸新組</span></button>`
+                  ? `<button type="button" class="btn primary" id="drwFork" style="flex:1;justify-content:center;">${ic("branch")}<span>延伸新組</span></button>`
                   : `<button type="button" class="btn primary" id="drwLaunch" style="flex:1;justify-content:center;">${ic("play")}<span>跑實驗</span></button>`
               }
             </div>
@@ -3100,7 +2304,7 @@
               </div>
 
               <!-- Fixed-Column Aligned Path Details -->
-              <table class="lab-table ds-table-fixed">
+              <div class="table-scroll"><table class="lab-table ds-table-fixed">
                 <colgroup>
                   <col style="width:15%">
                   <col style="width:10%">
@@ -3154,7 +2358,7 @@
                     )
                     .join("")}
                 </tbody>
-              </table>
+              </table></div>
             </section>`;
         })
         .join("") : `<section class="blk"><div class="muted" style="padding:18px 4px;">尚無資料集，按右上角「+ 新增資料集」登記 NAS、訓練機或本機既有路徑。</div></section>`}`;
@@ -3567,15 +2771,16 @@
           <strong style="font-size:13.5px;">AI 工具</strong>
           <span class="pill plain">選用</span>
         </div>
-        <button type="button" class="btn small" id="agHostPick">
-          ${hostIcon(curHost?.kind)}<span>${esc(curHost?.name || "")}</span>${ic("chevron")}
-        </button>
+        <span style="display:flex;gap:6px;">
+          <button type="button" class="btn small" id="agHostPick">${hostIcon(curHost?.kind)}<span>${esc(curHost?.name || "")}</span>${ic("chevron")}</button>
+          <button type="button" class="btn small" id="agClis">${ic("download")}<span>檢查與安裝</span></button>
+        </span>
       </div>
 
       <div class="ai-tiles">
         ${list
           .map((a) => {
-            const isDef = a.kind === state.aiKind;
+            const isDef = a.kind === page.agentOf(state.agentsHostId);
             return `
           <div class="reticle-tile ai-tile${isDef ? " is-default" : ""}">
             <div class="ai-emblem">${aiBrandSvg(a.kind)}</div>
@@ -3596,6 +2801,7 @@
           .join("")}
       </div>`;
 
+    $("#agClis", el).onclick = () => page.clisDialog(state.agentsHostId);
     $("#agHostPick", el).onclick = (ev) => {
       LoreShell.menu(
         ev.currentTarget,
@@ -3612,7 +2818,7 @@
     };
     el.querySelectorAll("[data-ag-default]").forEach((b) => {
       b.onclick = () => {
-        state.aiKind = b.dataset.agDefault;
+        page.useAgent(state.agentsHostId, b.dataset.agDefault);
         toast(`已設 ${b.dataset.agName} 為預設 AI 工具`);
         rerender();
         renderMain();
@@ -3991,7 +3197,9 @@
           const go = dlg.querySelector("#nsCreate");
           if (!name || go?.disabled) return false;
           if (go) go.disabled = true;            // a second click made a second study
-          const created = await api.createStudy({
+          const started = mode === "council" && selectedCouncilId;
+          if (started) go?.replaceChildren("整理會議中…");
+          const created = await (started ? api.fromCouncil(selectedCouncilId, name) : api.createStudy({
             name,
             summary,
             default_host_id: null,
@@ -4001,7 +3209,7 @@
             initial_experiments: exps.length ? exps : null,
             primary_metric: "Score",
             primary_unit: "%",
-          }).catch((e) => { if (go) go.disabled = false; toast(e.message, true); return null; });
+          })).catch((e) => { if (go) { go.disabled = false; go.textContent = "建立研究"; } toast(e.message, true); return null; });
           if (!created) return false;
           state.activeStudyId = created.study.id;
           state.activeExpId = created.experiments?.[0]?.id || "";
@@ -4377,7 +3585,7 @@
           },
         },
         {
-          label: "建立並進工作台",
+          label: "建立並啟動",
           icon: "play",
           primary: true,
           run: async (_dlg, body) => {
@@ -4388,7 +3596,7 @@
             state.openFilePath = null;
             await loadAll();
             toast(`已新增 ${exp?.id || "新實驗"}`);
-            await switchView("workbench");
+            showLaunchDialog(exp?.id);
           },
         },
       );
@@ -4542,9 +3750,17 @@
     if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
     if (document.querySelector("dialog[open]")) return;
     if (e.key === "1") switchView("overview");
-    else if (e.key === "2") switchView("workbench");
-    else if (e.key === "3") switchView("experiments");
-    else if (e.key === "4") switchView("datasets");
+    else if (e.key === "2") switchView("experiments");
+    else if (e.key === "3") switchView("datasets");
+  });
+
+  const page = window.LabStudy({
+    state, api, esc, ic, toast, $, form: (o) => LoreShell.form(o),
+    renderMain, renderAll, switchView, paintLive, notesHtml, wireNotes, resolveStudyMetrics, formatMetricValue,
+    header: renderViewHeader, wireHeader: wireViewHeader, workDir: activeWorkDir, workspace: showEditStudyBindingDialog,
+    newExperiment: showNewExperimentDialog, exportPaper: exportLoreJsonDialog, highlight: highlightCode, newFile: newFileDialog,
+    gitTab: renderGitTab, dataTab: () => renderDataTab(state.studyDetail?.resolved_paths || []), wireGit, gpu: gpuStrip,
+    markdown: (t) => renderSimpleMarkdown(t),
   });
 
   // ── Boot ────────────────────────────────────────────────────────────────

@@ -62,4 +62,5 @@ async fn main() {
     if let Err(e) = serve.await {
         eprintln!("L-Lab 伺服器停止：{e}");
     }
+    lb_server::quit();
 }

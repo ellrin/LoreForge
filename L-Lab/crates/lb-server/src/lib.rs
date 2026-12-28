@@ -241,6 +241,7 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/studies/{sid}/tables", put(study_put_tables))
         .route("/api/studies/{sid}/blocks", put(study_put_blocks))
         .route("/api/studies/{sid}/timeline", post(study_add_step))
+        .route("/api/studies/{sid}/timeline/{step}", put(study_step_why))
         .route("/api/studies/{sid}/stats", get(study_stats))
         .route("/api/studies/{sid}/export/lore-json", get(study_export_lore_json))
         .route("/api/studies/{sid}/sync-chron", post(study_sync_chron))
@@ -287,11 +288,9 @@ pub fn router(shared: Shared) -> Router {
     shell_files(api)
         .merge(lore_chron::research_http::router(at.clone()))
         .merge(research::routes().layer(axum::Extension(at)))
-        .merge(chat::routes())
-        .merge(clis::routes())
+        .merge(chat::routes().merge(clis::routes()).merge(term::routes()).layer(axum::middleware::from_fn(cors::own_page)))
         .merge(council::routes())
         .merge(results::routes())
-        .merge(term::routes())
         .merge(theme)
         .merge(lore_engines::router(engines))
         .merge(lore_shell::focus::router(focus))
@@ -1055,7 +1054,8 @@ async fn studies_create(State(s): State<Shared>, Json(req): Json<CreateStudyReq>
 }
 
 async fn studies_get(State(s): State<Shared>, AxPath(sid): AxPath<String>) -> Res<Value> {
-    let bundle = s.store.load_study(&sid)?;
+    let mut bundle = s.store.load_study(&sid)?;
+    known_size(&s, &mut bundle)?;
     let stats = summarize_study(&bundle, None);
     let host_id = bundle
         .study
@@ -1439,6 +1439,48 @@ async fn study_add_step(
     Ok(Json(step))
 }
 
+#[derive(Deserialize)]
+struct StepWhy {
+    why: String,
+}
+
+/// The author gives a reason that was missing.
+async fn study_step_why(State(s): State<Shared>, AxPath((sid, step)): AxPath<(String, usize)>, Json(b): Json<StepWhy>) -> Res<TimelineRecord> {
+    let _lock = research::WRITE.lock().await;
+    let mut bundle = s.store.load_study(&sid)?;
+    let t = bundle.timeline.iter_mut().find(|t| t.step == step).ok_or_else(|| ApiError::not_found("找不到這一筆"))?;
+    t.why = b.why.trim().to_string();
+    let t = t.clone();
+    s.store.save_study(&bundle)?;
+    Ok(Json(t))
+}
+
+fn grouped(n: impl ToString) -> String {
+    let raw = n.to_string();
+    raw.char_indices().flat_map(|(i, c)| (i > 0 && (raw.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
+}
+
+/// At quit: this process's hold on the shared local model goes.
+pub fn quit() {
+    lore_llm::shared_runtime::SharedRuntime::shutdown_process();
+}
+
+/// 數量 of the data block from the datasets that are registered, when nobody typed one: without it the
+/// paper got 999 for a number L-Lab knows. Shown and exported, never saved.
+fn known_size(s: &Shared, bundle: &mut StudyBundle) -> Result<(), ApiError> {
+    let bound: std::collections::BTreeSet<&String> = bundle.study.dataset_bindings.values().collect();
+    let (all, places) = (s.store.list_datasets()?, s.store.list_locations()?);
+    let sizes: Vec<String> = all
+        .iter()
+        .filter(|d| bound.contains(&d.id))
+        .filter_map(|d| Some(format!("{} {} 檔", d.name, grouped(places.iter().filter(|l| l.dataset_id == d.id).filter_map(|l| l.file_count).max()?))))
+        .collect();
+    if let Some(f) = bundle.blocks.iter_mut().filter(|b| b.kind == "data" && b.state.is_empty()).flat_map(|b| &mut b.fields).find(|f| f.label == "數量" && f.value.trim().is_empty()) {
+        f.value = sizes.join("、");
+    }
+    Ok(())
+}
+
 async fn study_put_tables(
     State(s): State<Shared>,
     AxPath(sid): AxPath<String>,
@@ -1464,7 +1506,8 @@ async fn study_export_lore_json(
     State(s): State<Shared>,
     AxPath(sid): AxPath<String>,
 ) -> Res<lb_core::lore_json::LoreExportBundle> {
-    let bundle = s.store.load_study(&sid)?;
+    let mut bundle = s.store.load_study(&sid)?;
+    known_size(&s, &mut bundle)?;
     let exported = export_study(&bundle).map_err(ApiError::bad)?;
     Ok(Json(exported))
 }

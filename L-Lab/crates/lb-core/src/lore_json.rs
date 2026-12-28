@@ -539,6 +539,7 @@ mod tests {
             block("timeline", "時間軸", "", vec![]),
         ];
         b.experiments[0].purpose.clear();
+        b.timeline = [1, 2].map(|step| TimelineRecord { step, what: format!("第 {step} 步"), ..Default::default() }).into();
         b.timeline.insert(1, TimelineRecord::default());
         b.timeline.push(TimelineRecord { step: 4, what: "刪掉 1,860 段".into(), why: "感測器鬆脫".into(), at: "2026-11-26T01:00:00Z".into(), ..Default::default() });
         b.thoughts[0].about = vec!["T4".into()];

@@ -130,6 +130,37 @@ pub fn sample_datasets() -> (Vec<Dataset>, Vec<DatasetLocation>) {
     (datasets, locations)
 }
 
+fn sample_blocks() -> Vec<Block> {
+    let mut all = default_blocks();
+    let said: [(&str, &str); 9] = [
+        ("內容", "合成影像與標註，細長目標佔三成"),
+        ("切分", "訓練 70%、驗證 10%、測試 20%"),
+        ("模型", "U-Net，加上多尺度跳層注意力"),
+        ("訓練", "100 epoch，餘弦學習率，三組種子"),
+        ("方程式", r"\mathcal{L} = \mathcal{L}_{Dice} + \lambda\,\mathcal{L}_{boundary},\quad \lambda = 0.3"),
+        ("主要", "Dice（%），越高越好"),
+        ("統計", "三次重複，95% CI，配對檢定"),
+        ("test內容", "外部中心的影像，訓練時沒看過"),
+        ("test數量", "3,600 張"),
+    ];
+    for b in &mut all {
+        for f in &mut b.fields {
+            let key = if b.kind == "test" { format!("test{}", f.label) } else { f.label.clone() };
+            f.value = said.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).into()).unwrap_or_default();
+        }
+    }
+    all.push(Block { id: "fail".into(), kind: "custom".into(), title: "失敗案例".into(), state: "draft".into(), fields: vec![BlockField { label: "交叉處".into(), value: "兩條細線交叉時會斷開".into(), ..Default::default() }, BlockField { label: "低對比".into(), value: "邊界被當成背景".into(), ..Default::default() }], ..Default::default() });
+    all
+}
+
+fn sample_steps() -> Vec<TimelineRecord> {
+    [("2026-10-18", "原始檔移到 NAS", "伺服器空間不夠", "data", "author"), ("2026-10-30", "影像縮成 512", "", "data", "agy"), ("2026-11-12", "強度重新正規化", "兩批影像的亮度範圍不同，混用會學歪", "data", "agy"), ("2026-11-26", "刪掉 186 張", "標註和影像對不上", "data", "claude"), ("2026-12-09", "主要指標從 IoU 改成 Dice", "細長目標的 IoU 太跳，看不出差別", "metrics", "codex")]
+        .iter()
+        .enumerate()
+        .map(|(i, (at, what, why, about, by))| TimelineRecord { step: i + 1, what: (*what).into(), why: (*why).into(), at: format!("{at}T09:00:00Z"), about: (*about).into(), by: (*by).into(), ..Default::default() })
+        .collect()
+}
+
 pub fn sample_study_bundle() -> StudyBundle {
     let mut bindings = BTreeMap::new();
     bindings.insert("train_set".into(), "ds_img_bench".into());
@@ -312,26 +343,32 @@ pub fn sample_study_bundle() -> StudyBundle {
             synced_hosts: vec!["gpu-01".into()],
         }],
         experiments,
-        timeline: vec![
+        timeline: sample_steps().into_iter().chain([
             TimelineRecord {
-                step: 1,
+                step: 6,
                 what: "建立 E1 三組種子基準訓練".into(),
                 observed: "平均 Dice 84.10 ± 0.30%，但細小邊緣 HD95 達 6.45 mm".into(),
                 changed: "引入 Boundary Loss (λ=0.3) 並加上多尺度跳層注意力".into(),
                 exp_id: Some("E1".into()),
                 at: "2026-12-20T09:00:00Z".into(),
+                about: "experiments".into(),
+                why: "先有可以比的基準".into(),
+                by: "codex".into(),
                 ..Default::default()
             },
             TimelineRecord {
-                step: 2,
+                step: 7,
                 what: "執行 E2 同種子配對實驗".into(),
                 observed: "Dice 提升至 86.87 ± 0.35% (+2.77%, p < 0.01)，HD95 降至 4.94 mm".into(),
                 changed: "排程將外部泛化集由 NAS 同步至伺服器執行 E3".into(),
                 exp_id: Some("E2".into()),
                 at: "2026-12-21T09:00:00Z".into(),
+                about: "experiments".into(),
+                why: "同一組種子才比得出差別".into(),
+                by: "codex".into(),
                 ..Default::default()
             },
-        ],
+        ]).collect(),
         thoughts: vec![
             ThoughtRecord {
                 id: "th_1".into(),
@@ -344,11 +381,11 @@ pub fn sample_study_bundle() -> StudyBundle {
                 id: "th_2".into(),
                 created_at: "2026-12-21T08:40:00Z".into(),
                 text: "E3 需先從 NAS 同步外部驗證集至主力訓練伺服器，再鎖定同個 commit 執行評測。".into(),
-                about: vec!["E3".into(), "T2".into()],
+                about: vec!["E3".into(), "T7".into()],
                 author: "author".into(),
             },
         ],
-        blocks: default_blocks(),
+        blocks: sample_blocks(),
         tables: vec![TableSpec {
             id: "tbl_main".into(),
             caption: "Quantitative segmentation comparison on the benchmark dataset".into(),
@@ -660,7 +697,7 @@ impl HostBackend for FakeHostBackend {
     }
 
     async fn git_diff(&self, _host: &HostConfig, _repo_dir: &str) -> Result<String, String> {
-        Ok("--- a/configs/e2_boundary.yaml\n+++ b/configs/e2_boundary.yaml\n@@ -2,2 +2,3 @@\n loss:\n   dice_weight: 1.0\n+  boundary_weight: 0.3\n".into())
+        Ok("diff --git a/configs/e2_boundary.yaml b/configs/e2_boundary.yaml\n--- a/configs/e2_boundary.yaml\n+++ b/configs/e2_boundary.yaml\n@@ -2,2 +2,3 @@\n loss:\n   dice_weight: 1.0\n+  boundary_weight: 0.3\n".into())
     }
 
     async fn git_commit(
