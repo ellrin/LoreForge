@@ -31,9 +31,36 @@ pub async fn origins(req: Request, next: Next) -> Response {
     res
 }
 
+/// The page this server serves itself: the origin is the address that was called, on this Mac.
+fn own(origin: &str, host: &str) -> bool {
+    origin.strip_prefix("http://") == Some(host) && ["127.0.0.1:", "localhost:"].iter().any(|p| host.starts_with(p))
+}
+
+/// Terminals, installs and agents are for L-Lab's own page only: `allowed` lets in any page on a
+/// localhost port, and one of those is enough to get a shell on every host.
+pub async fn own_page(req: Request, next: Next) -> Response {
+    let refused = {
+        let text = |h: header::HeaderName| req.headers().get(h).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        req.headers().contains_key(header::ORIGIN) && !own(text(header::ORIGIN), text(header::HOST))
+    };
+    if refused {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_is_for_the_own_page() {
+        assert!(own("http://127.0.0.1:9120", "127.0.0.1:9120") && own("http://localhost:9120", "localhost:9120"));
+        // another local page, another scheme, and a name that was pointed at this Mac
+        for (o, h) in [("http://127.0.0.1:3000", "127.0.0.1:9120"), ("deck://app", "127.0.0.1:9120"), ("http://evil.com:9120", "evil.com:9120"), ("", "")] {
+            assert!(!own(o, h), "{o}");
+        }
+    }
 
     #[test]
     fn origins_that_may_call() {
