@@ -3987,7 +3987,9 @@
 
         const doCreate = async () => {
           const { name, summary, notesMd, exps, chronId } = resolveStudyPayload();
-          if (!name) return false;
+          const go = dlg.querySelector("#nsCreate");
+          if (!name || go?.disabled) return false;
+          if (go) go.disabled = true;            // a second click made a second study
           const created = await api.createStudy({
             name,
             summary,
@@ -3998,7 +4000,8 @@
             initial_experiments: exps.length ? exps : null,
             primary_metric: "Score",
             primary_unit: "%",
-          });
+          }).catch((e) => { if (go) go.disabled = false; toast(e.message, true); return null; });
+          if (!created) return false;
           state.activeStudyId = created.study.id;
           state.activeExpId = created.experiments?.[0]?.id || "";
           state.view = "overview";

@@ -1798,12 +1798,20 @@
     try { if ((await api("GET", "/api/scan")).running) { running(true); watch(); } } catch {}
   }
 
+  function cannotRead() {
+    const box = document.createElement("section");
+    box.className = "firstscan";
+    box.innerHTML = `<h1>讀不到檔案</h1><button type="button">重試</button>`;
+    box.querySelector("button").onclick = () => location.reload();
+    document.body.append(box);
+  }
+
   // ── boot ──
   (async () => {
     let raw;
     S.demo = CFG.demo;   // ?demo: always the synthetic catalog
     try { raw = await api("GET", "/api/files"); if (!Array.isArray(raw)) raw = raw.files ?? []; }
-    catch { S.demo = true; raw = await ShelfDemo.api("GET", "/api/files"); }
+    catch (e) { cannotRead(); return; }   // never the demo's files instead: he would take them for his own
     S.list = raw.map(normalize);
     S.catApi = true;   // until /api/categories says otherwise
     for (const it of S.list) { S.items.set(it.id, it); it.gkey = groupKey(it); let g = S.groups.get(it.gkey); if (!g) S.groups.set(it.gkey, (g = [])); g.push(it.id); }

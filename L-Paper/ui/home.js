@@ -119,7 +119,7 @@ const PCHome = (() => {
       inner.append(block("01", "選擇格式", grid));
       box.append(inner);
       if (focus) grid.querySelector(".home-card:not(:disabled)")?.focus();
-      try { papers = await api("/api/home/papers"); } catch { papers = papers ?? []; }
+      await loadPapers();
       if (grid.isConnected && level === 1 && papers.length) {
         inner.append(block("02", "最近", recentList(papers.slice(0, 8))));
       }
@@ -248,7 +248,7 @@ const PCHome = (() => {
       grid.replaceChildren(...docs.map(docCard));
     };
     if (papers) fill();
-    try { papers = await api("/api/home/papers"); } catch { papers = papers ?? []; }
+    await loadPapers();
     if (grid.isConnected) fill();
   }
 
@@ -284,7 +284,7 @@ const PCHome = (() => {
       grid.replaceChildren(...txts.map(txtCard));
     };
     if (papers) fill();
-    try { papers = await api("/api/home/papers"); } catch { papers = papers ?? []; }
+    await loadPapers();
     if (grid.isConnected) fill();
   }
 
@@ -320,6 +320,12 @@ const PCHome = (() => {
     const item = el("div", "home-item");
     item.append(c);
     return item;
+  }
+
+  /** The list stays as it was when it cannot be read, and he is told: an empty list looked like lost papers. */
+  async function loadPapers() {
+    try { papers = await api("/api/home/papers"); }
+    catch { papers = papers ?? []; LoreShell.toast("文件清單讀取失敗", { err: true, action: { label: "重試", run: () => show(level) } }); }
   }
 
   const PLACEHOLDER_TITLE = /^(article\s+title|paper\s+title|title|untitled(?:\s+document)?|your\s+title(?:\s+here)?|new\s+paper|新論文|論文標題)$/i;
