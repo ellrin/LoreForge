@@ -380,8 +380,9 @@ fn collect(v: &Value, runs: &mut Vec<Value>, cols: &mut BTreeSet<String>, skip_s
                 return;
             }
             // one picture (a figure group): drawn content, not slide text or slide colours;
-            // a flow figure's parts too (lore-flow names them `flow:<fig>/…`), also once ungrouped
-            if is_new && m.contains_key("frame") && (m.get("lock_aspect").and_then(Value::as_bool) == Some(true) || m.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with("flow:"))) {
+            // a flow figure's parts too (lore-flow names them `flow:<fig>/…`), also once ungrouped;
+            // L-Slide's cards and comparisons have colours of their own: a deck with one was never made
+            if is_new && m.contains_key("frame") && (m.get("lock_aspect").and_then(Value::as_bool) == Some(true) || m.get("name").and_then(Value::as_str).is_some_and(|n| ["flow:", "card-", "compare-"].iter().any(|p| n.starts_with(p)))) {
                 return;
             }
             if m.contains_key("look") && m.contains_key("kind") {

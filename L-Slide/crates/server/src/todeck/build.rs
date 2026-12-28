@@ -604,6 +604,19 @@ fn flow_picture(cx: &mut Ctx, ws: &sc_core::Workspace, labels: &[String]) -> Res
     Ok(pic)
 }
 
+/// Is `hex` a light colour (text for a dark ground)?
+fn light(hex: &str) -> bool {
+    let c = |i: usize| hex.trim_start_matches('#').get(i..i + 2).and_then(|x| u32::from_str_radix(x, 16).ok()).unwrap_or(0);
+    c(0) * 299 + c(2) * 587 + c(4) * 114 > 150_000
+}
+
+/// A card's ground: corners small enough that its text stays inside.
+fn card_geom() -> Geom {
+    let mut g = Geom::preset("roundRect");
+    g.adj.insert("adj".into(), 3000.0);
+    g
+}
+
 /// Render 2–4 structured `[heading, detail]` cards side-by-side with colored top accent strips.
 fn cards_objects(cx: &mut Ctx, frame: &Frame, cards: &[Vec<String>], tag: &str) -> Vec<Object> {
     const CARD_PALETTE: [(&str, &str, &str); 4] = [
@@ -632,7 +645,7 @@ fn cards_objects(cx: &mut Ctx, frame: &Frame, cards: &[Vec<String>], tag: &str) 
             ph: None,
             slot: None,
             kind: Kind::Shape(SpObj {
-                geom: Geom::preset("roundRect"),
+                geom: card_geom(),
                 fill: Paint::Solid { color: bg.into(), alpha: 1.0 },
                 line: Some(Stroke::new(border, 1.0)),
                 text: None,
@@ -699,7 +712,7 @@ fn compare_objects(cx: &mut Ctx, frame: &Frame, cols: &[Vec<String>], tag: &str)
             ph: None,
             slot: None,
             kind: Kind::Shape(SpObj {
-                geom: Geom::preset("roundRect"),
+                geom: card_geom(),
                 fill: Paint::Solid { color: bg.into(), alpha: 1.0 },
                 line: Some(Stroke::new(border, 1.0)),
                 text: None,
@@ -1387,7 +1400,9 @@ pub fn build(plan: &Plan, m: &Material, inp: BuildInput) -> Result<Built, String
                 let bottom = c.y + c.h - if take_h > 0 { take_h + gap } else { 0 };
 
                 // ── the text of the page (one size per role: never a denser tag) ──
-                let t = if ps.role == "takeaway" { cx.tag(&["takeaway", "body"]) } else { cx.tag(&["body"]) };
+                // the takeaway tag may be white, for a dark band: on the page itself it could not be seen
+                let same_ground = light(&cx.look("takeaway", None).color) == light(&cx.look("body", None).color);
+                let t = if ps.role == "takeaway" && same_ground { cx.tag(&["takeaway", "body"]) } else { cx.tag(&["body"]) };
                 let mut lines: Vec<Para> = vec![];
                 let num = ps.role == "takeaway";
                 for b in &ps.bullets {

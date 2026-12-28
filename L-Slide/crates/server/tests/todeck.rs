@@ -1558,3 +1558,19 @@ async fn a_part_beside_its_lines_the_trained_parts_and_paired_equations() {
     let msgs = rep.to_string();
     assert!(!msgs.contains("文字超出框") && !msgs.contains("圖沒有圖說"), "{msgs}");
 }
+
+#[tokio::test]
+async fn cards_and_a_comparison_are_made_in_a_style_without_their_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut plan = layout_plan();
+    let s = plan["slides"].as_array_mut().unwrap();
+    s.insert(2, json!({ "role": "challenge", "title": "Three things in the way", "bullets": [], "cards": [["Light", "It changes"], ["Angle", "It hides the hole"], ["Hand", "It covers the view"]] }));
+    s.insert(3, json!({ "role": "method", "title": "Camera against touch", "bullets": [], "compare": [["Camera", "Sees the outline"], ["Touch", "Feels the offset"]] }));
+    let (app, name, job) = layout_deck(dir.path(), plan, json!({ "parts": [] })).await;
+    assert_eq!((job["state"].as_str(), name.is_empty()), (Some("done"), false), "{job}");
+    // the last page's lines are dark on the white page (they were white)
+    let (_, v, _) = call(&app, "GET", &format!("/api/decks/{name}"), None, None).await;
+    let page = v["deck"]["slides"].as_array().unwrap().iter().find(|s| s.to_string().contains("Two stages help")).unwrap();
+    let run = page["objects"].as_array().unwrap().iter().flat_map(|o| o["text"]["paras"].as_array().into_iter().flatten()).flat_map(|p| p["runs"].as_array().unwrap()).find(|r| r["text"] == "Two stages help").unwrap();
+    assert_ne!(run["look"]["color"], "FFFFFF", "{run}");
+}
