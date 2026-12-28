@@ -6,7 +6,7 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-![The concepts a research needs, sorted by what your cards say you know](../docs/assets/readme/l-brain.png)
+![The overview L-Brain opens on: how much you have of each kind of knowledge](../docs/assets/readme/l-brain-home.png)
 
 ## What you do with it
 
@@ -24,7 +24,9 @@
 - L-Paper and L-Slide skip or explain terms by what you know, and share the symbol registry.
 - L-Echo answers and quizzes from your cards, and sends drafted cards to the pending list.
 - L-Deck shows cards on the desktop. L-Course turns lesson concepts into cards and reviews.
-- In a piece of research ([how it works](../docs/research-flow.md)) L-Brain names the concepts it needs and says which you know.
+- In a piece of research ([how it works](../docs/research-flow.md)) L-Brain names the concepts it needs and says which you know. Open this page from the research in L-Chron, or ask L-Echo:
+
+![The concepts a research needs, sorted by what your cards say you know](../docs/assets/readme/l-brain.png)
 
 ## Make it yours
 

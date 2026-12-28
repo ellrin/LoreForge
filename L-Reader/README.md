@@ -6,7 +6,9 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-![Papers found for a research](../docs/assets/readme/l-reader.png)
+![The library L-Reader opens on](../docs/assets/readme/l-reader-home.png)
+
+![An open paper: terms you are learning are marked, and listed on the right](../docs/assets/readme/l-reader-paper.png)
 
 ## What you do with it
 
@@ -24,7 +26,9 @@
 - L-Paper cites your saved quotes and can write a review from the paper.
 - L-Slide makes a paper-report deck from it. L-Course can put it in a course as a lesson.
 - L-Echo takes your questions about the selection or the page; the answers are kept with the paper.
-- In a piece of research ([how it works](../docs/research-flow.md)) L-Reader searches for papers and fetches the ones you pick.
+- In a piece of research ([how it works](../docs/research-flow.md)) L-Reader searches for papers and fetches the ones you pick. Open this page from the research in L-Chron, or ask L-Echo:
+
+![Papers found for a research](../docs/assets/readme/l-reader.png)
 
 ## Make it yours
 

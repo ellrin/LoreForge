@@ -1,18 +1,20 @@
-<p align="center">
-  <a href="https://ellrin.github.io/LoreForge/"><img src="site/preview.png" alt="LoreForge, from a loose idea to a finished talk. Click for the interactive map." width="100%"></a>
-</p>
+<h1 align="center">LoreForge</h1>
 
-<p align="center"><b>An agentic research toolkit built on git.</b></p>
+<p align="center"><b>Productivity tools for academics, from a loose idea to a finished talk.</b></p>
 
-<p align="center">Eleven local-first macOS apps; what you know stays in your own private git repo.</p>
+<p align="center">Eleven Mac apps that work from what you already know.<br>Your knowledge is kept as files on your Mac, in your own private git repository.</p>
+
+## How the apps work together
+
+Follow the numbers 1 to 7: that is one piece of research, from the first plan to the talk. Solid lines are its path; dashed lines are help along the way.
 
 <p align="center"><img src="docs/assets/readme/research-map.svg" alt="One research through the apps: L-Echo takes the idea, L-Chron plans it, your knowledge in L-Brain says what is missing, L-Reader and L-Course fill the gaps, L-Lab runs the experiments, L-Paper writes, L-Slide presents. Beside them, L-Council sends decisions to L-Chron, L-Shelf finds files, and L-Deck shows the cards that are due." width="100%"></p>
 
-Two apps run alongside the rest. **L-Brain** holds what you know; the reading, teaching and writing apps use it to tell which terms are new to you. **L-Echo** follows the app in front (all but L-Course and L-Deck, so far) and changes something only after you agree. Each of the others owns one part of the work.
+**L-Brain**, in the middle, holds what you know, so the reading, teaching and writing apps can tell which terms are new to you. **L-Echo** is the one you talk to: it follows the app in front (all but L-Course and L-Deck, so far) and changes something only after you agree.
 
 ## Three ways through it
 
-A *research* is one record with seven stages (plan, what you know, literature, teaching, experiment, paper, deck). Each app that owns a stage has a page for its part, opened with `?research=<id>` or `lore-<app>://research/<id>`; nothing is copied from app to app. [How it works](docs/research-flow.md).
+A *research* is one record with seven stages: plan, what you know, literature, teaching, experiment, paper, deck. Start one in L-Chron, or by telling L-Echo your idea. Each stage has its page in the app that does the work, and the line of stages at the top of that page takes you to the next app. [How it works](docs/research-flow.md).
 
 ### A new idea to a research plan
 

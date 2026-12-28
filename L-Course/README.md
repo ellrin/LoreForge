@@ -6,7 +6,7 @@
 
 [LoreForge](../README.md)
 
-![What a course for a research would teach](../docs/assets/readme/l-course.png)
+![The screen L-Course opens on](../docs/assets/readme/l-course-home.png)
 
 ## What you do with it
 
@@ -22,7 +22,9 @@
 - Concepts become L-Brain cards, and L-Brain alone decides when they are reviewed.
 - L-Reader sends a paper here (「送到 L-Course」), and sources open there at the page.
 - L-Chron gets a study plan. L-Deck shows today's step. L-Paper can turn a course into a book outline. L-Council can look at a syllabus before you approve it.
-- In a piece of research ([how it works](../docs/research-flow.md)) it drafts a course for the concepts you do not know.
+- In a piece of research ([how it works](../docs/research-flow.md)) it drafts a course for the concepts you do not know. Open this page from the research in L-Chron, or ask L-Echo:
+
+![What a course for a research would teach](../docs/assets/readme/l-course.png)
 
 ## Make it yours
 

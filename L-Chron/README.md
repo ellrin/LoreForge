@@ -6,7 +6,7 @@
 
 [LoreForge](../README.md)
 
-![A research with its seven stages and dates](../docs/assets/readme/l-chron.png)
+![The overview L-Chron opens on: progress, daily entries, and a city that grows with them](../docs/assets/readme/l-chron-home.png)
 
 ## What you do with it
 
@@ -22,7 +22,9 @@
 - Reads L-Brain cards, L-Reader reading progress and the L-Shelf catalog to count progress.
 - L-Echo records entries and shows what is due. L-Course writes study plans and L-Lab experiment milestones.
 - Writes reminders to the macOS Reminders app, list 「L-Chron」.
-- In a piece of research ([how it works](../docs/research-flow.md)) it turns an idea into a name, a question and dates; the stages are milestones.
+- In a piece of research ([how it works](../docs/research-flow.md)) it turns an idea into a name, a question and dates; the stages are milestones. Open this page with the 「研究」 tab of the project:
+
+![A research with its seven stages and dates](../docs/assets/readme/l-chron.png)
 
 ## Make it yours
 
