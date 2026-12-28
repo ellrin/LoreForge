@@ -1690,12 +1690,13 @@
     const chronBtn = $("#expChronBtn", main);
     if (chronBtn) {
       chronBtn.onclick = async () => {
+        chronBtn.disabled = true;
         try {
           const r = await api.syncChron(bundle.study.id, bundle.study.chron_project_id, null);
           toast(r.report?.message || r.message || "已同步至 L-Chron");
         } catch (e) {
           toast(e.message, true);
-        }
+        } finally { chronBtn.disabled = false; }
       };
     }
     const expExportBtn = $("#expExportBtn", main);

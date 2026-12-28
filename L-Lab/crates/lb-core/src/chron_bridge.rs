@@ -111,7 +111,9 @@ pub fn sync_study_to_chron(
         refs.push(format!("lore-lb://study/{}/exp/{}", bundle.study.id, done.exp_id));
     }
 
-    let entry_id = lore_chron::ids::new("e");
+    // The same result pressed twice is one entry: a double press filled the timeline with copies.
+    let same = store.entries(project_id, today, today).unwrap_or_default().into_iter().find(|e| e.text == text && e.refs == refs);
+    let entry_id = same.map(|e| e.id).unwrap_or_else(|| lore_chron::ids::new("e"));
     let entry = Entry {
         id: entry_id.clone(),
         date: today,
@@ -173,5 +175,10 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].origin, Origin::App);
         assert!(entries[0].refs[0].starts_with("lore-lb://study/"));
+
+        // pressed again with nothing new: the same entry
+        let again = sync_study_to_chron(dir.path(), &pid, &bundle, None).unwrap();
+        assert_eq!(again.entry_id, report.entry_id);
+        assert_eq!(chron.entries(&pid, today, today).unwrap().len(), 1);
     }
 }
