@@ -12,7 +12,7 @@
 # 一個 App 失敗不會停下其他的；最後列出失敗的。
 # Dock：每個 App 一個項目；名稱相同但指向別的位置（例如舊的編譯資料夾）的項目會被換掉，
 # 其他項目不動。
-# 簽章：鑰匙圈裡有「LoreForge Local」簽章憑證（本機自己做的，見 docs/guide.md「Install by hand」）就用它簽，
+# 簽章：鑰匙圈裡有「LoreForge Local」簽章憑證（本機自己做的，做法在本檔最後）就用它簽，
 # App 的身分固定，麥克風、個人聲音、鑰匙圈的允許在重裝後都還在；沒有就用 ad-hoc
 # （每次重裝系統都當成新的 App，會再問一次）。可以用 LOREFORGE_SIGN 換成別的憑證名稱。
 set -euo pipefail
@@ -138,3 +138,21 @@ if (( ${#failed} )); then
   exit 1
 fi
 echo "完成。"
+
+# 做一張「LoreForge Local」簽章憑證（每台 Mac 一次；自簽，不用開發者帳號，私鑰只在鑰匙圈）：
+#   cat > /tmp/lf.cfg <<'EOF'
+#   [req]
+#   distinguished_name = dn
+#   x509_extensions = ext
+#   prompt = no
+#   [dn]
+#   CN = LoreForge Local
+#   [ext]
+#   basicConstraints = critical,CA:false
+#   keyUsage = critical,digitalSignature
+#   extendedKeyUsage = critical,codeSigning
+#   EOF
+#   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/lf.key -out /tmp/lf.pem -days 3650 -config /tmp/lf.cfg
+#   /usr/bin/openssl pkcs12 -export -inkey /tmp/lf.key -in /tmp/lf.pem -name "LoreForge Local" -out /tmp/lf.p12 -passout pass:tmp
+#   security import /tmp/lf.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
+#   rm /tmp/lf.key /tmp/lf.p12 /tmp/lf.cfg /tmp/lf.pem

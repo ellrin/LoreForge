@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-# Read the index, never an unstaged replacement. See docs/guide.md, Leak guard.
+# Read the index, never an unstaged replacement. The rules are in check-index.py.
 python3 "$(dirname "$0")/check-index.py"
 if command -v gitleaks >/dev/null 2>&1; then
   exec gitleaks git --staged --redact --no-banner
