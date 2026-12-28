@@ -10,7 +10,7 @@
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
-use lc_core::export::CLOSING_MARK;
+use lc_core::export::{CLOSING_MARK, closing_tail};
 use lc_core::prompt::{UNVERIFIED_MARK, is_wrap_up};
 use lc_core::record::minutes_tokens;
 use lc_core::text::estimate_tokens;
@@ -241,6 +241,11 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         let labelled = ["結論", "決定", "待辦", "未解"].iter().any(|l| text.trim_start_matches(CLOSING_MARK).starts_with(l));
         let closing = talk && (it["closing"].as_bool() == Some(true) || (closes && labelled));
         let text = if closing && !text.starts_with(CLOSING_MARK) { format!("{CLOSING_MARK}{text}") } else { text.to_string() };
+        // 整理 pressed again: the closing still at the end is not written a second time (an older one, with minutes
+        // after it, does not count: the last closing restates the whole meeting)
+        if closing && minutes.items[closing_tail(&minutes.items)..].iter().any(|i| i.text.trim() == text) {
+            continue;
+        }
         if talk && !closing && (minutes.items.iter().chain(&out.items).any(|i| i.text.trim() == text)) {
             continue;
         }
@@ -1333,6 +1338,21 @@ mod tests {
         let out = s.note(&m, &log, &log[2..], &Minutes::default()).await.unwrap();
         let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(texts, ["【整理】結論：研究方法沒有單獨的頁數上限。", "【整理】結論：約兩千張標註不算異常。", "【整理】待辦（作者）：確認頁數。"]);
+    }
+
+    /// 整理 pressed again wrote the same closing a second time, and the minutes showed every decision twice.
+    #[tokio::test]
+    async fn a_second_wrap_up_does_not_repeat_the_closing() {
+        let m = sample::talk();
+        let log = vec![said(1001, "author", "頁數我先記著。"), said(1002, "author", "好，先到這裡，把結論和待辦整理出來。")];
+        let reply = r#"{"items":[{"text":"待辦（作者）：確認頁數。","refs":[1001]}],"contradictions":[]}"#;
+        let (_, s) = scribe(reply);
+        let mut minutes = Minutes { items: s.note(&m, &log, &log[1..], &Minutes::default()).await.unwrap().items, ..Default::default() };
+        assert_eq!(minutes.items.len(), 1);
+        assert!(s.note(&m, &log, &log[1..], &minutes).await.unwrap().items.is_empty(), "the same closing again");
+        // minutes written since: the new closing restates the whole meeting
+        minutes.items.push(MinuteItem { at: String::new(), text: "結論：後來說的。".into(), refs: vec![1001] });
+        assert_eq!(s.note(&m, &log, &log[1..], &minutes).await.unwrap().items.len(), 1);
     }
 
     /// The author's sentence that settles something and then asks about something else still accepts what it settles;
