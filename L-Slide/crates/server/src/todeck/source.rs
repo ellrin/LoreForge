@@ -374,6 +374,12 @@ fn paragraphs_of(cat: &AssetCatalog) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A cell of L-Paper's 999 mode: a result still to come (`pc_core::draft::pending::PLACEHOLDER_NUM`).
+/// Without this the audience reads a success rate of 999.
+fn is_999(cell: &str) -> bool {
+    matches!(cell.trim().trim_end_matches('%').trim(), "999" | "999.0" | "999.00")
+}
+
 /// An L-Paper paper folder (LaTeX). `cache`: where rendered figure PDFs go.
 pub fn from_latex(dir: &Path, cache: &Path) -> Result<Material, String> {
     let cat = lore_docsrc::latex::extract_dir(dir).map_err(|e| format!("讀不到論文：{e}"))?;
@@ -394,12 +400,12 @@ pub fn from_latex(dir: &Path, cache: &Path) -> Result<Material, String> {
                 let image = a.files.iter().find_map(|f| figure_file(&dir.join(f), cache));
                 m.figures.push(Fig { id: a.id.clone(), caption: a.caption.clone().unwrap_or_default(), image, ..Default::default() });
             }
-            // 待補 cells (`\pendingcell{P1}{…}`) stay marks: `[pending]`, never a number
+            // 待補 cells (`\pendingcell{P1}{…}`, or the 999 a submission carries) stay marks: `[pending]`, never a number
             AssetKind::Table => m.tables.push(Fig {
                 id: a.id.clone(),
                 caption: a.caption.clone().unwrap_or_default(),
                 image: None,
-                grid: a.grid.clone().filter(|g| !g.is_empty()).map(|g| g.into_iter().map(|r| r.into_iter().map(|c| lore_notation::pending::to_plain(&c)).collect()).collect()),
+                grid: a.grid.clone().filter(|g| !g.is_empty()).map(|g| g.into_iter().map(|r| r.into_iter().map(|c| if is_999(&c) { "[pending]".into() } else { lore_notation::pending::to_plain(&c) }).collect()).collect()),
                 ..Default::default()
             }),
             AssetKind::Equation => {
@@ -409,6 +415,10 @@ pub fn from_latex(dir: &Path, cache: &Path) -> Result<Material, String> {
             }
             _ => {}
         }
+    }
+    let waiting = m.tables.iter().filter_map(|t| t.grid.as_ref()).flatten().flatten().filter(|c| *c == "[pending]").count();
+    if waiting > 0 {
+        m.warnings.push(format!("表格裡有 {waiting} 格還沒有結果，投影片寫 [pending]"));
     }
     for r in &cat.references {
         m.refs.insert(r.key.clone(), short_ref(&r.fields, &r.text));

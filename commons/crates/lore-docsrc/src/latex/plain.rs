@@ -481,11 +481,42 @@ fn command(s: &str, name: &str, p: usize, o: &PlainOpts, out: &mut String) -> us
             out.push(' ');
             p
         }
+        // `\ensuremath{\pm}` (how L-Paper writes its table cells): dropped, 「61.2 ± 0.4」 read as two numbers
+        _ if let Some(c) = symbol(name) => {
+            out.push(c);
+            p
+        }
         _ => {
             // unknown: drop the name and its optional args, keep brace contents
             skip_optionals(s, p)
         }
     }
+}
+
+/// The signs of a result outside `$…$`.
+fn symbol(name: &str) -> Option<char> {
+    Some(match name {
+        "pm" | "textpm" => '±',
+        "mp" => '∓',
+        "geq" | "ge" | "geqslant" => '≥',
+        "leq" | "le" | "leqslant" => '≤',
+        "neq" | "ne" => '≠',
+        "times" | "texttimes" => '×',
+        "approx" => '≈',
+        "sim" => '~',
+        "cdot" => '·',
+        "gg" => '≫',
+        "ll" => '≪',
+        "infty" => '∞',
+        "uparrow" | "textuparrow" => '↑',
+        "downarrow" | "textdownarrow" => '↓',
+        "rightarrow" | "to" | "textrightarrow" => '→',
+        "textminus" => '-',
+        "textless" => '<',
+        "textgreater" => '>',
+        "textdegree" => '°',
+        _ => return None,
+    })
 }
 
 /// Collapse whitespace (newlines from `\item` kept), fix spaces before punctuation.
@@ -543,6 +574,15 @@ mod tests {
             to_plain(r"Let $x$ be \emph{given} \ref{q}.", &o2),
             "Let be given ??."
         );
+    }
+
+    #[test]
+    fn the_signs_of_a_result_stay() {
+        let p = |s: &str| to_plain(s, &PlainOpts::default());
+        assert_eq!(p(r"61.20 \ensuremath{\pm} 0.40"), "61.20 ± 0.40");
+        assert_eq!(p(r"\ensuremath{-}0.039 (0.108)"), "-0.039 (0.108)");
+        assert_eq!(p(r"\ensuremath{<}0.001, \ensuremath{\geq} 90\%, \ensuremath{\leq} 0.05"), "<0.001, ≥ 90%, ≤ 0.05");
+        assert_eq!(p(r"3\texttimes 4, 5\textpm 1"), "3× 4, 5± 1");
     }
 
     #[test]

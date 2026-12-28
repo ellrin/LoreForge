@@ -1304,7 +1304,7 @@ mod pending_tests {
             d.path().join("main.tex"),
             "\\documentclass{article}\n\\input{pending}\n\\title{Weighted frames}\n\\begin{document}\n\\maketitle\n\\begin{abstract}\nWeighting holds on a second site\\pendingdep{P1}.\n\\end{abstract}\n\
 \\section{Results}\nExternal Dice is \\pending{P1}{external Dice}, which keeps the ranking\\pendingdep{P1}.\n\n\
-\\begin{table}\n\\caption{Dice per site.}\\label{tab:site}\n\\begin{tabular}{lcc}\nMethod & Internal & External \\\\\nOurs & 0.72 & \\pendingcell{P1}{Ours / External} \\\\\n\\end{tabular}\n\\end{table}\n\\end{document}\n",
+\\begin{table}\n\\caption{Dice per site.}\\label{tab:site}\n\\begin{tabular}{lcc}\nMethod & Internal & External \\\\\nOurs & 0.72 & \\pendingcell{P1}{Ours / External} \\\\\nLate & -0.11 \\ensuremath{\\pm} 0.01 & 999 \\\\\n\\end{tabular}\n\\end{table}\n\\end{document}\n",
         )
         .unwrap();
         let m = super::super::source::from_latex(d.path(), &d.path().join("cache")).unwrap();
@@ -1314,6 +1314,8 @@ mod pending_tests {
         assert!(m.abstract_text.contains("second site [pending]."), "the abstract too: {}", m.abstract_text);
         let grid = m.tables[0].grid.as_ref().unwrap();
         assert_eq!(grid[1], ["Ours", "0.72", "[pending]"]);
+        assert_eq!(grid[2], ["Late", "-0.11 ± 0.01", "[pending]"], "the 999 of a submission is no result");
+        assert!(m.warnings.iter().any(|w| w.contains("2 格")), "{:?}", m.warnings);
         let (system, user) = prompt(&m, "standard", "en", None);
         assert!(system.contains(PENDING_RULE) && user.contains("| Ours | 0.72 | [pending] |"));
         let plain = super::super::source::Material { title: "x".into(), ..Default::default() };
