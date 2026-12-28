@@ -643,6 +643,28 @@ fn all(v: &Value) -> String {
     v.to_string()
 }
 
+/// A box of a .pptx made elsewhere: no label, its own size, black line ends.
+#[tokio::test]
+async fn split_object_takes_text_of_an_imported_deck() {
+    let plan = |u: &str, _: u64| vec![json!({ "edits": [{ "edit": "split_object", "slide": u, "obj": 90, "parts": QUARTERS, "arrange": "2x2" }] })];
+    let (t, uid, _) = prepared(plan, &[json!({ "findings": [] })], |u, id, _| {
+        let black = json!({ "font": "Arial", "ea_font": "Noto Sans TC", "size": 12.0, "color": "000000", "bold": false });
+        let mut o = text_obj("外來", "text-1", 1_447_038, "body", &[]);
+        o["id"] = json!(90);
+        o["src"] = json!({ "xml": "<p:sp/>", "k": {} });
+        o["text"]["paras"] = json!([{ "runs": [{ "kind": "text", "text": CRAMMED, "look": black }], "end": black }]);
+        vec![json!({ "op": "delete_obj", "slide": u, "id": id }), json!({ "op": "insert_obj", "slide": u, "index": 99, "obj": o })]
+    })
+    .await;
+    let v = propose(&t, &uid).await;
+    assert_eq!(v["plan"]["edits"].as_array().unwrap().len(), 1, "{v}");
+    let s = slide_of(&preview(&t, &v).await, &uid);
+    for k in 1..=4 {
+        let c = obj(&s, |o| o["name"] == format!("外來 {k}"));
+        assert_eq!((&c["text"]["paras"][0]["runs"][0]["tag"], &c["text"]["paras"][0]["runs"][0]["look"]["size"]), (&json!("body"), &json!(18.0)));
+    }
+}
+
 #[tokio::test]
 async fn split_object_refused_when_a_part_does_not_fit() {
     // a box right under the line leaves it one line of room: a row of four narrow cells needs more

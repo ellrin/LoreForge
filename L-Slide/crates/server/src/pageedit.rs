@@ -1442,7 +1442,19 @@ fn split_object(ed: &Editor, env: &Env, s: &Slide, slide: &str, obj: u32, parts:
     let o = s.find(obj).ok_or("找不到物件")?;
     let tb = body_of(o).ok_or("物件沒有文字")?;
     let parts = clean_parts(parts);
-    let bodies = parts.iter().map(|p| Ok(TextBody { paras: rebuild(tb, std::slice::from_ref(p), env)?, ..tb.clone() })).collect::<Result<Vec<_>, String>>()?;
+    let mut bodies = parts.iter().map(|p| Ok(TextBody { paras: rebuild(tb, std::slice::from_ref(p), env)?, ..tb.clone() })).collect::<Result<Vec<_>, String>>()?;
+    // an imported deck's text has no label and new boxes need one: without this no page of his own .pptx could be split
+    if let Some(body) = ed.style.as_ref().and_then(|x| x.look("body", None)) {
+        // (its line ends keep colours of their own theme, which the deck's rules refuse in a new box)
+        for p in bodies.iter_mut().flat_map(|b| b.paras.iter_mut()).filter(|p| p.runs.iter().any(|r| r.kind == "text" && r.tag.is_none())) {
+            p.end = None;
+        }
+        for r in bodies.iter_mut().flat_map(|b| b.paras.iter_mut()).flat_map(|p| p.runs.iter_mut()).filter(|r| r.kind == "text" && r.tag.is_none()) {
+            r.tag = Some("body".into());
+            r.em = None;
+            r.look.size = body.size;
+        }
+    }
     let cols: usize = match arrange {
         "row" => parts.len(),
         "column" => 1,
