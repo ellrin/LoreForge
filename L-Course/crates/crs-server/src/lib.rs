@@ -3,6 +3,7 @@
 //! frozen contract with zero external database/LLM dependencies, and seamlessly
 //! upgrades to real `crs-core` engines in live mode.
 
+mod focus;
 mod courses;
 pub mod llm;
 pub mod lore;
@@ -184,6 +185,11 @@ pub fn build_router_with_assets(
         engines = engines.isolated();
         engines.install_routing = false;
     }
+    // without this L-Echo went on showing the app he had left when he walked into class
+    let mut focus = lore_shell::focus::Focus::new("crs", "L-Course").with_host(focus::host());
+    if state.lore.home.is_none() {
+        focus = focus.with_echo(Arc::new(|| None));
+    }
     let mut shell = Router::new();
     for (path, mime, body) in lore_shell::FILES {
         shell = shell.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime)], *body) }));
@@ -195,6 +201,7 @@ pub fn build_router_with_assets(
     let mut router = Router::new()
         .merge(shell)
         .merge(lore_engines::router(engines))
+        .merge(lore_shell::focus::router(focus))
         .route("/api/health", get(health))
         .route("/api/world", get(play::get_world))
         .route("/api/districts/{id}", get(get_district))

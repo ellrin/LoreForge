@@ -743,6 +743,23 @@ export function DigitalLectureBoard({
     });
   };
 
+  // L-Echo is the assistant in class: it is told which passage is on the board, so he never has to explain where he is
+  useEffect(() => {
+    const focus = (window as unknown as { LoreFocus?: { set(o: object): void; now(): void } }).LoreFocus;
+    if (!focus) return;
+    const board =
+      courseKind === "doc"
+        ? (docLesson.beats[activeCue?.beatIdx ?? 0]?.monitorCode ?? "")
+        : (mathLesson.steps[activeCue?.focusStepIdx ?? 0]?.tex ?? "");
+    const state = { course: activeCourseTitle, section: activeCue?.heading ?? "", said: activeCue?.spokenLine ?? "", board };
+    focus.set({ doc: () => (visible ? { doc: activeCourseId, title: activeCourseTitle, state } : null) });
+    focus.now();
+    return () => {
+      focus.set({ doc: () => null });
+      focus.now();
+    };
+  }, [visible, activeCourseId, activeCourseTitle, activeCue, courseKind, docLesson, mathLesson]);
+
   const handleToggleMic = () => {
     if (micListening) {
       recognitionRef.current?.stop();
