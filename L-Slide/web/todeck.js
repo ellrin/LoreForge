@@ -25,16 +25,19 @@ async function openPaperDeck(research = null) {
   if (PD.busy) { $("#dlgPaper").showModal(); return; }
   PD.research = research;
   const links = research?.stages.flatMap((s) => s.links.map((l) => ({ ...l, stage: s.stage }))) ?? [];
-  const paper = links.filter((l) => l.app === "pc" && l.stage === "paper").pop(), lab = links.some((l) => l.app === "lb");
+  const lab = links.some((l) => l.app === "lb"), written = research?.stages.find((s) => s.stage === "paper")?.pct > 0;
+  const paper = links.filter((l) => l.app === "pc" && l.stage === "paper").pop();
   $("#pdSrc [data-src=lab]").hidden = !lab;
   $("#dlgPaper h2").textContent = research ? "做成簡報" : "論文報告";
   $("#pdSrcLabel").textContent = research ? "來源" : "論文";
-  PD.src = paper || !lab ? "pc" : "lab";
-  PD.pick = paper?.key ?? null;
+  // a paper with nothing in it yet makes no deck; the experiments do
+  PD.src = (paper && written) || !lab ? "pc" : "lab";
+  // the link names the main file, the list the folder: unmatched, another paper's deck was made
+  PD.pick = PD.linked = paper ? paper.key.replace(/\/[^/]*\.tex$/, "") : null;
   pdSeg($("#pdLen"), "length", "standard");
   pdSeg($("#pdLang"), "lang", "zh");
   pdSeg($("#pdNotes"), "notes", "zh");
-  $$("#pdSrc button").forEach((b) => (b.onclick = () => { PD.src = b.dataset.src; PD.pick = null; pdPapers(); }));
+  $$("#pdSrc button").forEach((b) => (b.onclick = () => { PD.src = b.dataset.src; PD.pick = PD.src === "pc" ? PD.linked : null; pdPapers(); }));
   // bases: the same thumbnails as 新簡報
   const box = $("#pdBases");
   box.textContent = "";
@@ -104,7 +107,7 @@ async function pdPapers() {
     box.append(d);
   }
   const key = (p) => p.path ?? p.sha;
-  if (!items.some((p) => key(p) === PD.pick)) PD.pick = items[0] ? key(items[0]) : null;
+  if (!items.some((p) => key(p) === PD.pick)) PD.pick = items[0] && !(PD.src === "pc" && PD.linked) ? key(items[0]) : null;
   for (const p of items) {
     const b = document.createElement("button");
     b.type = "button";
