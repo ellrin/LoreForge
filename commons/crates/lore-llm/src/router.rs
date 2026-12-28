@@ -498,8 +498,26 @@ fn resolve_ref(r: &str, s: Option<&EngineSettings>, spec: Option<&TaskSpec>) -> 
         if let Some(m) = s.and_then(|st| st.tiers.get(name)).filter(|m| spec.is_none_or(|sp| sp.takes(m))) {
             return m.trim().to_string();
         }
+        // Without this the Claude model picked in 模型 changes nothing: the tiers name their own. `fast` stays the small one.
+        if matches!(name, "fallback-balanced" | "fallback-strong") && let Some(m) = s.and_then(|st| st.claude_model.as_deref()) {
+            return format!("claude:{m}");
+        }
     }
     crate::model_tiers::resolve(trimmed).unwrap_or_else(|_| trimmed.to_string())
+}
+
+/// The Claude tier a built-in tier goes on to when Antigravity cannot answer.
+fn claude_tier(tier: &str) -> &'static str {
+    match tier {
+        "fast" => "tier:fallback-fast",
+        "balanced" => "tier:fallback-balanced",
+        _ => "tier:fallback-strong",
+    }
+}
+
+/// The Claude model that answers for the built-in tier `tier` without Antigravity (what 模型 shows).
+pub fn claude_for_tier(tier: &str, s: &EngineSettings) -> String {
+    resolve_ref(claude_tier(tier), Some(s), None)
 }
 
 /// `tier:<name>` → concrete model ref (preferring shared `[tiers]`), `claude:selected` → the
@@ -604,11 +622,7 @@ pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOpti
     if let Some(t) = spec.tier_id().filter(|t| settings.is_none_or(|s| !s.tiers.contains_key(*t))) {
         let first = rw(&spec.default);
         if first.starts_with("agy:") && !spec.image && !rest.iter().any(|r| r.starts_with("claude")) {
-            let same = rw(match t {
-                "fast" => "tier:fallback-fast",
-                "balanced" => "tier:fallback-balanced",
-                _ => "tier:fallback-strong",
-            });
+            let same = rw(claude_tier(t));
             let at = rest.iter().position(|r| *r == first).map_or(0, |i| i + 1);
             if !head.contains(&same) {
                 rest.insert(at, same);
@@ -1781,6 +1795,9 @@ default = "local:current"
             assert!(c[0].starts_with("agy:"), "{c:?}");
             assert_eq!(c[1..], ["claude:sonnet".to_string(), "local:current".into()]);
         }
+        let picked = EngineSettings { claude_model: Some("opus".into()), ..Default::default() };
+        assert_eq!(go("chat", Some(&picked))[1], "claude:opus", "the Claude model he picked answers");
+        assert_eq!((claude_for_tier("fast", &picked), claude_for_tier("deep", &picked)), ("claude:haiku".into(), "claude:opus".into()));
         let mine = EngineSettings::default().with_tiers(&BTreeMap::from([("balanced".to_string(), "agy:mine".to_string())]));
         assert_eq!(go("chat", Some(&mine)), ["agy:mine", "local:current"], "the user's own tier stays as chosen");
         assert!(!go("draw", None).iter().any(|r| r.starts_with("claude")), "only Antigravity draws");

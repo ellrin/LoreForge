@@ -285,6 +285,15 @@
       document.dispatchEvent(new CustomEvent("lore-engines", { detail: this.data }));
       return this.data;
     },
+    /** Back in this window: a model changed in another app shows here too, not the old name (never under an open dialog). */
+    async again() {
+      if (!this.data || document.querySelector("dialog[open]")) return;
+      const before = JSON.stringify(this.data), r = await fetch("/api/engines", { cache: "no-store" }).catch(() => null);
+      const now = r?.ok ? await r.json().catch(() => null) : null;
+      if (!now || JSON.stringify(now) === before) return;
+      this.data = now;
+      document.dispatchEvent(new CustomEvent("lore-engines", { detail: now }));
+    },
     async put(patch) {
       const r = await fetch("/api/engines", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `${r.status}`);
@@ -385,6 +394,8 @@
     const t = (d.tasks ?? []).filter((x) => x.class === cls && x.last_at && (x.last_label || x.last)).sort((a, b) => b.last_at - a.last_at)[0];
     return t ? `上次：${t.last_label || t.last} · ${ago(t.last_at)}` : "";
   }
+  window.addEventListener?.("focus", () => engines.again());
+
   /** What the next reply of `task` will use: { mode, label } from /api/engines (the override, else the
    *  class route; auto = the class order, the first engine that is available). label "" = none can answer. */
   function nextEngine(task, d = engines.data) {
@@ -395,6 +406,10 @@
     const L = d.local ?? {}, C = d.claude ?? {};
     // everything runs on one other engine (主要用), unless this task has a choice of its own
     if (mode === "auto" && ["codex", "key"].includes(d.main) && d[d.main]?.ready) return { mode, kind: d.main, label: ENGINE_NAME[d.main] };
+    // a step on a tier is answered by that tier's model: the Claude pick's name here told him the wrong model
+    const by = mode === "auto" && t?.tier ? (d.tiers ?? []).find((x) => x.id === t.tier)?.effective : null;
+    const bk = by?.split(/[-:]/)[0];
+    if (bk && bk !== "local" && engineReady(d)[bk]) return { mode, kind: bk, label: refShort(by, d) };
     const have = { local: L.state && L.state !== "missing", claude: C.state === "ready" };
     const name = { local: `本機 ${L.label ?? L.model ?? ""}`.trim(), claude: `Claude ${(C.models ?? []).find((m) => m.id === C.model)?.label ?? C.model ?? ""}`.trim() };
     const order = mode === "cloud" ? ["claude"] : mode === "local" ? ["local"] : cls?.auto ?? ["claude", "local"];
@@ -479,7 +494,7 @@
     const line = (k, vals, ...acts) => conn.append(row(k, h("div", { class: "set-val" }, ...vals.filter(Boolean)), ...acts));
     // Claude: the subscription (its CLI) or an API key
     const csel = ready.claude && (C.models?.length ? h("select", { class: "set-input", "aria-label": "Claude 模型" }, ...C.models.map((m) => h("option", { value: m.id, selected: m.id === C.model }, m.label ?? m.id))) : h("span", { class: "v mono" }, C.model ?? "—"));
-    if (csel?.tagName === "SELECT") csel.onchange = () => engines.put({ claude: { model: csel.value } }).catch((e) => toast(e.message, { err: true }));
+    if (csel?.tagName === "SELECT") csel.onchange = () => engines.put({ claude: { model: csel.value } }).then(redraw).catch((e) => toast(e.message, { err: true }));
     const vias = Object.entries(C.vias ?? {}).filter(([, ok]) => ok).map(([v]) => [v, v === "subscription" ? "訂閱" : "金鑰"]);
     line("Claude", [csel, vias.length > 1 ? seg(vias, C.via, (v) => engines.put({ claude: { via: v } }), "連線方式") : chipOf(ready.claude, ready.claude ? (C.via === "api" ? "金鑰" : "訂閱") : STATE[C.state] ?? "—"), ready.claude && vision(!!C.vision, C.via === "subscription" ? "訂閱不能傳圖" : "需要金鑰")],
       ...(S.opts?.modelSetup ? [act(ready.claude ? "更換…" : "登入…", () => S.opts.modelSetup("claude"))] : [act(C.vias?.api ? "更換金鑰…" : "用金鑰…", () => askKey("claude", d, redraw)), !C.vias?.subscription && act("登入…", () => signIn("claude", redraw))]));
@@ -534,7 +549,7 @@
     for (const tr of d.tiers ?? []) {
       const chip = modelMenu({ label: tr.label, value: () => (engines.data?.tiers ?? []).find((x) => x.id === tr.id)?.model || "", google: () => true, kinds: () => ["claude", "agy", "local"],
         onChange: async (ref) => { await engines.put({ tiers: { [tr.id]: ref || "auto" } }); chip.paint?.(); if (el.isConnected && el.dataset.tab === "model") buildModels(el).then(() => paintIcons(el)); } });
-      const defHint = tr.model ? `預設：${short(tr.default)}` : `目前預設：${short(tr.default)}`;
+      const defHint = tr.model ? `預設：${short(tr.default)}` : `現在用：${short(tr.effective ?? tr.default)}`;
       tierSec.append(row(tr.label, chip, h("span", { class: "v no", title: "未覆寫時採用的內建預設模型" }, defHint)));
     }
     el.append(conn);

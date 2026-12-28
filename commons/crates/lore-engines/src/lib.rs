@@ -717,12 +717,19 @@ impl Engines {
             .collect();
         let overrides: serde_json::Map<String, Value> =
             self.tasks.task.keys().map(|id| (id.clone(), Value::from(s.models.get(id).cloned().unwrap_or_else(|| s.overrides.get(id).map_or("auto", |m| m.id()).to_string())))).collect();
+        let (claude, google) = (self.claude(&s).await, self.google().await);
+        // Antigravity is missing and Claude answers: the tab names who really answers, not a model he does not have
+        let claude_answers = google["installed"] == false && claude["state"] == "ready";
         let tiers: Vec<Value> = shared::TIERS
             .iter()
             .map(|(id, label)| {
                 let default_ref = bundled_tiers.get(*id).cloned().unwrap_or_default();
                 let override_ref = s.tiers.get(*id).cloned().unwrap_or_default();
-                let effective = if override_ref.is_empty() { default_ref.clone() } else { override_ref.clone() };
+                let effective = match override_ref.as_str() {
+                    "" if claude_answers && default_ref.starts_with("agy:") => lore_llm::router::claude_for_tier(id, &s),
+                    "" => default_ref.clone(),
+                    _ => override_ref.clone(),
+                };
                 json!({
                     "id": id,
                     "label": label,
@@ -738,8 +745,8 @@ impl Engines {
             "key": self.key_state(&s).await,
             "main": s.main_engine(),
             "local": self.local().await,
-            "claude": self.claude(&s).await,
-            "google": self.google().await,
+            "claude": claude,
+            "google": google,
             "classes": classes,
             "tasks": tasks,
             "overrides": overrides,
