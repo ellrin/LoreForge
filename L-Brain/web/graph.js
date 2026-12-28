@@ -1022,7 +1022,7 @@ const Graph = (() => {
     }
     if (n && p && !drag) showTip(n, p); else hideTip();
   }
-  function hideTip() { ui.tip.hidden = true; ui.tip._n = null; }
+  function hideTip() { if (!ui.tip) return; ui.tip.hidden = true; ui.tip._n = null; }   // a page left before the map was ever drawn
   function showTip(n, p) {
     const t = ui.tip;
     if (t._n !== n || t.hidden) t._n = n, fill(t,
