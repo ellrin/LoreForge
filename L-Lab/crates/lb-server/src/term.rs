@@ -139,7 +139,7 @@ fn remote_launch(host: &HostConfig, cwd: &str, taken: &str, fresh: &str, has_tmu
     }
     let mut argv: Vec<String> = ["ssh", "-tt", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new"].map(String::from).to_vec();
     // a password typed here also opens the way for everything that cannot ask for one
-    argv.extend(lb_ssh::mux::args());
+    argv.extend(lb_ssh::mux::open_args(host));
     if host.port != 0 && host.port != 22 {
         argv.extend(["-p".into(), host.port.to_string()]);
     }
@@ -580,7 +580,19 @@ async fn open(State(s): State<Shared>, Json(req): Json<TermOpen>) -> Res<TermTab
             },
             _ => None,
         };
-        remote_launch(&host, &req.cwd, taken, &fresh_session(), has_tmux, &home)
+        let gate = lb_ssh::mux::for_host(&host);
+        let open = gate.is_open(&host).await;
+        if !open {
+            // it connects by itself, to ask for a password, and counts like every other connection
+            gate.count().map_err(ApiError::bad)?;
+        }
+        remote_launch(&host, &req.cwd, taken, &fresh_session(), has_tmux, &home).map(|mut l| {
+            if let Some(shared) = lb_ssh::mux::use_args(&host).filter(|_| open) {
+                let last = l.argv.split_off(l.argv.len() - 2);
+                l.argv = ["ssh", "-tt"].map(String::from).into_iter().chain(shared).chain(last).collect();
+            }
+            l
+        })
     }
     .map_err(ApiError::bad)?;
     let place = if taken.is_empty() { req.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or("") } else { taken };
@@ -726,7 +738,7 @@ mod tests {
         std::fs::write(home.path().join(".ssh/k"), "").unwrap();
         let mut h = host(HostKind::GpuServer);
         let plain = remote_launch(&h, "", "", "lore_a", Some(true), home.path()).unwrap();
-        let shared = lb_ssh::mux::args();
+        let shared = lb_ssh::mux::open_args(&h);
         assert_eq!(plain.argv[..6], ["ssh", "-tt", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new"]);
         assert_eq!(plain.argv[6..6 + shared.len()], shared);
         assert_eq!(plain.argv[6 + shared.len()..], ["ellrin@host.invalid", &for_far(&far_script("", "lore_a", false))]);

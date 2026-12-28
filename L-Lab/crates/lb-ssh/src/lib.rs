@@ -70,7 +70,7 @@ impl SystemHostBackend {
             "-o".into(),
             "StrictHostKeyChecking=accept-new".into(),
         ];
-        args.extend(mux::args());
+        args.extend(mux::open_args(host));
         if host.port != 0 && host.port != 22 {
             args.push("-p".into());
             args.push(host.port.to_string());
@@ -93,6 +93,14 @@ impl SystemHostBackend {
         };
         args.push(target);
         args
+    }
+
+    /// What every command, copy and `git fetch` connects with once the way is open (`mux`).
+    fn shared_args(&self, host: &HostConfig) -> Vec<String> {
+        let all = self.ssh_args(host);
+        let Some(mut shared) = mux::use_args(host) else { return all };
+        shared.extend(all.last().cloned());
+        shared
     }
 
     async fn run_local(
@@ -148,13 +156,13 @@ impl SystemHostBackend {
         if host.address.trim().is_empty() {
             return Err("此遠端主機尚未填寫位址".into());
         }
-        let mut args = self.ssh_args(host);
-        let gate = mux::for_host(&args);
+        let gate = mux::for_host(host);
         // 255 is what ssh itself exits with when it cannot connect
-        let _place = match gate.enter(&args).await {
+        let _place = match gate.enter(host, &self.ssh_args(host)).await {
             Ok(p) => p,
             Err(why) => return Ok((255, String::new(), why)),
         };
+        let mut args = self.shared_args(host);
         args.push(script.to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.run_local("ssh", &refs, None, timeout).await
@@ -964,9 +972,9 @@ impl HostBackend for SystemHostBackend {
             return Ok(());
         }
         // Remote write via stdin over ssh (auto-create parent dir if needed)
-        let mut args = self.ssh_args(host);
-        let gate = mux::for_host(&args);
-        let _place = gate.enter(&args).await?;
+        let gate = mux::for_host(host);
+        let _place = gate.enter(host, &self.ssh_args(host)).await?;
+        let mut args = self.shared_args(host);
         let pq = shell_quote_path(path);
         args.push(format!("mkdir -p \"$(dirname {pq})\" && cat > {pq}"));
         let mut cmd = Command::new("ssh");
@@ -1233,7 +1241,7 @@ impl HostBackend for SystemHostBackend {
         let (code, out, err) = self
             .run_local(
                 "rsync",
-                &["-an", "--stats", "-e", &self.rsync_shell(from, to), &format!("{src}/"), &format!("{dst}/")],
+                &["-an", "--stats", "-e", &self.rsync_shell(from, to).await?, &format!("{src}/"), &format!("{dst}/")],
                 None,
                 Duration::from_secs(30),
             )
@@ -1284,7 +1292,7 @@ impl HostBackend for SystemHostBackend {
         let (code, out, err) = self
             .run_local(
                 "rsync",
-                &["-avh", "--partial", "--stats", "-e", &self.rsync_shell(from, to), &format!("{src}/"), &format!("{dst}/")],
+                &["-avh", "--partial", "--stats", "-e", &self.rsync_shell(from, to).await?, &format!("{src}/"), &format!("{dst}/")],
                 None,
                 SYNC_TIMEOUT,
             )
@@ -1316,12 +1324,14 @@ impl HostBackend for SystemHostBackend {
 impl SystemHostBackend {
     /// The ssh of an rsync, with the port, key and shared connection of the host: by itself rsync knows
     /// only the address, and a host on another port could not be copied to.
-    fn rsync_shell(&self, from: &HostConfig, to: &HostConfig) -> String {
-        let Some(host) = [from, to].into_iter().find(|h| h.kind != HostKind::LocalMac) else { return "ssh".into() };
-        let mut args = self.ssh_args(host);
+    async fn rsync_shell(&self, from: &HostConfig, to: &HostConfig) -> Result<String, String> {
+        let Some(host) = [from, to].into_iter().find(|h| h.kind != HostKind::LocalMac) else { return Ok("ssh".into()) };
+        // opens the connection; the place itself is given back, a long copy must not hold up the rest
+        drop(mux::for_host(host).enter(host, &self.ssh_args(host)).await?);
+        let mut args = self.shared_args(host);
         args.pop();
         // macOS's rsync splits this at spaces and knows no quotes, so they come only where they must
-        args.iter().fold("ssh".to_string(), |line, a| line + " " + &if a.contains(char::is_whitespace) { shell_quote(a) } else { a.clone() })
+        Ok(args.iter().fold("ssh".to_string(), |line, a| line + " " + &if a.contains(char::is_whitespace) { shell_quote(a) } else { a.clone() }))
     }
 
     /// An rsync end. rsync runs without a shell here, so a local `~` is expanded first.

@@ -590,7 +590,7 @@ mod tests {
         let (commit, new) = mirror(&t.dir.path().join("copy"), Some(&command), &url).await.unwrap();
         assert!(!commit.is_empty() && new.into_iter().eq(["lab_run_a".to_string()]));
         let said = std::fs::read_to_string(t.dir.path().join("ssh.log")).unwrap();
-        assert!(said.contains("BatchMode=yes") && said.contains("-p 2222") && said.contains("ellrin@gpu.invalid git-upload-pack '.lorelab/results/study_t'"), "{said}");
+        assert!(said.contains("BatchMode=yes") && said.contains("ProxyCommand=false") && said.contains("ellrin@gpu.invalid git-upload-pack '.lorelab/results/study_t'"), "{said}");
     }
 
     #[tokio::test]

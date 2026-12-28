@@ -270,7 +270,7 @@ impl SystemHostBackend {
         if host.kind == HostKind::LocalMac {
             return (None, self.expand_tilde(path).to_string_lossy().into_owned());
         }
-        let mut args = self.ssh_args(host);
+        let mut args = self.shared_args(host);
         let target = args.pop().unwrap_or_default();
         let ssh = args.iter().fold("ssh".to_string(), |line, a| line + " " + &shell_quote(a));
         // an IPv6 address has colons of its own
@@ -610,8 +610,8 @@ mod tests {
         (host.kind, host.address, host.user, host.port, host.jump_host, host.ssh_key_path) = (HostKind::GpuServer, "gpu.invalid".into(), "ellrin".into(), 2222, String::new(), String::new());
         let (ssh, url) = b.git_source(&host, "~/.lorelab/results/s1");
         assert_eq!(url, "ellrin@gpu.invalid:.lorelab/results/s1");
-        let shared: String = crate::mux::args().iter().map(|a| format!(" {}", shell_quote(a))).collect();
-        assert_eq!(ssh.unwrap(), format!("ssh '-o' 'BatchMode=yes' '-o' 'ConnectTimeout=6' '-o' 'StrictHostKeyChecking=accept-new'{shared} '-p' '2222'"));
+        let shared: String = crate::mux::use_args(&host).unwrap().iter().map(|a| format!(" {}", shell_quote(a))).collect();
+        assert_eq!(ssh.unwrap(), format!("ssh{shared}"));
         host.kind = HostKind::LocalMac;
         assert_eq!(b.git_source(&host, "/tmp/r"), (None, "/tmp/r".to_string()));
     }
