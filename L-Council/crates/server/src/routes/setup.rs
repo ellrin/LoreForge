@@ -309,15 +309,24 @@ fn mime_of(path: &std::path::Path) -> &'static str {
     }
 }
 
+/// The character chosen in L-Echo (`character` of its `settings.toml`), else `echo`.
+fn chosen_character(echo_dir: &std::path::Path) -> String {
+    let table = std::fs::read_to_string(echo_dir.join("settings.toml")).ok().and_then(|s| s.parse::<toml::Table>().ok());
+    let id = table.as_ref().and_then(|t| t.get("character")).and_then(|v| v.as_str()).unwrap_or("").trim();
+    // the id becomes a folder name: nothing that leaves the characters' folder
+    if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\']) { "echo".into() } else { id.into() }
+}
+
 /// Fallback avatar for the `echo` seat: read L-Echo's active character portrait (`avatar/idle.*`)
-/// from `private/LoreEcho/characters/echo/avatar/` when the user has not placed a custom picture
+/// from `private/LoreEcho/characters/<id>/avatar/` when the user has not placed a custom picture
 /// in `LoreCouncil/roles/echo/`. Never touched in isolated tests.
+/// The character is the one chosen in L-Echo: a fixed one kept the old face here after a change.
 fn echo_character_avatar(s: &Shared) -> Option<std::path::PathBuf> {
     if s.isolated {
         return None;
     }
     let echo_dir = s.home.as_ref()?.app_dir("LoreEcho")?;
-    let avatar_dir = echo_dir.join("characters/echo/avatar");
+    let avatar_dir = echo_dir.join("characters").join(chosen_character(&echo_dir)).join("avatar");
     for stem in ["idle", "happy", "speaking", "listening"] {
         for ext in ["png", "webp", "jpg", "jpeg"] {
             let p = avatar_dir.join(format!("{stem}.{ext}"));
@@ -544,6 +553,16 @@ mod tests {
 
     /// L-Paper is not open.
     struct NoPaper;
+
+    #[test]
+    fn the_echo_seat_wears_the_character_chosen_in_l_echo() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(chosen_character(d.path()), "echo", "nothing chosen yet");
+        for (id, want) in [("nova", "nova"), ("", "echo"), ("../outside", "echo")] {
+            std::fs::write(d.path().join("settings.toml"), format!("character = \"{id}\"\n")).unwrap();
+            assert_eq!(chosen_character(d.path()), want);
+        }
+    }
 
     #[async_trait]
     impl Paper for NoPaper {

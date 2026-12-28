@@ -117,7 +117,6 @@ pub async fn echo_chat(State(s): State<Shared>, Json(mut body): Json<Value>) -> 
     let mut wants_share = false;
     let mut wants_file = false;
     if let Some(obj) = body.as_object_mut() {
-        obj.entry("character".to_string()).or_insert_with(|| Value::String("echo".into()));
         if let Some(msgs) = obj.get("messages").and_then(Value::as_array)
             && let Some(last_user) = msgs.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
             && let Some(t) = last_user.get("text").and_then(Value::as_str)
