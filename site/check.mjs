@@ -1,10 +1,10 @@
-// Drives the built page in headless Chrome with real clicks: `node site/check.mjs apps|functions|phone [picture folder]`; the three can run at once.
+// Drives the built page in headless Chrome with real clicks: `node site/check.mjs apps|functions|phone|sizes [picture folder]`; the four can run at once.
 import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http";
 const mode = process.argv[2] || "apps", out = process.argv[3], phone = mode === "phone", [W, H] = phone ? [390, 844] : [1440, 900], dist = path.join(import.meta.dirname, "dist");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
 const srv = http.createServer((q, r) => { const f = path.join(dist, q.url === "/" ? "index.html" : path.normalize(q.url.split("?")[0])); fs.readFile(f, (e, b) => { r.writeHead(e ? 404 : 200, { "content-type": types[path.extname(f)] || "text/plain" }); r.end(b); }); });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r)); const base = `http://127.0.0.1:${srv.address().port}/`;
-const prof = fs.mkdtempSync(path.join(os.tmpdir(), "lore-site-")), port = { apps: 9391, functions: 9392, phone: 9393 }[mode], wait = (ms) => new Promise((r) => setTimeout(r, ms)), bad = [];
+const prof = fs.mkdtempSync(path.join(os.tmpdir(), "lore-site-")), port = { apps: 9391, functions: 9392, phone: 9393, sizes: 9394 }[mode], wait = (ms) => new Promise((r) => setTimeout(r, ms)), bad = [];
 const ch = spawn(process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, "about:blank"], { stdio: "ignore" });
 let t; for (let i = 0; i < 60 && !t; i++) { await wait(200); try { t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page"); } catch {} }
 const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r)); let n = 0; const w = {};
@@ -22,6 +22,16 @@ await shot("overview"); const o = await ev(over); ok("names apart " + o, !o);
 const ids = await ev("Object.keys(__t.N)");
 const lost = await ev(`[...Object.values(KINDS).map(k=>k.name),...Object.values(APPS).map(a=>a.line),...LINKS.map(l=>l[3]),...FLOWS.flatMap(f=>[f.name,f.line,...f.steps.map(s=>s[1])]),...[...document.querySelectorAll("[data-en]")].map(e=>e.dataset.en)].filter(s=>s!=="L-Echo"&&!ZH[s]).join(" | ")`); ok("all in Chinese " + lost, !lost);
 await press("#lang"); ok("Chinese", (await ev(`document.documentElement.lang+document.querySelector("#flows h1").textContent`)).includes("zh-Hant從")); await shot("zh"); await press("[data-id=all]"); await shot("zh-all"); await press("#panel .x"); await press("#lang"); ok("English again", (await ev(`document.querySelector("#flows h1").textContent`)).startsWith("From"));
+if (mode === "sizes") { // every window from a small phone to a large screen: names, menu, header and panel keep apart and inside
+  const clash = `(()=>{const vis=e=>e&&!e.hidden&&getComputedStyle(e).display!=="none"&&e.getClientRects().length,R=e=>e.getBoundingClientRect(),o=[],hit=(p,q,m=0)=>p.left<q.right-m&&q.left<p.right-m&&p.top<q.bottom-m&&q.top<p.bottom-m;
+    const names=[...document.querySelectorAll(".lb")].filter(l=>+l.style.opacity>.5).map(l=>[l.getAttribute("aria-label"),R(l)]),menu=[...document.querySelectorAll("#flows h1,#flows p,#flows h2,#flows button")].filter(vis).filter(e=>{const r=R(e);return r.left<innerWidth&&r.right>0}).map(e=>["menu "+e.textContent.slice(0,12),R(e)]);
+    const solid=["header",".word","#top","#panel","#kinds"].map(s=>[s,document.querySelector(s)]).filter(x=>x[0]!=="header"&&vis(x[1])).map(x=>[x[0],R(x[1])]);
+    names.forEach((a,i)=>{names.slice(0,i).forEach(b=>hit(a[1],b[1],1)&&o.push(a[0]+"/"+b[0]));[...menu,...solid].forEach(b=>hit(a[1],b[1],1)&&o.push(a[0]+"/"+b[0]));if(a[1].left<0||a[1].right>innerWidth||a[1].top<0||a[1].bottom>innerHeight)o.push(a[0]+" cut")});
+    menu.forEach(a=>{solid.forEach(b=>hit(a[1],b[1],1)&&o.push(a[0]+"/"+b[0]));if(a[1].top<0||a[1].bottom>innerHeight)o.push(a[0]+" cut")});solid.forEach((a,i)=>solid.slice(0,i).forEach(b=>hit(a[1],b[1],1)&&o.push(a[0]+"/"+b[0])));return [...new Set(o)].join()})()`;
+  for (const [w, h] of [[360,640],[390,844],[768,1024],[844,390],[932,430],[900,1100],[1000,480],[1024,768],[1100,528],[1240,640],[1280,585],[1366,650],[1440,780],[1536,730],[1920,950],[2560,1300]]) {
+    await c("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    for (const [n, o] of [["map", "{}"], ["all", '{flow:"all"}'], ["lecture", '{flow:"lecture"}'], ["find", '{flow:"find"}'], ["app", '{sel:{t:"node",id:"paper"}}']]) { await ev(`__t.go(${o})`); await wait(60); await ev("dispatchEvent(new Event('resize'))"); await ev("__t.snap()"); await wait(180); const x = await ev(clash); ok(`${w}x${h} ${n} ${x}`, !x); if (n === "all" || n === "map") await shot(`${w}x${h}-${n}`); } }
+  console.log(bad.length ? "problems: " + bad.length : "all fine"); ch.kill(); srv.close(); await wait(300); fs.rmSync(prof, { recursive: true, force: true }); process.exit(bad.length ? 1 : 0); }
 if (mode !== "functions") {
 for (const k of phone ? ["paper"] : ids) { const s = await ev(`(()=>{const s=__t.N.${k}.s;return [s.x,s.y]})()`); await click(...s); ok("app " + k, (await st()).sel?.id === k); if (k === "paper") await shot("app"); await press("#panel .x"); await wait(300); }
 const p = await ev(`(()=>{for(const e of __t.E)if(__t.E.filter(o=>o.key===e.key).length>1)for(let i=8;i<20;i++){const q=e.scr[i];if(document.elementFromPoint(q.x,q.y)?.id==="gl"&&!Object.values(__t.N).some(n=>Math.hypot(n.s.x-q.x,n.s.y-q.y)<n.s.r+45))return [q.x,q.y]}})()`);

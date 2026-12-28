@@ -2,20 +2,21 @@ const { THREE, OrbitControls, Line2, LineGeometry, LineMaterial } = T3;
 const $ = (s) => document.querySelector(s), V = (x, y, z) => new THREE.Vector3(x, y, z);
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const REPO = "https://github.com/ellrin/LoreForge";
-const ids = Object.keys(APPS), narrow = () => innerWidth <= 820;
+const ids = Object.keys(APPS), narrow = () => innerWidth <= 820 || innerHeight <= 460, mid = () => !narrow() && innerWidth <= 1240, wide = () => innerWidth > innerHeight; // the same limits as in style.css
 const icon = (k) => `icons/${k}.svg`; // copied from each app by build.sh
 const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 let zh = false; try { zh = localStorage.lang === "zh"; } catch {}
 const t = (s) => (zh && ZH[s]) || s;
-function word(t, h) { let x = 0, p = ""; for (const c of t.toUpperCase()) { const [d, w] = GLYPH[c]; p += `<path transform="translate(${x} 0)" d="${d}"/>`; x += w; }
-  return `<svg width="${(x - 1.5) * h / 6}" height="${h}" viewBox="0 0 ${x - 1.5} 6" fill="none" stroke="#fff" stroke-width="1" stroke-linecap="square" stroke-miterlimit="2" aria-label="${t}">${p}</svg>`; }
+// drawn three times (cyan, pink, white) instead of a blur filter, on whole pixels, so the letters stay sharp
+function word(t, h) { let x = 0, p = ""; for (const c of t.toUpperCase()) { const [d, w] = GLYPH[c]; p += `<path transform="translate(${x} 0)" d="${d}"/>`; x += Math.round(w * 2) / 2; }
+  const u = h / 6, w = (x - 1.5) * u, k = 1 / u; return `<svg width="${w + 4}" height="${h + 4}" viewBox="${-2 * k} ${-2 * k} ${x - 1.5 + 4 * k} ${6 + 4 * k}" fill="none" stroke-width="1" stroke-linecap="square" stroke-miterlimit="2" aria-label="${t}"><g stroke="#22E6FF" transform="translate(${-k} 0)">${p}</g><g stroke="#FF2E97" transform="translate(${k} 0)">${p}</g><g stroke="#fff">${p}</g></svg>`; }
 
 // ---- where the apps stand: a constellation around L-Brain, a taller one on a phone
 const WIDE = { echo:[-5.4,3.5,.8], chron:[-1.3,4.1,-1], brain:[0,.3,0], shelf:[-4.9,.5,-1.2], reader:[-5.3,-2.4,.8], course:[-2,-3.9,-.6], council:[1.7,-3.7,1], lab:[4.6,-1.9,-.6], deck:[6.3,-4.3,.8], paper:[6.2,.9,.4], slide:[4.4,3.9,-.4] };
 const TALL = { echo:[-2.8,5.6,.4], chron:[.5,5.2,-.6], brain:[0,1.5,0], shelf:[-3,2.4,-.6], reader:[-2.9,-.9,.4], course:[-2.7,-4.2,0], council:[.2,-4.9,.4], lab:[2.9,-3.8,-.4], deck:[.2,-1.9,.4], paper:[3,-.3,.2], slide:[2.9,3.4,-.2] };
 const FRONT = V(.1, .12, 1).normalize(), ROW = V(0, .04, 1).normalize();
 let flow = null, step = 0, sel = null, hov = null; const off = new Set();
-const spot = (k) => (narrow() ? TALL : WIDE)[k];
+const spot = (k) => (narrow() && !wide() ? TALL : WIDE)[k];
 
 // ---- scene
 const cv = $("#gl"); let R;
@@ -31,7 +32,7 @@ for (const k of ids) {
   im.onload = () => { const c = document.createElement("canvas"); c.width = c.height = 512; c.getContext("2d").drawImage(im, 0, 0, 512, 512); tex.image = c; tex.generateMipmaps = true; tex.needsUpdate = true; }; im.src = icon(k);
   const size = k === "brain" ? 2.3 : 1.55, tile = new THREE.Mesh(load, new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: .04 })); tile.scale.setScalar(size); tile.renderOrder = 5;
   const halo = new THREE.Sprite(glowMat(APPS[k].c, .5)); halo.scale.setScalar(size * 2.1); halo.renderOrder = 1; scene.add(halo, tile);
-  const lb = document.createElement("button"); lb.className = "lb"; lb.setAttribute("aria-label", APPS[k].name); lb.onclick = () => go({ sel: { t: "node", id: k } }, true); lb.innerHTML = `<b hidden></b>${word(APPS[k].name, (k === "brain" ? 17 : 13) * (narrow() ? .75 : 1))}`; $("#labels").append(lb);
+  const lb = document.createElement("button"); lb.className = "lb"; lb.setAttribute("aria-label", APPS[k].name); lb.onclick = () => go({ sel: { t: "node", id: k } }, true); lb.innerHTML = `<b hidden></b>${word(APPS[k].name, k === "brain" ? 18 : 12)}`; $("#labels").append(lb);
   N[k] = { p: V(...spot(k)), to: V(0,0,0), tile, halo, lb, size, a: 1, s: { x: 0, y: 0, r: 0, z: 0 } };
 }
 const hueOf = (kind) => KINDS[kind]?.color ?? "#8A93B5";
@@ -61,14 +62,15 @@ function litNode(k) { if (flow) return flowNodes().includes(k) ? 1 : .1;
   const f = hov?.t === "edge" ? hov : sel ?? hov; if (f?.t === "node") return k === f.id || E.some((e) => e.kind !== "next" && !off.has(e.kind) && ((e.a === f.id && e.b === k) || (e.b === f.id && e.a === k))) ? 1 : .2; if (f?.t === "edge") return [E[f.id].a, E[f.id].b].includes(k) ? 1 : .2; return 1; }
 const row = () => !!flow; // a chosen function stands in a row, in order; the rest step back
 function targets() {
-  const on = flow ? flowNodes() : [], gap = narrow() ? 2.2 : 3.7, up = narrow() ? 1.5 : .55;
+  const on = flow ? flowNodes() : [], gap = narrow() && !wide() ? 2.2 : 3.7, up = narrow() && !wide() ? 1.5 : .55;
   for (const k of ids) { const i = on.indexOf(k), [x, y, z] = spot(k); if (!flow) N[k].to.set(x, y, z); else if (i < 0) N[k].to.set(x * 1.5, y * 1.5, -9); else if (on.length <= 5) N[k].to.set((i - (on.length - 1) / 2) * gap, i % 2 ? -up : up, 3);
     else { const per = 4, r = Math.floor(i / per), c = r % 2 ? per - 1 - i % per : i % per, rows = Math.ceil(on.length / per); N[k].to.set((c - (per - 1) / 2) * 3.4, ((rows - 1) / 2 - r) * 3.1, 3); } } } // a long one winds down like a river
 
 // ---- camera: the nearest distance at which every wanted node is inside the free part of the window
 let move = null; const probe = new THREE.PerspectiveCamera(38, 1, .1, 200);
-function free() { if (narrow()) return { l: 34, r: innerWidth - 34, t: 140, b: innerHeight - ($("#panel").hidden ? 120 : innerHeight * .44 + 100) };
-  return { l: 344, r: innerWidth - ($("#panel").hidden ? 56 : 408), t: 88, b: innerHeight - 88 }; }
+function free() { if (narrow() && wide()) return { l: 24, r: innerWidth - ($("#panel").hidden ? 24 : 324), t: 64, b: innerHeight - 76 }; if (narrow()) return { l: 34, r: innerWidth - 34, t: 124, b: $("#panel").hidden ? innerHeight - 120 : $("#panel").offsetTop - 12 };
+  const open = !$("#panel").hidden, y = innerHeight < 720 ? 72 : 88; if (mid()) return { l: open ? 408 : 328, r: innerWidth - 48, t: y, b: innerHeight - y }; // the panel takes the place of the menu
+  return { l: 344, r: innerWidth - (open ? 408 : 56), t: y, b: innerHeight - y }; }
 function frame(keepDir) {
   const f = free(), W = innerWidth, H = innerHeight, want = flow ? flowNodes() : sel?.t === "node" ? ids.filter((k) => litNode(k) === 1) : sel?.t === "edge" ? [E[sel.id].a, E[sel.id].b] : ids;
   const c = want.reduce((s, k) => s.add(N[k].to), V(0,0,0)).multiplyScalar(1 / want.length), dir = keepDir ? cam.position.clone().sub(ctl.target).normalize() : (flow ? ROW : FRONT).clone();
@@ -76,8 +78,11 @@ function frame(keepDir) {
   for (; d < 95; d += .4) { probe.position.copy(c).addScaledVector(dir, d); probe.lookAt(c); probe.updateMatrixWorld(); probe.updateProjectionMatrix(); const u = H / 2 / Math.tan(probe.fov * Math.PI / 360);
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const k of want) { const q = N[k].to.clone().applyMatrix4(probe.matrixWorldInverse), r = N[k].size * .6 * u / -q.z, x = q.x * u / -q.z, y = -q.y * u / -q.z; x0 = Math.min(x0, x - r - 14); x1 = Math.max(x1, x + r + 14); y0 = Math.min(y0, y - r); y1 = Math.max(y1, y + r + 28); }
     if (x1 - x0 <= f.r - f.l && y1 - y0 <= f.b - f.t) { move = { p: probe.position.clone(), c, ox: W / 2 - ((f.l + f.r) / 2 - (x0 + x1) / 2), oy: H / 2 - ((f.t + f.b) / 2 - (y0 + y1) / 2) }; break; } }
-  if (!move) move = { p: c.clone().addScaledVector(dir, 95), c, ox: W / 2 - (f.l + f.r) / 2, oy: 0 }; }
+  if (!move) move = { p: c.clone().addScaledVector(dir, 95), c, ox: W / 2 - (f.l + f.r) / 2, oy: 0 };
+  probe.position.copy(move.p); probe.lookAt(c); probe.updateMatrixWorld(); const u = H / 2 / Math.tan(probe.fov * Math.PI / 360), at = want.map((k) => { const q = N[k].to.clone().applyMatrix4(probe.matrixWorldInverse), z = u / -q.z; return { x: q.x * z, y: -q.y * z + N[k].size * .5 * z, w: N[k].w }; });
+  ls = 1; for (const a of at) for (const b of at) if (a !== b && Math.abs(a.y - b.y) < 30) ls = Math.min(ls, (Math.abs(a.x - b.x) - 6) / ((a.w + b.w) / 2)); ls = Math.max(.6, ls); }
 const view = { x: 0, y: 0 };
+let ls = 1; // names shrink a little when the icons stand closer than the names are wide
 function size() { R.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); for (const e of E) e.mat.resolution.set(innerWidth, innerHeight); targets(); frame(!flow); }
 
 // ---- panel
@@ -89,9 +94,9 @@ function render() {
   if (flow) { const f = F(); h = `<h1>${t(f.name)}</h1><p>${esc(t(f.line))}</p><div class="${f.steps.length > 6 ? "long" : ""}">` + f.steps.map((s, i) => `<button class="st${i === step ? " on" : ""}" data-step="${i}">${chip(s[0])}<span><b>${i + 1}. ${APPS[s[0]].name}</b><small>${esc(t(s[1]))}</small></span></button>`).join("") + "</div>" + (step < f.steps.length - 1 ? `<button class="nx" data-step="${step + 1}">${t("Next step")}</button>` : ""); }
   else if (sel?.t === "node") { const a = APPS[sel.id]; c = a.c; h = `<img class="ic" src="${icon(sel.id)}" alt=""><h1>${a.name}</h1><p>${esc(t(a.line))}</p><a class="go" href="${REPO}/tree/main/${a.name}#readme" target="_blank" rel="noopener">${t("Read more")}</a>`; }
   else if (sel?.t === "edge") { const e = E[sel.id]; c = KINDS[e.kind].color; h = `<div class="pair">${chip(e.a)}<span class="ar"></span>${chip(e.b)}</div><h1>${pair(e)}</h1><p>${esc(t(e.text))}</p>` + E.filter((o) => o.key === e.key && o !== e).map((o) => `<button class="ot" data-edge="${o.i}" style="--c:${KINDS[o.kind].color}">${pair(o)}<small>${t(KINDS[o.kind].name)}</small></button>`).join(""); }
-  P.hidden = !h; document.body.classList.toggle("many", !!flow && F().steps.length > 6); P.style.setProperty("--c", c); P.innerHTML = h && `<button class="x" aria-label="${t("Close")}">×</button>` + h; const on = flow ? F().steps.map((s) => s[0]) : [];
+  P.hidden = !h; document.body.classList.toggle("open", !!h); document.body.classList.toggle("many", !!flow && F().steps.length > 6); P.style.setProperty("--c", c); P.innerHTML = h && `<button class="x" aria-label="${t("Close")}">×</button>` + h; const on = flow ? F().steps.map((s) => s[0]) : [];
   P.querySelector(".st.on")?.scrollIntoView({ block: "nearest" });
-  for (const k of ids) { const b = N[k].lb.firstChild, i = on.indexOf(k); b.hidden = i < 0; b.textContent = i + 1; }
+  for (const k of ids) { const b = N[k].lb.firstElementChild, i = on.indexOf(k); b.hidden = i < 0; b.textContent = i + 1; N[k].w = N[k].lb.offsetWidth; }
 }
 function go(o, keep) { flow = o.flow ?? null; step = o.step ?? 0; sel = o.sel ?? null; hov = null; render(); targets(); frame(keep); }
 $("#flows").insertAdjacentHTML("beforeend", FLOWS.map((f, i) => (i === 1 ? "<h2 data-en>Day to day</h2>" : "") + `<button data-en data-id="${f.id}"${i ? "" : ` class="main"`}>${i ? f.name : "See the journey"}</button>`).join(""));
@@ -126,8 +131,8 @@ function tick(now) {
   const u = innerHeight / 2 / Math.tan(cam.fov * Math.PI / 360);
   for (const k of ids) { const n = N[k]; n.p.lerp(n.to, ez); n.a += (litNode(k) - n.a) * (SNAP ? 1 : ez * 1.6 > 1 ? 1 : ez * 1.6);
     n.tile.position.copy(n.p); n.tile.quaternion.copy(cam.quaternion); n.tile.material.opacity = n.a; n.halo.position.copy(n.p); n.halo.material.opacity = n.a * (sel?.id === k || hov?.id === k ? .85 : .42);
-    q.copy(n.p).applyMatrix4(cam.matrixWorldInverse); const r = n.size * .5 * u / -q.z; q.copy(n.p).project(cam); n.s = { x: (q.x + 1) / 2 * innerWidth, y: (1 - q.y) / 2 * innerHeight, r, z: q.z };
-    n.lb.style.opacity = n.a < .15 ? 0 : n.a; n.lb.style.zIndex = Math.round((1 - q.z) * 1e5); n.lb.style.transform = `translate(${n.s.x}px,${n.s.y + r + 3}px) translateX(-50%)`; }
+    q.copy(n.p).applyMatrix4(cam.matrixWorldInverse); const r = n.size * .5 * u / -q.z, px = devicePixelRatio; q.copy(n.p).project(cam); n.s = { x: (q.x + 1) / 2 * innerWidth, y: (1 - q.y) / 2 * innerHeight, r, z: q.z };
+    n.lb.style.opacity = n.a < .15 ? 0 : n.a; n.lb.style.zIndex = Math.round((1 - q.z) * 1e5); n.lb.style.transform = `translate(${Math.round((n.s.x - n.w * ls / 2) * px) / px}px,${Math.round((n.s.y + r + 3) * px) / px}px) scale(${ls})`; }
   for (const e of E) { A.copy(N[e.a].p); B.copy(N[e.b].p); D.subVectors(B, A); const L = D.length(); M.addVectors(A, B).multiplyScalar(.5); const cnt = seen[e.key].length, k = (e.n - (cnt - 1) / 2);
     S.crossVectors(e.a < e.b ? D : D.clone().negate(), BACK).normalize();
     if (!row() && e.a !== "brain" && e.b !== "brain") M.multiplyScalar(narrow() ? 1.12 : 1.35);
@@ -143,4 +148,4 @@ function tick(now) {
   R.render(scene, cam); if (SNAP > 0) SNAP--; requestAnimationFrame(tick); }
 let SNAP = 3; // the first frames jump to their place instead of flying in
 targets(); for (const k of ids) N[k].p.copy(N[k].to); render(); size(); frame(); addEventListener("resize", size); requestAnimationFrame(tick);
-window.__t = { N, E, get s() { return { flow, step, sel, hov }; }, go }; // for site/check.mjs
+window.__t = { N, E, get s() { return { flow, step, sel, hov }; }, go, snap() { SNAP = 6; } }; // for site/check.mjs

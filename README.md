@@ -6,9 +6,9 @@
 
 ## Demo
 
-**[Open the interactive demo](https://ellrin.github.io/LoreForge/)** to see what each app does and how they work together (English / 中文).
+The demo is here: **<https://ellrin.github.io/LoreForge/>**
 
-<p align="center"><a href="https://ellrin.github.io/LoreForge/"><img src="docs/assets/readme/research-map.svg" alt="One research through the apps: L-Echo takes the idea, L-Chron plans it, your knowledge in L-Brain says what is missing, L-Reader and L-Course fill the gaps, L-Lab runs the experiments, L-Paper writes, L-Slide presents. Beside them, L-Council sends decisions to L-Chron, L-Shelf finds files, and L-Deck shows the cards that are due." width="100%"></a></p>
+<p align="center"><a href="https://ellrin.github.io/LoreForge/"><img src="site/preview.png" alt="The interactive demo: click an app or a line to see what it does" width="100%"></a></p>
 
 ## Install
 
