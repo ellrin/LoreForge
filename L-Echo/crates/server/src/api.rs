@@ -301,7 +301,9 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let about_else = b.app.is_some() || b.selection.as_ref().is_some_and(|x| !x.text.trim().is_empty()) || b.kb.as_ref().is_some_and(|k| k.quiz.is_some());
     let said: Vec<String> = b.messages.iter().filter(|t| t.role == "user").map(|t| t.text.trim().to_string()).filter(|t| !t.is_empty()).collect();
     let offer = crate::open::plan(&s, &said, &b.asked, about_else).await;
-    if let (None, Some(app)) = (&offer, &b.app) {
+    // his cards, not the document in front: 「考我一張卡」 after reading a paper went to the paper's helper
+    let cards = b.kb.as_ref().is_some_and(|k| k.quiz.is_some()) || crate::kbctx::names_cards(&last);
+    if let (None, Some(app)) = (&offer, b.app.as_ref().filter(|_| !cards)) {
         return app_chat(&s, &b, &app.function).await;
     }
     let focus_now = s.focus.current();

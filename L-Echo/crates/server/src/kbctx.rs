@@ -482,6 +482,12 @@ fn topic_of(text: &str) -> String {
     t.trim_matches(|c: char| c == '的' || c.is_whitespace()).to_string()
 }
 
+/// Does it ask to draw, list, review or be quizzed on his cards, in those words (「考我一張卡」, not 「考我這一段」)?
+pub fn names_cards(text: &str) -> bool {
+    let named = text.replace("卡住", "").replace("卡關", "").contains('卡') || has_any(&text.to_lowercase(), &["知識庫", "card", "l-brain"]);
+    named && matches!(intent(text), Some(Intent::Draw(_) | Intent::Review(_) | Intent::Quiz(_) | Intent::List(..)))
+}
+
 /// A request about the L-Brain itself (Traditional Chinese or English), or `None` for a
 /// normal turn.
 pub fn intent(text: &str) -> Option<Intent> {
@@ -842,6 +848,12 @@ mod tests {
             card("d", "卷積", &[], "兩個函數的一種乘積，訊號處理常用；和傅立葉轉換有關。", "stale", false),
             card("e", "熵", &["entropy"], "不確定性的量度。", "learning", true),
         ]
+    }
+
+    #[test]
+    fn cards_are_asked_for_by_their_name() {
+        assert!(["考我一張卡", "抽三張卡", "今天要複習哪些卡片", "quiz me on my cards"].iter().all(|t| names_cards(t)));
+        assert!(!["考我這一段", "這裡卡住了，考我", "這段在說什麼", "這張卡寫錯了"].iter().any(|t| names_cards(t)));
     }
 
     #[test]
