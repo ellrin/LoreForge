@@ -1373,9 +1373,11 @@
     const [s, path] = params.research ? [`research/${enc(params.research)}`, app === "kb" ? `/#/research/${enc(params.research)}` : `/?research=${enc(params.research)}`] : f(params);
     return { scheme: `lore-${app}://${s}`, http: ports[app] ? `http://127.0.0.1:${ports[app]}${path}` : "" };
   }
+  let last = { s: "", t: 0 };   // a double press opened the next app twice
   // background: start the app behind this window (only its server is needed); no new window either.
   async function open(app, params, { background = false } = {}) {
     const u = url(app, params);
+    if (!background) { if (last.s === u.scheme && Date.now() - last.t < 1000) return; last = { s: u.scheme, t: Date.now() }; }
     if (!background && window.LoreDesktop?.openUrl) return window.LoreDesktop.openUrl(u.scheme);
     try {
       const r = await fetch("/api/links/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: u.scheme, background }) });
