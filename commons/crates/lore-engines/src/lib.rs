@@ -1043,7 +1043,11 @@ pub fn idle_duration(minutes: u64) -> Option<std::time::Duration> {
 /// Write `[local] idle_minutes` (the file's other tables and keys stay; atomic).
 pub fn set_idle_minutes(home: &Home, minutes: u64) -> std::io::Result<()> {
     let path = engine_toml(home).ok_or_else(|| std::io::Error::other("no shared settings folder"))?;
-    let mut t: toml::Table = std::fs::read_to_string(&path).ok().and_then(|s| s.parse().ok()).unwrap_or_default();
+    let mut t: toml::Table = match std::fs::read_to_string(&path) {
+        // a typo in the file: saving over it would erase every app's model choices
+        Ok(s) => s.parse().map_err(|_| std::io::Error::other("engine.toml 的格式有錯，先修好它（設定沒有改動）"))?,
+        Err(_) => toml::Table::new(),
+    };
     let e = t.entry("local").or_insert_with(|| toml::Value::Table(toml::Table::new()));
     if !e.is_table() {
         *e = toml::Value::Table(toml::Table::new());
@@ -1221,7 +1225,7 @@ pub fn link_allowed(url: &str) -> bool {
     if url.is_empty() || url.len() > 4096 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    if ["lore-pc://", "lore-sc://", "lore-lr://", "lore-kb://", "lore-ch://", "lore-lc://", "lore-crs://", "lore-lb://"].iter().any(|p| url.starts_with(p)) {
+    if ["lore-pc://", "lore-sc://", "lore-lr://", "lore-kb://", "lore-ch://", "lore-lc://", "lore-crs://", "lore-lb://", "lore-ct://"].iter().any(|p| url.starts_with(p)) {
         return true;
     }
     let Some(rest) = url.strip_prefix("http://127.0.0.1") else { return false };

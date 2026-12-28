@@ -215,7 +215,15 @@ impl Home {
     /// Change the file as a TOML table and write it back atomically.
     fn edit_engine_file(&self, f: impl FnOnce(&mut toml::Table)) -> std::io::Result<()> {
         let path = self.engine_file().ok_or_else(|| std::io::Error::other("no shared settings folder"))?;
-        let mut t: toml::Table = std::fs::read_to_string(&path).ok().and_then(|s| s.parse().ok()).unwrap_or_default();
+        // two saves of one process at the same moment: the second would undo the first
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t: toml::Table = match std::fs::read_to_string(&path) {
+            // a typo in the file: saving over it would erase every app's model choices
+            Ok(s) => s.parse().map_err(|_| std::io::Error::other(format!("{FILE} 的格式有錯，先修好它（設定沒有改動）")))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+            Err(e) => return Err(e),
+        };
         f(&mut t);
         let dir = path.parent().ok_or_else(|| std::io::Error::other("no shared settings folder"))?;
         std::fs::create_dir_all(dir)?;
@@ -396,6 +404,18 @@ fn set_in(t: &mut toml::Table, table: &str, key: &str, value: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_with_a_typo_is_never_saved_over() {
+        let d = tempfile::tempdir().unwrap();
+        let h = Home::at(d.path());
+        h.set_tier("deep", Some("claude:opus")).unwrap();
+        let path = h.engine_file().unwrap();
+        let broken = "[tiers]\ndeep = \"claude:opus\"\nfast = agy\n";
+        std::fs::write(&path, broken).unwrap();
+        assert!(h.set_tier("fast", Some("claude:haiku")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
 
     #[test]
     fn a_named_model_for_a_task_or_a_purpose_is_kept() {
