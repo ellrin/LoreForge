@@ -600,6 +600,21 @@ pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOpti
     for r in [Some(spec.default.clone()), spec.fallback.clone()].into_iter().flatten() {
         order(&mut rest, &head, rw(&r));
     }
+    // Without this a newcomer signed in to Claude alone gets no answer: the built-in tiers name Antigravity.
+    if let Some(t) = spec.tier_id().filter(|t| settings.is_none_or(|s| !s.tiers.contains_key(*t))) {
+        let first = rw(&spec.default);
+        if first.starts_with("agy:") && !spec.image && !rest.iter().any(|r| r.starts_with("claude")) {
+            let same = rw(match t {
+                "fast" => "tier:fallback-fast",
+                "balanced" => "tier:fallback-balanced",
+                _ => "tier:fallback-strong",
+            });
+            let at = rest.iter().position(|r| *r == first).map_or(0, |i| i + 1);
+            if !head.contains(&same) {
+                rest.insert(at, same);
+            }
+        }
+    }
     let Some(s) = settings else {
         head.extend(rest);
         return Plan { candidates: head, ..Default::default() };
@@ -1755,6 +1770,20 @@ default = "local:current"
     fn candidates(task: &str, s: &EngineSettings, opts: &RouteOptions) -> Vec<String> {
         let t = TaskTable::parse(PERSONAL).unwrap();
         plan(task, &t.task[task], None, opts, Some(s)).candidates
+    }
+
+    #[test]
+    fn a_built_in_tier_goes_on_to_claude_and_a_chosen_one_does_not() {
+        let t = TaskTable::parse("[task.chat]\nagy = true\nclass = \"ask\"\ndefault = \"tier:balanced\"\nfallback = \"local:current\"\n[task.draw]\nagy = true\nimage = true\ndefault = \"tier:balanced\"\n").unwrap();
+        let go = |id: &str, s: Option<&EngineSettings>| plan(id, &t.task[id], None, &RouteOptions::default(), s).candidates;
+        for s in [None, Some(&EngineSettings::default())] {
+            let c = go("chat", s);
+            assert!(c[0].starts_with("agy:"), "{c:?}");
+            assert_eq!(c[1..], ["claude:sonnet".to_string(), "local:current".into()]);
+        }
+        let mine = EngineSettings::default().with_tiers(&BTreeMap::from([("balanced".to_string(), "agy:mine".to_string())]));
+        assert_eq!(go("chat", Some(&mine)), ["agy:mine", "local:current"], "the user's own tier stays as chosen");
+        assert!(!go("draw", None).iter().any(|r| r.starts_with("claude")), "only Antigravity draws");
     }
 
     #[test]
