@@ -7,11 +7,12 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 #bg{position:fixed;inset:0;background:radial-gradient(ellipse 50% 55% at 60% 48%,#3a0c4a80,transparent),linear-gradient(#05050F,#120828 70%,#07040F)}
 #gl{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}#gl.hit{cursor:pointer}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
-.lb{position:absolute;left:0;top:0;display:flex;gap:8px;align-items:center;will-change:transform}
+/* a plate under each name, so a line that passes behind never crosses the letters */
+.lb{position:absolute;left:0;top:0;padding:4px 8px;background:#0C0719e6;display:flex;gap:8px;align-items:center;will-change:transform}
 .lb svg,.word svg{display:block;overflow:visible;filter:drop-shadow(-1px 0 #22E6FFcc) drop-shadow(1px 0 #FF2E97cc)}
 .lb b{background:var(--y);color:var(--night);font-size:13px;line-height:20px;min-width:20px;text-align:center;clip-path:polygon(0 0,100% 0,100% 100%,30% 100%,0 70%)}
 #lead{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;transition:opacity .3s}#lead path{fill:none;stroke:var(--y);stroke-width:2.5;filter:drop-shadow(0 0 6px var(--y))}
-header{position:fixed;left:var(--m);top:40px}#gh{position:fixed;right:var(--m);top:36px;text-decoration:none;color:var(--soft)}#gh:hover{color:#fff}
+header{position:fixed;left:var(--m);top:40px}#top{position:fixed;right:var(--m);top:36px;display:flex;gap:24px;color:var(--soft)}#gh{text-decoration:none}#top>:hover,#lang .on{color:#fff}#lang .on{font-weight:600}
 #flows{position:fixed;left:var(--m);top:50%;transform:translateY(-50%);width:232px}
 #flows h1{font-size:32px;line-height:1.18;font-weight:700;letter-spacing:-.01em;margin-bottom:12px}#flows p{color:var(--soft);margin-bottom:32px}
 #flows .main{background:var(--y);color:var(--night);font-weight:600;padding:12px 24px;margin-bottom:48px;clip-path:polygon(0 0,100% 0,100% 70%,calc(100% - 13px) 100%,0 100%)}#flows .main:hover{background:#fff}
@@ -29,7 +30,7 @@ header{position:fixed;left:var(--m);top:40px}#gh{position:fixed;right:var(--m);t
 .long .st{padding:3px 0}.long .st img{width:28px;height:28px}
 .nx{margin-top:24px;background:var(--y);color:var(--night);font-weight:600;padding:8px 24px;clip-path:polygon(0 0,100% 0,100% 70%,calc(100% - 11px) 100%,0 100%)}.nx:hover{background:#fff}
 @media(max-height:720px) and (min-width:821px){#flows h1{font-size:26px}#flows p{margin-bottom:24px}#flows .main{margin-bottom:24px}#panel{padding:24px}}
-@media(max-width:820px){:root{--m:20px}header{top:24px}#gh{top:20px}
+@media(max-width:820px){:root{--m:20px}header{top:24px}#top{top:20px;gap:16px}
 #flows{left:0;right:0;top:auto;bottom:0;transform:none;width:auto;display:flex;gap:24px;align-items:center;overflow-x:auto;padding:12px var(--m) 20px;background:#0A0819e6}#flows h2{display:none}#flows h1,#flows p{position:fixed;left:var(--m);margin:0}#flows h1{top:64px;font-size:20px}#flows p{top:94px}#flows button{white-space:nowrap;flex:none}#flows .main{margin:0;padding:8px 20px}#flows [data-id]:not(.main){width:auto}
 .many .lb svg{display:none}.many .lb b{font-size:11px;line-height:16px;min-width:18px}
 #kinds,#lead{display:none}#panel{left:12px;right:12px;width:auto;top:auto;bottom:84px;transform:none;max-height:44vh;padding:20px}#panel .ic{width:44px;height:44px;margin-bottom:12px}#panel p{margin-bottom:12px}.nx{margin-top:12px}.st{padding:4px 0}.st img{width:28px;height:28px}.long{max-height:17vh;overflow:auto}}

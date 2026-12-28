@@ -5,6 +5,8 @@ const REPO = "https://github.com/ellrin/LoreForge";
 const ids = Object.keys(APPS), narrow = () => innerWidth <= 820;
 const icon = (k) => `icons/${k}.svg`; // copied from each app by build.sh
 const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+let zh = false; try { zh = localStorage.lang === "zh"; } catch {}
+const t = (s) => (zh && ZH[s]) || s;
 function word(t, h) { let x = 0, p = ""; for (const c of t.toUpperCase()) { const [d, w] = GLYPH[c]; p += `<path transform="translate(${x} 0)" d="${d}"/>`; x += w; }
   return `<svg width="${(x - 1.5) * h / 6}" height="${h}" viewBox="0 0 ${x - 1.5} 6" fill="none" stroke="#fff" stroke-width="1" stroke-linecap="square" stroke-miterlimit="2" aria-label="${t}">${p}</svg>`; }
 
@@ -80,24 +82,29 @@ function size() { R.setSize(innerWidth, innerHeight, false); cam.aspect = innerW
 
 // ---- panel
 const P = $("#panel"); const chip = (k) => `<img src="${icon(k)}" alt="${APPS[k].name}">`;
+const pair = (e) => `${APPS[e.a].name} ${zh ? "到" : "to"} ${APPS[e.b].name}`;
 function render() {
   for (const b of $("#flows").querySelectorAll("button")) b.classList.toggle("on", b.dataset.id === flow);
   let h = "", c = "#FCEE0A";
-  if (flow) { const f = F(); h = `<h1>${f.name}</h1><p>${f.line}</p><div class="${f.steps.length > 6 ? "long" : ""}">` + f.steps.map((s, i) => `<button class="st${i === step ? " on" : ""}" data-step="${i}">${chip(s[0])}<span><b>${i + 1}. ${APPS[s[0]].name}</b><small>${esc(s[1])}</small></span></button>`).join("") + "</div>" + (step < f.steps.length - 1 ? `<button class="nx" data-step="${step + 1}">Next step</button>` : ""); }
-  else if (sel?.t === "node") { const a = APPS[sel.id]; c = a.c; h = `<img class="ic" src="${icon(sel.id)}" alt=""><h1>${a.name}</h1><p>${esc(a.line)}</p><a class="go" href="${REPO}/tree/main/${a.name}#readme" target="_blank" rel="noopener">Read more</a>`; }
-  else if (sel?.t === "edge") { const e = E[sel.id]; c = KINDS[e.kind].color; h = `<div class="pair">${chip(e.a)}<span class="ar"></span>${chip(e.b)}</div><h1>${APPS[e.a].name} to ${APPS[e.b].name}</h1><p>${esc(e.text)}</p>` + E.filter((o) => o.key === e.key && o !== e).map((o) => `<button class="ot" data-edge="${o.i}" style="--c:${KINDS[o.kind].color}">${APPS[o.a].name} to ${APPS[o.b].name}<small>${KINDS[o.kind].name}</small></button>`).join(""); }
-  P.hidden = !h; document.body.classList.toggle("many", !!flow && F().steps.length > 6); P.style.setProperty("--c", c); P.innerHTML = h && `<button class="x" aria-label="Close">×</button>` + h; const on = flow ? F().steps.map((s) => s[0]) : [];
+  if (flow) { const f = F(); h = `<h1>${t(f.name)}</h1><p>${esc(t(f.line))}</p><div class="${f.steps.length > 6 ? "long" : ""}">` + f.steps.map((s, i) => `<button class="st${i === step ? " on" : ""}" data-step="${i}">${chip(s[0])}<span><b>${i + 1}. ${APPS[s[0]].name}</b><small>${esc(t(s[1]))}</small></span></button>`).join("") + "</div>" + (step < f.steps.length - 1 ? `<button class="nx" data-step="${step + 1}">${t("Next step")}</button>` : ""); }
+  else if (sel?.t === "node") { const a = APPS[sel.id]; c = a.c; h = `<img class="ic" src="${icon(sel.id)}" alt=""><h1>${a.name}</h1><p>${esc(t(a.line))}</p><a class="go" href="${REPO}/tree/main/${a.name}#readme" target="_blank" rel="noopener">${t("Read more")}</a>`; }
+  else if (sel?.t === "edge") { const e = E[sel.id]; c = KINDS[e.kind].color; h = `<div class="pair">${chip(e.a)}<span class="ar"></span>${chip(e.b)}</div><h1>${pair(e)}</h1><p>${esc(t(e.text))}</p>` + E.filter((o) => o.key === e.key && o !== e).map((o) => `<button class="ot" data-edge="${o.i}" style="--c:${KINDS[o.kind].color}">${pair(o)}<small>${t(KINDS[o.kind].name)}</small></button>`).join(""); }
+  P.hidden = !h; document.body.classList.toggle("many", !!flow && F().steps.length > 6); P.style.setProperty("--c", c); P.innerHTML = h && `<button class="x" aria-label="${t("Close")}">×</button>` + h; const on = flow ? F().steps.map((s) => s[0]) : [];
   P.querySelector(".st.on")?.scrollIntoView({ block: "nearest" });
   for (const k of ids) { const b = N[k].lb.firstChild, i = on.indexOf(k); b.hidden = i < 0; b.textContent = i + 1; }
 }
 function go(o, keep) { flow = o.flow ?? null; step = o.step ?? 0; sel = o.sel ?? null; hov = null; render(); targets(); frame(keep); }
-$("#flows").insertAdjacentHTML("beforeend", FLOWS.map((f, i) => (i === 1 ? "<h2>Day to day</h2>" : "") + `<button data-id="${f.id}"${i ? "" : ` class="main"`}>${i ? f.name : "See the journey"}</button>`).join(""));
+$("#flows").insertAdjacentHTML("beforeend", FLOWS.map((f, i) => (i === 1 ? "<h2 data-en>Day to day</h2>" : "") + `<button data-en data-id="${f.id}"${i ? "" : ` class="main"`}>${i ? f.name : "See the journey"}</button>`).join(""));
 const go1 = $("#flows .main");
 $("#flows").onclick = (e) => { const id = e.target.dataset.id; if (id) go({ flow: id === flow ? null : id }); };
-$("#kinds").innerHTML = Object.entries(KINDS).map(([k, v]) => `<button data-k="${k}" aria-pressed="true" style="--c:${v.color}"><i></i>${v.name}</button>`).join("");
+$("#kinds").innerHTML = Object.entries(KINDS).map(([k, v]) => `<button data-k="${k}" aria-pressed="true" style="--c:${v.color}"><i></i><span data-en>${v.name}</span></button>`).join("");
 $("#kinds").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; const k = b.dataset.k; off.has(k) ? off.delete(k) : off.add(k); b.setAttribute("aria-pressed", !off.has(k)); };
 P.onclick = (e) => { if (e.target.closest(".x")) return go({}); const o = e.target.closest("[data-edge]"); if (o) return go({ sel: { t: "edge", id: +o.dataset.edge } }, true); const s = e.target.closest("[data-step]"); if (s) { step = +s.dataset.step; render(); } };
 addEventListener("keydown", (e) => { if (e.key === "Escape") go({}); if (flow && e.key === "ArrowRight" && step < F().steps.length - 1) { step++; render(); } if (flow && e.key === "ArrowLeft" && step) { step--; render(); } });
+for (const e of document.querySelectorAll("[data-en]")) e.dataset.en = e.textContent;
+function words() { document.documentElement.lang = zh ? "zh-Hant" : "en"; for (const e of document.querySelectorAll("[data-en]")) e.textContent = t(e.dataset.en); for (const s of $("#lang").children) s.classList.toggle("on", (s.lang !== "en") === zh); }
+$("#lang").onclick = () => { zh = !zh; try { localStorage.lang = zh ? "zh" : "en"; } catch {} words(); render(); };
+words();
 $(".word").innerHTML = word("LOREFORGE", 20);
 
 // ---- pointing: nearest icon, else nearest line within reach, measured on the screen
@@ -120,7 +127,7 @@ function tick(now) {
   for (const k of ids) { const n = N[k]; n.p.lerp(n.to, ez); n.a += (litNode(k) - n.a) * (SNAP ? 1 : ez * 1.6 > 1 ? 1 : ez * 1.6);
     n.tile.position.copy(n.p); n.tile.quaternion.copy(cam.quaternion); n.tile.material.opacity = n.a; n.halo.position.copy(n.p); n.halo.material.opacity = n.a * (sel?.id === k || hov?.id === k ? .85 : .42);
     q.copy(n.p).applyMatrix4(cam.matrixWorldInverse); const r = n.size * .5 * u / -q.z; q.copy(n.p).project(cam); n.s = { x: (q.x + 1) / 2 * innerWidth, y: (1 - q.y) / 2 * innerHeight, r, z: q.z };
-    n.lb.style.opacity = n.a < .15 ? 0 : n.a; n.lb.style.zIndex = Math.round((1 - q.z) * 1e5); n.lb.style.transform = `translate(${n.s.x}px,${n.s.y + r + 7}px) translateX(-50%)`; }
+    n.lb.style.opacity = n.a < .15 ? 0 : n.a; n.lb.style.zIndex = Math.round((1 - q.z) * 1e5); n.lb.style.transform = `translate(${n.s.x}px,${n.s.y + r + 3}px) translateX(-50%)`; }
   for (const e of E) { A.copy(N[e.a].p); B.copy(N[e.b].p); D.subVectors(B, A); const L = D.length(); M.addVectors(A, B).multiplyScalar(.5); const cnt = seen[e.key].length, k = (e.n - (cnt - 1) / 2);
     S.crossVectors(e.a < e.b ? D : D.clone().negate(), BACK).normalize();
     if (!row() && e.a !== "brain" && e.b !== "brain") M.multiplyScalar(narrow() ? 1.12 : 1.35);
