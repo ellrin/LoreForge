@@ -1,68 +1,138 @@
-/* L-Control: a list on the left, one page of settings on the right. Colours come from theme.css only. */
-body { display: flex; flex-direction: column; height: 100vh; margin: 0; }
-.ct { flex: 1; min-height: 0; display: grid; grid-template-columns: 176px minmax(0, 1fr); }
-.ct-nav { border-right: 1px solid var(--line); padding: 20px 10px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
-.ct-nav button { text-align: left; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
-.ct-nav button:hover { background: var(--surface-hover); }
-.ct-nav button[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.ct-main { overflow: auto; padding: 24px 32px 48px; outline: none; }
-.ct-page { max-width: 1080px; margin: 0 auto; }
-.ct-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; margin-bottom: 16px; }
-.ct-head h1 { font-size: 20px; margin: 0; }
-.ct h2 { font-size: 15px; margin: 24px 0 10px; }
-.ct-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
-.ct-list > * + * { border-top: 1px solid var(--line); }
-.ct-row { display: flex; align-items: center; gap: 12px 16px; min-height: 52px; padding: 8px 16px; box-sizing: border-box; flex-wrap: wrap; }
-.ct-row .name { width: 150px; flex: none; font-weight: 600; font-size: 14px; }
-.ct-row .rest { flex: 1; min-width: 0; font-size: 13px; }
-.ct-row .dim, .dim { color: var(--muted); font-size: 12px; }
-button.ct-row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.ct-list > * + button.ct-row { border-top: 1px solid var(--line); }
-button.ct-row:hover { background: var(--surface-hover); }
-.ct-row img { width: 28px; height: 28px; flex: none; }
-.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; border: 1.5px solid var(--muted); box-sizing: border-box; }
-.dot.ok { background: var(--ok); border-color: var(--ok); }
-.dot.wait { background: var(--warn); border-color: var(--warn); }
-.ct-lv { display: inline-block; padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--text); }
-.ct-lv.strong { border-color: var(--accent-text); color: var(--accent-text); }
-.ct-lv.deep { background: var(--accent-soft); border-color: var(--accent-text); color: var(--accent-text); font-weight: 600; }
-.ct-lvs { display: flex; flex-wrap: wrap; gap: 6px; }
-.ct-levels { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
-.ct-levels .ct-card { padding: 14px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; min-width: 0; }
-.ct-main .engine-chip { max-width: 100%; min-height: 36px; }
-.ct-split { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 28px; max-width: 1280px; }
-.ct-tabs { display: flex; flex-direction: column; gap: 2px; }
-.ct-tabs button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px 0 8px; border: 1px solid transparent; border-radius: 10px; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
-.ct-tabs button:hover { background: var(--surface-hover); }
-.ct-tabs button[aria-pressed="true"] { background: var(--surface-hover); border-color: var(--line-strong); font-weight: 600; }
-.ct-tabs img, .ct-tabs .noicon { width: 22px; height: 22px; }
-.noicon { width: 28px; flex: none; }
-.ct-conn, .ct-list { height: auto !important; }
-.ct-flow { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; overflow: hidden; }
-.ct-flow li { position: relative; padding: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
-.ct-flow li:not(:last-child)::after { content: ""; position: absolute; left: 100%; top: 50%; width: 12px; height: 2px; background: var(--line-strong); }
-.ct-flow b { font-size: 13px; }
-.ct-flow .engine-chip { font-size: 12px; }
-.set .engine-chip { border-color: var(--accent-text); }
+/* L-Control: light and colour say it, words only where the user chooses. The author chose the level lines (模型) and the
+   rings (各 app) from pictures: labels with counts on every row were too many words. Colours come from theme.css only. */
+:root { --l-fast: color-mix(in srgb, var(--muted) 80%, var(--bg)); --l-balanced: var(--accent); --l-strong: var(--accent-2); --l-deep: var(--accent-3); --l-other: var(--line-strong);
+  --t-fast: var(--muted); --t-balanced: var(--accent-text); --t-strong: var(--accent-2-text); --t-deep: var(--accent-3-text); --t-other: var(--muted); }
+.fast { --c: var(--l-fast); --t: var(--t-fast); } .balanced { --c: var(--l-balanced); --t: var(--t-balanced); } .strong { --c: var(--l-strong); --t: var(--t-strong); }
+.deep { --c: var(--l-deep); --t: var(--t-deep); } .other { --c: var(--l-other); --t: var(--t-other); }
+body { margin: 0; height: 100vh; background: radial-gradient(1100px 600px at 60% -10%, color-mix(in srgb, var(--accent-2) 9%, var(--bg)), var(--bg)); }
+header.top { display: none; }
+.ct { height: 100vh; display: grid; grid-template-columns: 88px minmax(0, 1fr); }
+.ct button { font: inherit; color: inherit; cursor: pointer; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.ct-nav { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 0; overflow: auto; }
+.ct-nav img { width: 34px; margin-bottom: 22px; flex: none; }
+.ct-nav button { width: 68px; min-height: 56px; padding: 0; flex: none; border: 0; border-radius: 16px; background: none; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.ct-nav svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ct-nav span { font-size: 12px; display: none; }
+.ct-nav button:hover { color: var(--text); }
+.ct-nav button:is(:hover, :focus-visible, [aria-current="page"]) span { display: block; }
+.ct-nav button[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); }
+
+.ct-main { overflow: auto; outline: none; }
+.ct-page { max-width: 1180px; min-height: 100%; margin: 0 auto; padding: 48px 48px 48px 32px; box-sizing: border-box; display: flex; flex-direction: column; }
+.ct-page.wide { max-width: 1700px; }
+.ct-page.mid { justify-content: center; }
+.ct-act { display: flex; justify-content: flex-end; margin-bottom: 20px; }
+.ct-main .btn { min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; }
+/* a control that is a whole picture: the model button lies over it */
+.over { position: relative; }
+.ct-main .over .engine-chip { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; opacity: 0; cursor: pointer; }
+.over:hover .mod, .over:focus-within .mod { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 5px; }
+
+/* 模型: a line for each level, a column for each app */
+.ct-grid { flex: 1; display: grid; grid-template-columns: 184px repeat(var(--n), minmax(0, 1fr)); grid-template-rows: repeat(4, minmax(96px, 1fr)) 64px 84px; }
+.ct-level { grid-column: 1; align-self: center; padding: 4px 8px 4px 18px; }
+.ct-level::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 3px; background: var(--c); box-shadow: 0 0 14px var(--c); }
+.ct-level .lab { font-size: 14px; color: var(--t); }
+.ct-level .mod { font-size: 23px; font-weight: 500; line-height: 1.3; color: var(--text); }
+.ct-level .mod small { font-size: 15px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+.ct-level.other::before { box-shadow: none; }
+.ct-col { grid-row: 1 / -1; display: grid; grid-template-rows: subgrid; padding: 0; border: 0; background: none; position: relative; border-radius: 14px; min-width: 0; }
+.ct-col::before { content: ""; position: absolute; top: 0; bottom: 84px; left: 50%; width: 1px; background: var(--line); }
+.ct-col:is(:hover, :focus-visible)::before { background: var(--accent-text); }
+.ct-col i { position: relative; display: grid; place-items: center; }
+.ct-col i::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line-strong); }
+.ct-col i.other::before { background: var(--line); }
+.ct-col i::after { content: ""; position: relative; width: var(--s, 5px); height: var(--s, 5px); border-radius: 50%; background: var(--l-other); }
+.ct-col i.on::after { background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--c) 70%, white), var(--c) 60%); box-shadow: 0 0 22px color-mix(in srgb, var(--c) 55%, transparent); }
+.ct-col i.other.on::after { background: var(--bg); border: 1.5px solid var(--muted); box-shadow: none; box-sizing: border-box; }
+.ct-col span { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; color: var(--muted); }
+.ct-col:hover span { color: var(--text); }
+.ct-col .pic { width: 42px; height: 42px; }
+.pic { flex: none; }
+svg.pic { fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 各 app: a ring for each app, its parts in the colours of the levels */
+.ct-key { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px 32px; font-size: 14px; color: var(--muted); margin-bottom: 12px; }
+.ct-key span { display: flex; align-items: center; gap: 9px; }
+.lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px var(--c); flex: none; box-sizing: border-box; }
+.lamp.other { background: none; border: 1.5px solid var(--muted); box-shadow: none; }
+.ct-key .lamp.other { background: var(--c); border: 0; }
+.ct-rings { flex: 1; display: flex; flex-wrap: wrap; justify-content: center; align-content: space-evenly; gap: 28px 20px; }
+.ct-rings button { width: 176px; border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; font-size: 15px; }
+.ring { position: relative; width: 146px; height: 146px; display: grid; place-items: center; transition: transform .2s; }
+.ct-rings button:hover .ring { transform: scale(1.04); }
+.ring > svg:first-child { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
+.ring > svg:first-child circle { fill: none; stroke: var(--c); stroke-width: 6; stroke-linecap: round; }
+.ring .pic { width: 66px; height: 66px; }
+@media (prefers-reduced-motion: reduce) { .ring { transition: none; } }
+
+/* one app: its ring, then its steps */
+.ct-app { display: flex; align-items: center; gap: 24px; margin-bottom: 34px; }
+.ct-app .ring { width: 104px; height: 104px; } .ct-app .ring .pic { width: 48px; height: 48px; }
+.ct-app h1 { font-size: 26px; font-weight: 500; margin: 0; flex: 1; }
+.ct-app .btns { display: flex; gap: 8px; }
+.ct-back { width: 40px; height: 44px; border: 0; background: none; display: grid; place-items: center; }
+.ct-back::before { content: ""; width: 10px; height: 10px; border: solid var(--muted); border-width: 0 0 1.8px 1.8px; transform: rotate(45deg); }
+.ct-back:hover::before { border-color: var(--text); }
+.ct-flow { list-style: none; margin: 0 0 36px; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.ct-flow li { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 6px 4px; }
+.ct-flow li::before { content: ""; width: 22px; height: 22px; margin-bottom: 8px; border-radius: 50%; background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--c) 70%, white), var(--c) 60%); box-shadow: 0 0 18px color-mix(in srgb, var(--c) 55%, transparent); position: relative; z-index: 1; }
+.ct-flow li:not(:last-child)::after { content: ""; position: absolute; left: calc(50% + 17px); width: calc(100% - 34px); top: 16px; height: 1.5px; background: var(--line-strong); }
+.ct-flow b { font-size: 14px; font-weight: 500; }
+.mod { font-size: 13px; color: var(--muted); }
+.set .mod { color: var(--accent-text); }
+.ct-row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 6px 8px; box-sizing: border-box; border-top: 1px solid var(--line); }
+.ct-list > :first-child, .ct-list > :first-child > summary { border-top: 0; }
+.ct-row .name { width: 220px; flex: none; font-size: 15px; }
+.ct-row .rest { flex: 1; min-width: 0; font-size: 15px; }
+.dim { color: var(--muted); font-size: 13px; }
+.ct-row.over:hover { background: var(--surface-hover); }
+.ct-row .mod { font-size: 14px; }
 details.ct-group > summary { list-style: none; cursor: pointer; }
 details.ct-group > summary::-webkit-details-marker { display: none; }
 details.ct-group > summary:hover { background: var(--surface-hover); }
-details.ct-group > summary::after, button.ct-row.go::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-left: auto; flex: none; }
+details.ct-group > summary::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-left: auto; margin-right: 6px; flex: none; }
 details.ct-group[open] > summary::after { transform: rotate(135deg); }
-details.ct-group .ct-row:not(summary) { padding-left: 32px; border-top: 1px solid var(--line); }
-.ct-row .name.step { width: 220px; font-weight: 400; }
-.ct-conn { padding: 4px 16px; }
+details.ct-group > .ct-row:not(summary) { padding-left: 28px; border-top: 0; min-height: 44px; }
+.ct-lamps { display: flex; flex-wrap: wrap; gap: 9px; }
+
+/* 備份 */
+.lamp.ok { --c: var(--ok); } .lamp.wait { --c: var(--warn); }
+.lamp.none { background: none; border: 1.5px solid var(--muted); box-shadow: none; }
+.ct-row.big { min-height: 62px; }
+.ct-row .num { font-size: 21px; font-weight: 500; }
+
+/* AI 服務: the shared connections panel, without its frame */
+.ct-conn { height: auto !important; }
 .ct-conn .set-label { display: none; }
 .ct-conn .set-sec { gap: 0; }
-.ct-conn .set-row { min-height: 52px; padding: 6px 0; }
+.ct-conn .set-row { min-height: 76px; padding: 8px; box-sizing: border-box; }
 .ct-conn .set-row + .set-row { border-top: 1px solid var(--line); }
-.ct-conn .set-row > .k { color: var(--text); font-weight: 600; }
-.ct-empty { padding: 28px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ct-conn .set-row > .k { width: 156px; font-size: 17px; color: var(--text); display: flex; align-items: center; gap: 14px; }
+.ct-conn .set-row > .k::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; flex: none; }
+.ct-conn .set-row:has(select, .chip.ok, .v.mono, [role="switch"]) > .k::before { background: var(--ok); border-color: var(--ok); box-shadow: 0 0 12px var(--ok); }
+.ct-conn .set-row:has(input[type="number"]) > .k::before { visibility: hidden; }
+
+/* 外觀 */
+.ct-look h4, .ct-look h5 { display: none; }
+.ct-look .theme-grid { gap: 14px; margin-bottom: 14px; }
+.ct-look .theme-grid:nth-of-type(2) { margin-bottom: 44px; }
+.ct-look .theme-card { padding: 0; gap: 9px; border: 0; background: none; font-size: 14px; color: var(--muted); }
+.ct-look .theme-card .theme-sw { height: 64px; border-radius: 12px; }
+.ct-look .theme-card .theme-nm { font-size: 14px; text-align: center; }
+.ct-look .theme-card[aria-pressed="true"] { box-shadow: none; color: var(--text); }
+.ct-look .theme-card[aria-pressed="true"] .theme-sw { outline: 2px solid var(--accent-text); outline-offset: 4px; }
+
+.ct-empty { display: flex; flex-direction: column; align-items: center; gap: 18px; text-align: center; color: var(--muted); }
+.ct-empty .pic { width: 88px; height: 88px; }
+
 @media (max-width: 900px) {
-  .ct-split { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .ct-tabs { flex-flow: row wrap; }
-  .ct { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .ct-nav { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 12px; overflow-x: auto; }
-  .ct-nav button { white-space: nowrap; }
-  .ct-main { padding: 18px 16px 40px; }
+  .ct { grid-template-columns: 76px minmax(0, 1fr); }
+  .ct-page { padding: 32px 20px 32px 12px; }
+  .ct-grid { grid-template-columns: 128px repeat(var(--n), minmax(0, 1fr)); }
+  .ct-col { --k: .62; } .ct-col .pic { width: 34px; height: 34px; } .ct-col span { font-size: 11.5px; }
+  .ct-level .mod { font-size: 19px; } .ct-level { padding-left: 14px; }
+  .ct-row .name { width: 170px; }
 }
