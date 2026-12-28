@@ -28,6 +28,7 @@ header{position:fixed;left:var(--m);top:40px}#top{position:fixed;right:var(--m);
 .ot{display:block;width:100%;padding:4px 0 4px 16px;margin-top:8px;border-left:3px solid var(--c)}.ot:hover{background:#ffffff12}.ot small{display:none}
 .st{display:flex;gap:16px;align-items:center;width:100%;padding:8px 0;opacity:.6}.st:hover,.st.on{opacity:1}.st b{font-weight:600}.st.on b{color:var(--y)}.st img{width:32px;height:32px}.st small{display:block;font-size:16px;line-height:1.4;color:var(--soft);text-wrap:balance}.st:not(.on) small{display:none}
 #panel>*{flex:none}#panel>.long{flex:0 1 auto;min-height:64px;overflow:auto;scrollbar-width:thin;scrollbar-color:#4A4470 transparent}.long .st{padding:3px 0}.long .st img{width:28px;height:28px}
+.st.on{align-items:flex-start}.st .he{display:flex;gap:8px;align-items:flex-start;margin-top:8px;color:#C9B8FF}#panel .st .he img{width:18px;height:18px;flex:none}
 .nx{align-self:flex-start;margin-top:24px;background:var(--y);color:var(--night);font-weight:600;padding:8px 24px;clip-path:polygon(0 0,100% 0,100% 70%,calc(100% - 11px) 100%,0 100%)}.nx:hover{background:#fff}
 @media(max-height:720px) and (min-width:821px){#flows h1{font-size:26px}#flows p{margin-bottom:24px}#flows .main{margin-bottom:24px}#panel{padding:24px}}
 /* a middle-sized window: an open panel takes the place of the menu, so the map keeps its room */

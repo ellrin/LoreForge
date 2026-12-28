@@ -49,21 +49,24 @@ const find = (v) => E.find((e) => e.a === v[0] && e.b === v[1] && e.kind === v[2
 
 // ---- what is lit
 const F = () => FLOWS.find((f) => f.id === flow);
-const flowNodes = () => [...new Set(F().steps.map((s) => s[0]))];
+// L-Echo helps in nearly every app, so in a function it stands beside all the steps; at the end of the row it looked like one step among many
+const flowNodes = () => [...new Set([...F().steps.map((s) => s[0]), "echo"])];
+const helps = (k) => { const o = E.filter((e) => e.key === ["echo", k].sort().join()); return o.find((e) => e.kind === "help") ?? o.find((e) => e.b === "echo") ?? o[0]; };
+const helpAt = (i) => { const k = F().steps[i][0], e = k === "echo" ? null : helps(k); return e && !flowEdges().some((o) => o.key === e.key) ? e : null; }; // not said twice when the step itself is with L-Echo
 const stepEdge = (i, f = F()) => { const s = f.steps; return i ? find(s[i][2] ?? [s[i - 1][0], s[i][0], "next"]) : null; };
 const flowEdges = () => F().steps.map((s, i) => stepEdge(i)).filter(Boolean);
 const route = FLOWS[0].steps.map((s, i) => stepEdge(i, FLOWS[0])).filter(Boolean); // the journey, in order
 const calm = () => (!flow || flow === FLOWS[0].id) && !sel && !hov; // nothing asked for: only the journey speaks
 const YEL = new THREE.Color("#FCEE0A");
 function litEdge(e) { if (off.has(e.kind) && !(calm() && route.includes(e))) return 0;
-  if (flow) return flowEdges().includes(e) ? (stepEdge(step) === e ? 1 : .6) : 0; if (calm()) return route.includes(e) ? .9 : .1; if (e.kind === "next") return 0;
+  if (flow) return flowEdges().includes(e) ? (stepEdge(step) === e ? 1 : .6) : helpAt(step) === e ? .7 : F().steps.length <= 5 && F().steps.some((s, i) => helpAt(i) === e) ? .28 : 0; if (calm()) return route.includes(e) ? .9 : .1; if (e.kind === "next") return 0;
   const f = sel ?? hov; if (f?.t === "node") return e.a === f.id || e.b === f.id ? .95 : .05; if (f?.t === "edge") return f.id === e.i ? 1 : e.key === E[f.id].key ? .5 : .06; return .4; }
 function litNode(k) { if (flow) return flowNodes().includes(k) ? 1 : .1;
   const f = hov?.t === "edge" ? hov : sel ?? hov; if (f?.t === "node") return k === f.id || E.some((e) => e.kind !== "next" && !off.has(e.kind) && ((e.a === f.id && e.b === k) || (e.b === f.id && e.a === k))) ? 1 : .2; if (f?.t === "edge") return [E[f.id].a, E[f.id].b].includes(k) ? 1 : .2; return 1; }
 const row = () => !!flow; // a chosen function stands in a row, in order; the rest step back
 function targets() {
   const on = flow ? flowNodes() : [], gap = narrow() && !wide() ? 2.2 : 3.7, up = narrow() && !wide() ? 1.5 : .55;
-  for (const k of ids) { const i = on.indexOf(k), [x, y, z] = spot(k); if (!flow) N[k].to.set(x, y, z); else if (i < 0) N[k].to.set(x * 1.5, y * 1.5, -9); else if (on.length <= 5) N[k].to.set((i - (on.length - 1) / 2) * gap, i % 2 ? -up : up, 3);
+  for (const k of ids) { const i = on.indexOf(k), [x, y, z] = spot(k); if (!flow) N[k].to.set(x, y, z); else if (i < 0) N[k].to.set(x * 1.5, y * 1.5, -9); else if (on.length <= 5) { const o = on.filter((x) => x !== "echo"), m = (o.length - 1) / 2, j = o.indexOf(k) - m; k === "echo" ? N[k].to.set(0, 2.6, 3) : N[k].to.set(j * gap * (o.length < 3 ? (narrow() ? 2.4 : 1.6) : 1), -up * (1 - Math.abs(j) / (m || 1)) - .6, 3); } // L-Echo above, the steps in an arc under it: its lines cross nothing
     else { const per = 4, r = Math.floor(i / per), c = r % 2 ? per - 1 - i % per : i % per, rows = Math.ceil(on.length / per); N[k].to.set((c - (per - 1) / 2) * 3.4, ((rows - 1) / 2 - r) * 3.1, 3); } } } // a long one winds down like a river
 
 // ---- camera: the nearest distance at which every wanted node is inside the free part of the window
@@ -91,7 +94,7 @@ const pair = (e) => `${APPS[e.a].name} ${zh ? "到" : "to"} ${APPS[e.b].name}`;
 function render() {
   for (const b of $("#flows").querySelectorAll("button")) b.classList.toggle("on", b.dataset.id === flow);
   let h = "", c = "#FCEE0A";
-  if (flow) { const f = F(); h = `<h1>${t(f.name)}</h1><p>${esc(t(f.line))}</p><div class="${f.steps.length > 6 ? "long" : ""}">` + f.steps.map((s, i) => `<button class="st${i === step ? " on" : ""}" data-step="${i}">${chip(s[0])}<span><b>${i + 1}. ${APPS[s[0]].name}</b><small>${esc(t(s[1]))}</small></span></button>`).join("") + "</div>" + (step < f.steps.length - 1 ? `<button class="nx" data-step="${step + 1}">${t("Next step")}</button>` : ""); }
+  if (flow) { const f = F(); h = `<h1>${t(f.name)}</h1><p>${esc(t(f.line))}</p><div class="${f.steps.length > 6 ? "long" : ""}">` + f.steps.map((s, i) => `<button class="st${i === step ? " on" : ""}" data-step="${i}">${chip(s[0])}<span><b>${i + 1}. ${APPS[s[0]].name}</b><small>${esc(t(s[1]))}</small>${i === step && helpAt(i) ? `<small class="he">${chip("echo")}${esc(t(helpAt(i).text))}</small>` : ""}</span></button>`).join("") + "</div>" + (step < f.steps.length - 1 ? `<button class="nx" data-step="${step + 1}">${t("Next step")}</button>` : ""); }
   else if (sel?.t === "node") { const a = APPS[sel.id]; c = a.c; h = `<img class="ic" src="${icon(sel.id)}" alt=""><h1>${a.name}</h1><p>${esc(t(a.line))}</p><a class="go" href="${REPO}/tree/main/${a.name}#readme" target="_blank" rel="noopener">${t("Read more")}</a>`; }
   else if (sel?.t === "edge") { const e = E[sel.id]; c = KINDS[e.kind].color; h = `<div class="pair">${chip(e.a)}<span class="ar"></span>${chip(e.b)}</div><h1>${pair(e)}</h1><p>${esc(t(e.text))}</p>` + E.filter((o) => o.key === e.key && o !== e).map((o) => `<button class="ot" data-edge="${o.i}" style="--c:${KINDS[o.kind].color}">${pair(o)}<small>${t(KINDS[o.kind].name)}</small></button>`).join(""); }
   P.hidden = !h; document.body.classList.toggle("open", !!h); document.body.classList.toggle("many", !!flow && F().steps.length > 6); P.style.setProperty("--c", c); P.innerHTML = h && `<button class="x" aria-label="${t("Close")}">×</button>` + h; const on = flow ? F().steps.map((s) => s[0]) : [];

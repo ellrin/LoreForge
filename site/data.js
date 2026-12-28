@@ -60,6 +60,9 @@ const LINKS = [
   ["echo","slide","help","Tell it what to change on a page. It is applied when you agree."],
   ["echo","council","help","Talk to L-Echo during a meeting, and share what it says with the table."],
   ["echo","shelf","help","Describe a file and L-Echo finds it through L-Shelf."],
+  ["echo","lab","help","Talk a study over with L-Echo, and keep the result as a plan or a note."],
+  ["echo","course","help","Explain a lesson in your own words. Echo asks about what you left out."],
+  ["chron","echo","help","Ask L-Echo what is due and how far you are."],
 ];
 // The first is the main one, with every app; the others are small things done day to day.
 // recommended ways to use several apps together; via = the link this step travels, [from,to,kind]
@@ -167,6 +170,9 @@ const ZH = {
   "Tell it what to change on a page. It is applied when you agree.": "說出這一頁要改什麼，你同意後才套用。",
   "Talk to L-Echo during a meeting, and share what it says with the table.": "開會時和 L-Echo 討論，再把它說的分享給大家。",
   "Describe a file and L-Echo finds it through L-Shelf.": "描述一個檔案，L-Echo 透過 L-Shelf 幫你找。",
+  "Talk a study over with L-Echo, and keep the result as a plan or a note.": "和 L-Echo 討論實驗，結論存成計畫或筆記。",
+  "Explain a lesson in your own words. Echo asks about what you left out.": "用自己的話講一遍，Echo 會問你漏掉的地方。",
+  "Ask L-Echo what is due and how far you are.": "問 L-Echo 什麼快到期、進度到哪裡。",
   "The whole journey": "完整旅程",
   "From a loose idea to the talk, with all eleven apps.": "從一個念頭到上台報告，十一個 app 全程接力。",
   "Talk the idea over.": "先聊聊你的點子。",
