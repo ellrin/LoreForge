@@ -6,8 +6,7 @@
 它接 Claude 或本機模型，**知道你知道什麼**（讀 L-Brain），話不多、以中文為主、偏學習討論；
 討論中的想法可以用「特化按鈕」整理後存成 L-Paper 的筆記或 L-Brain 的知識卡。
 
-icon 草圖：`docs/assets/loreecho-logo-draft.svg`（賽博龐克機器人頭的輪廓：後梳的頭髮、圓形護目鏡、
-額頭裂痕、下顎護板、小鬍子、高領；風格同其他 app 的 logo：深紫底、霓虹線條、發光、紅藍錯位）。
+icon：`L-Echo/apps/desktop/icons/logo.svg`（一個人：黃髮、白臉、紫衣、薄荷綠耳麥、紅墨鏡，黑框；範本人物是同一個人）。
 
 ## 1. 外觀與視窗
 

@@ -1,22 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="160 110 704 870" width="704" height="870">
-  <!-- L-Echo example character, searching: the app icon's outline, no background -->
-  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
-    <g stroke="#12AFC0" stroke-width="16">
-      <path d="M512 262 C646 262 722 330 724 440 L718 548 C714 616 680 668 628 704 L576 742 L448 742 L396 704 C344 668 310 616 306 548 L300 440 C302 330 378 262 512 262 Z"/>
-      <path d="M396 730 L276 870 M628 730 L748 870 M276 870 L332 960 M748 870 L692 960 M436 770 L512 830 L588 770"/>
-      <polyline points="300,428 344,428 344,484 300,484"/>
-      <polyline points="724,428 680,428 680,484 724,484"/>
-      <line x1="498" y1="456" x2="526" y2="456"/>
-      <path d="M514 486 L502 572 Q512 582 530 574"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="112 130 800 800" width="800" height="800">
+  <!-- L-Echo example character, searching: the person of the app icon, no background.
+       Colours say what a part is: hair yellow, body white, clothes purple, machine mint, glasses red; the dark
+       fill and edge keep the white lines visible on a light theme -->
+  <g transform="translate(51.2 130) scale(9.216)" fill="none" stroke-width="3.47" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#1B1D2B" stroke="#1B1D2B" stroke-width="6.4" d="M16 83L19 77L30 72L27 59L34 62L40 66H60L66 62L73 59L70 72L81 77L84 83Z"/>
+    <path fill="#1B1D2B" stroke="#1B1D2B" stroke-width="6.4" d="M40 61V69L50 80L60 69V61Z"/>
+    <path stroke="#E8F1FF" d="M40 61V69L50 80L60 69V61"/>
+    <path stroke="#B98CFF" d="M44 83L30 72L27 59L34 62M56 83L70 72L73 59L66 62M30 72L19 77L16 83M70 72L81 77L84 83"/>
+    <g transform="translate(0 0) rotate(-3 50 66)">
+      <path fill="#1B1D2B" stroke="#1B1D2B" stroke-width="6.4" d="M32 42L35 55L45 65H55L65 55L68 42Q72 12 45 14L51 18Q24 21 32 42Z"/>
+      <path stroke="#1B1D2B" stroke-width="6.4" d="M69 46L75 40V29"/>
+      <path stroke="#E8F1FF" d="M32 42L35 55L45 65H55L65 55L68 42M40 61V66M60 66V61"/>
+      <path stroke="#E8F1FF" stroke-width="3" d="M47.5 57.5H53"/>
+      <path stroke="#FFD23F" d="M32 42Q24 21 51 18L45 14Q72 12 68 42M34 34L58 24"/>
+      <path stroke="#8DF5CF" d="M69 46L75 40V29M60 53L63 50"/>
+      <g transform="translate(1.3 0)" stroke="#FF3048" fill="#FF3048" stroke-width="2.6"><path d="M44 42H56"/><circle cx="40" cy="43" r="6.7"/><circle cx="60" cy="43" r="6.7"/></g>
     </g>
-    <g stroke="#E0A100" stroke-width="14">
-      <path d="M352 330 C392 214 520 168 664 214"/><path d="M420 300 C470 220 580 206 690 262"/>
-      <circle cx="432" cy="456" r="66"/><circle cx="592" cy="456" r="66"/>
-      <polyline points="490,742 512,806 534,742"/>
-    </g>
-    <g stroke="#12AFC0" stroke-width="11"><path d="M372 384 Q420 372 478 346"/><path d="M546 346 Q604 372 652 384"/><path d="M474 640 Q512 622 550 640"/></g>
-    <g stroke="#E0A100" stroke-width="11"><path d="M372 452 Q432 432 492 446"/><path d="M532 446 Q592 432 652 452"/></g>
-    <g fill="#E0A100" stroke="none"><circle cx="458" cy="474" r="12"/><circle cx="614" cy="474" r="12"/></g>
-    <g fill="none" stroke="#E0249F" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"><circle cx="796" cy="330" r="44"/><path d="M828 362 L872 410"/></g>
+    <g stroke="#1B1D2B" stroke-width="5.6"><circle cx="80" cy="14" r="5.4"/><path d="M84 18L89 23.5"/></g>
+    <g stroke="#8DF5CF" stroke-width="2.8"><circle cx="80" cy="14" r="5.4"/><path d="M84 18L89 23.5"/></g>
   </g>
 </svg>

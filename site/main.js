@@ -20,7 +20,7 @@ const spot = (k) => (narrow() && !wide() ? TALL : WIDE)[k];
 
 // ---- scene
 const cv = $("#gl"); let R;
-try { R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true }); } catch (e) { document.body.classList.add("flat"); throw e; } // no 3D here: the drawn map is shown
+try { R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true }); } catch (e) { document.body.classList.add("flat"); throw e; } // no 3D here: the picture of the map is shown
 R.setPixelRatio(Math.min(devicePixelRatio, 2));
 const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(38, 1, .1, 200), ctl = new OrbitControls(cam, cv);
 ctl.enableDamping = true; ctl.enablePan = false; ctl.minDistance = 5; ctl.maxDistance = 95;
