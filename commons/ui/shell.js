@@ -271,8 +271,13 @@
   const ENGINE_LABEL = { local: "地", claude: "雲" };
   const engines = {
     data: null,
+    asking: null,
+    /** One request at a time: opening 設定 → 模型 used to send the same question 16 times. */
     async get(force) {
       if (this.data && !force) return this.data;
+      return (this.asking ??= this.read().finally(() => { this.asking = null; }));
+    },
+    async read() {
       try {
         const r = await fetch("/api/engines", { cache: "no-store" });
         this.data = r.ok ? await r.json() : null;
@@ -1008,7 +1013,11 @@
       const finish = (v) => { result = v; dlg.close(); };
       for (const a of actions ?? [{ label: "確定", primary: true }]) {
         const b = h("button", { type: "button", class: "btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "") }, a.icon ? icon(a.icon) : null, a.label);
-        b.onclick = async () => { if ((await a.run?.(dlg, body)) !== false) finish(a.id ?? a.label); };
+        b.onclick = async () => {
+          if (b.disabled) return;
+          b.disabled = true;                     // a second click while it ran did the thing twice
+          try { if ((await a.run?.(dlg, body)) !== false) finish(a.id ?? a.label); } finally { b.disabled = false; }
+        };
         foot.append(b);
       }
       dlg.append(h("div", { class: "dlg" }, h("div", { class: "dlg-head" }, h("h2", {}, title), ico("x", "關閉 Esc", () => dlg.close(), { class: "ico close" })), body, foot));

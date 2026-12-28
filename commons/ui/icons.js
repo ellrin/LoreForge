@@ -248,7 +248,8 @@ function paintIcons(root = document) {
     const b = e.target.closest?.(".ico[aria-label]");
     if (b && !b.contains(e.relatedTarget)) hide();
   });
-  document.addEventListener("mousedown", hide);
+  // a press can open something under a still mouse (L-Echo's window: 送出 covered its functions)
+  document.addEventListener("mousedown", () => { keyed = true; hide(); });
   // A redraw after a key press can put a new button under a still mouse;
   // only a real mouse move brings the labels back.
   document.addEventListener("keydown", () => { keyed = true; hide(); });
