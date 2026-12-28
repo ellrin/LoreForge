@@ -146,6 +146,8 @@ pub struct Engines {
     /// The `agy` binary for its sign-in (`None` = search) and the terminal sign-ins open in.
     pub agy_bin: Option<std::path::PathBuf>,
     pub terminal: Terminal,
+    /// Held while a CLI updates itself ([`Engines::update_cli`]).
+    updating: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// A listing is refreshed by itself when older than this (a day).
@@ -228,6 +230,7 @@ impl Engines {
             key_error: Arc::new(std::sync::Mutex::new(None)),
             agy_bin: None,
             terminal: Arc::new(connect::os_terminal),
+            updating: Arc::default(),
         }
     }
 
@@ -1068,6 +1071,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
     e.probe_codex(); // so the first GET can already say whether Codex is signed in
     let e = Arc::new(e);
     let (k, l) = (e.clone(), e.clone());
+    let u = e.clone();
     let (g, p, o, r, q) = (e.clone(), e.clone(), e.clone(), e.clone(), e);
     axum::Router::new()
         .route(
@@ -1130,6 +1134,19 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
                 async move {
                     let Some(Json(body)) = body else { return bad("要送 JSON 物件") };
                     match e.login(&body).await {
+                        Ok(v) => Json(v).into_response(),
+                        Err(x) => refused(x),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/engines/update",
+            post(move |body: Option<Json<Value>>| {
+                let e = u.clone();
+                async move {
+                    let Some(Json(body)) = body else { return bad("要送 JSON 物件") };
+                    match e.update_cli(&body).await {
                         Ok(v) => Json(v).into_response(),
                         Err(x) => refused(x),
                     }

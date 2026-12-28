@@ -325,6 +325,47 @@ impl Engines {
         }
         Ok(json!({ "command": command }))
     }
+
+    /// `POST /api/engines/update` `{ engine }`: the CLI's own `update`, because new models come with
+    /// a new CLI. Answers `{ before, after }`, the versions; the model lists are read again.
+    pub async fn update_cli(&self, body: &Value) -> Result<Value, Refused> {
+        let engine = body["engine"].as_str().unwrap_or("");
+        let bin = match engine {
+            "claude" => claude_code::binary(self.cli.bin.as_deref()),
+            "codex" => self.codex_cli(),
+            "agy" => self.agy_bin.clone().filter(|p| p.is_file()).or_else(|| self.agy_bin.is_none().then(agy::binary).flatten()),
+            _ => return Err("這個引擎不用更新".into()),
+        };
+        let bin = bin.ok_or("還沒安裝")?;
+        // one update at a time: two of them write the same files
+        let _one = self.updating.try_lock().map_err(|_| "正在更新，等它完成")?;
+        let before = cli_version(&bin).await;
+        run_cli(&bin, "update", 300).await.map_err(|e| Refused::from(format!("沒有更新成功：{e}")))?;
+        let after = cli_version(&bin).await;
+        let _ = tokio::join!(self.refresh_google(), self.refresh_claude());
+        Ok(json!({ "before": before, "after": after }))
+    }
+}
+
+/// Run `<bin> <arg>` with nothing to type into; its last line is the error.
+async fn run_cli(bin: &std::path::Path, arg: &str, secs: u64) -> Result<String, String> {
+    // an app opened from the Finder has a bare PATH, where an npm-installed CLI does not find node
+    let dir = bin.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = format!("{dir}:/opt/homebrew/bin:/usr/local/bin:{}", std::env::var("PATH").unwrap_or_default());
+    let mut c = tokio::process::Command::new(bin);
+    c.arg(arg).env("PATH", path).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(secs), c.output()).await.map_err(|_| "等太久了".to_string())?.map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Err(text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("沒有說明原因").chars().take(200).collect())
+}
+
+/// The version number a CLI prints (`2.1.316`), "" when it says none.
+async fn cli_version(bin: &std::path::Path) -> String {
+    let said = run_cli(bin, "--version", 20).await.unwrap_or_default();
+    said.split_whitespace().find(|w| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.')).unwrap_or("").to_string()
 }
 
 /// `private/shared/engine.toml`'s Codex and own-key lines on top of the routing settings.

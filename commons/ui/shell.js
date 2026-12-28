@@ -486,6 +486,13 @@
     const redraw = () => { if (el.isConnected && el.dataset.tab === "model") buildModels(el).then(() => paintIcons(el)); };
     const act = (label, run) => h("button", { type: "button", class: "btn small", onclick: run }, label);
     const chipOf = (ok, text) => h("span", { class: "chip" + (ok ? " ok" : "") }, text);
+    // 更新: new models come with a new CLI, so each service that runs through one updates here
+    const renew = (engine) => act("更新", async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = "更新中…";
+      try { const r = await engines.post("update", { engine }); toast(r.before === r.after ? `${ENGINE_NAME[engine]} 已是最新${r.after ? `（${r.after}）` : ""}` : `${ENGINE_NAME[engine]} 更新到 ${r.after}`); redraw(); }
+      catch (x) { toast(x.message, { err: true }); }
+      b.disabled = false; b.textContent = "更新";
+    });
     const L = d.local ?? {}, C = d.claude ?? {}, X = d.codex, K = d.key;
     const ready = engineReady(d), usable = Object.keys(ENGINE_NAME).filter((k) => ready[k] && (k !== "agy" || d.google));
     const conn = h("div", { class: "set-sec" }, h("div", { class: "set-label" }, usable.length ? "連線" : "連上一個就能用"));
@@ -497,16 +504,16 @@
     if (csel?.tagName === "SELECT") csel.onchange = () => engines.put({ claude: { model: csel.value } }).then(redraw).catch((e) => toast(e.message, { err: true }));
     const vias = Object.entries(C.vias ?? {}).filter(([, ok]) => ok).map(([v]) => [v, v === "subscription" ? "訂閱" : "金鑰"]);
     line("Claude", [csel, vias.length > 1 ? seg(vias, C.via, (v) => engines.put({ claude: { via: v } }), "連線方式") : chipOf(ready.claude, ready.claude ? (C.via === "api" ? "金鑰" : "訂閱") : STATE[C.state] ?? "—"), ready.claude && vision(!!C.vision, C.via === "subscription" ? "訂閱不能傳圖" : "需要金鑰")],
-      ...(S.opts?.modelSetup ? [act(ready.claude ? "更換…" : "登入…", () => S.opts.modelSetup("claude"))] : [act(C.vias?.api ? "更換金鑰…" : "用金鑰…", () => askKey("claude", d, redraw)), !C.vias?.subscription && act("登入…", () => signIn("claude", redraw))]));
+      ...(S.opts?.modelSetup ? [act(ready.claude ? "更換…" : "登入…", () => S.opts.modelSetup("claude"))] : [act(C.vias?.api ? "更換金鑰…" : "用金鑰…", () => askKey("claude", d, redraw)), !C.vias?.subscription && act("登入…", () => signIn("claude", redraw))]), C.vias?.subscription && renew("claude"));
     if (X) {
       const xsel = X.ready && X.models?.length ? h("select", { class: "set-input", "aria-label": "Codex 模型", onchange: () => engines.put({ codex: { model: xsel.value } }).catch((e) => toast(e.message, { err: true })) }, h("option", { value: "", selected: !X.model }, "Codex 預設"), ...X.models.map((m) => h("option", { value: m.id, selected: m.id === X.model }, m.label ?? m.id))) : null;
-      line("Codex", [xsel, chipOf(X.ready, X.ready ? "訂閱" : X.installed ? "未登入" : "未安裝")], !X.ready && act("登入…", () => signIn("codex", redraw)));
+      line("Codex", [xsel, chipOf(X.ready, X.ready ? "訂閱" : X.installed ? "未登入" : "未安裝")], X.ready ? renew("codex") : act("登入…", () => signIn("codex", redraw)));
     }
     // the lists that are read from outside (the Antigravity CLI's models, Claude's with a key): when, and again now
     const G = d.google ?? {};
     if (G.available || G.checked) {
       const n = googleRows(G.models).size;
-      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked))], !n && act("登入…", () => signIn("agy", redraw)), refreshButton(redraw, "ico small"));
+      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked))], !n && act("登入…", () => signIn("agy", redraw)), refreshButton(redraw, "ico small"), !!n && renew("agy"));
     } else if (K) line("Antigravity", [chipOf(false, G.installed ? "未登入" : "未安裝")], G.installed && act("登入…", () => signIn("agy", redraw)));
     if (K) {
       const host = (() => { try { return new URL(K.url).host; } catch { return ""; } })();

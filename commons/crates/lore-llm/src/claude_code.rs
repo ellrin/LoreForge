@@ -220,6 +220,9 @@ pub struct ClaudeCode {
     pub cli: Cli,
     /// A model id or alias from the catalog.
     pub model: String,
+    /// The name given to the CLI instead of `model`: an alias (`opus`) is the newest one the
+    /// installed CLI knows, so a new model comes with the CLI's update and not with ours.
+    pub cli_model: Option<String>,
     pub effort: Option<String>,
     pub timeout: Duration,
     /// Let `web_search` requests use Claude Code's WebSearch tool.
@@ -235,6 +238,7 @@ impl ClaudeCode {
         ClaudeCode {
             cli,
             model: model.into(),
+            cli_model: None,
             effort,
             timeout: Duration::from_secs(600),
             allow_web: false,
@@ -267,7 +271,7 @@ impl ClaudeCode {
         if web {
             a.extend(["--allowedTools", "WebSearch"].map(String::from));
         }
-        a.extend(["--model".into(), self.model.clone(), "--system-prompt".into(), req.system.clone()]);
+        a.extend(["--model".into(), self.cli_model.clone().unwrap_or_else(|| self.model.clone()), "--system-prompt".into(), req.system.clone()]);
         if let Some(e) = req.effort.as_ref().or(self.effort.as_ref()) {
             a.extend(["--effort".into(), e.clone()]);
         }
@@ -551,6 +555,9 @@ mod tests {
         assert!(a.contains(&"--safe-mode".to_string()) && a.contains(&"--no-session-persistence".to_string()));
         assert!(has("--tools", ""));
         assert!(has("--model", "claude-opus-5-5"));
+        let newest = ClaudeCode { cli_model: Some("opus".into()), ..ClaudeCode::new(Cli::default(), "claude-opus-5-5", None) };
+        assert!(newest.args(&req, &[]).windows(2).any(|w| w == ["--model", "opus"]), "the CLI picks the newest");
+        assert!(newest.id().ends_with("claude-opus-5-5"), "what the apps note stays the catalog's id");
         assert!(has("--effort", "medium"));
         assert!(has("--json-schema", r#"{"type":"object"}"#));
         assert!(!a.contains(&"u".to_string()), "the prompt goes on stdin, not argv");

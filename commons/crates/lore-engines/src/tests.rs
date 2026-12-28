@@ -866,3 +866,25 @@ async fn sign_in_opens_a_terminal_or_says_how_to_install() {
     assert_eq!(lines.len(), 3);
     shared::uninstall();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cli_updates_itself_and_says_its_versions() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let (bin, v) = (d.path().join("codex-cli"), d.path().join("v"));
+    std::fs::write(&v, "1.0.0").unwrap();
+    std::fs::write(&bin, format!("#!/bin/sh\nif [ \"$1\" = update ]; then [ \"$(cat '{0}')\" = 1.0.0 ] || {{ echo no network >&2; exit 1; }}; printf 1.1.0 > '{0}'; else echo \"codex-cli $(cat '{0}')\"; fi\n", v.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut e = personal(d.path());
+    e.codex_bin = Some(bin);
+    let app: axum::Router = router(e);
+    let go = |engine: &'static str| call(&app, "POST", "/api/engines/update", Some(json!({ "engine": engine })));
+    assert_eq!(go("codex").await, (StatusCode::OK, json!({ "before": "1.0.0", "after": "1.1.0" })));
+    let (st, v) = go("codex").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(v["error"].as_str().unwrap().contains("no network"), "{v}");
+    assert_eq!(go("local").await.0, StatusCode::BAD_REQUEST);
+    shared::uninstall();
+}

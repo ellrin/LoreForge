@@ -984,6 +984,19 @@ impl StandardFactory {
         }
     }
 
+    /// The catalog alias `claude:<model>` was asked for by (`None`: a full id, which stays exactly that model).
+    fn cli_alias(&self, model: &str) -> Option<String> {
+        let c = &self.catalog.cloud;
+        let asked = match model {
+            CLAUDE_SELECTED => self.selected_claude.as_deref().map(str::trim).filter(|m| !m.is_empty()),
+            m => Some(m),
+        };
+        match asked {
+            Some(m) => c.aliases.contains_key(m).then(|| m.to_string()),
+            None => c.aliases.iter().find(|(_, id)| **id == c.default).map(|(a, _)| a.clone()),
+        }
+    }
+
     /// Where local models live: `LocalAccess.layout`, else the shared layout
     /// of its `home`, else `LOCAL_LLM_HOME`, else `fallback_home`.
     pub fn local_layout(&self) -> Option<Layout> {
@@ -1028,6 +1041,7 @@ impl StandardFactory {
                         continue;
                     };
                     let mut p = ClaudeCode::new(s.cli.clone(), cm.id.clone(), effort.clone());
+                    p.cli_model = self.cli_alias(model);
                     p.allow_web = s.allow_web;
                     p.context = cm.context;
                     p.temp_prefix = s.temp_prefix.clone();
