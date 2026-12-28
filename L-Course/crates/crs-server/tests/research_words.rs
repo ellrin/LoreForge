@@ -42,8 +42,9 @@ async fn course(http: MockHttp) -> (u16, Value) {
 async fn no_review_of_all_words_together_takes_those_of_each() {
     let none = || Web::ok(json!({ "results": [] }).to_string());
     let one = |n, t| Web::ok(json!({ "results": [work(n, t)] }).to_string());
-    let (c, v) = course(MockHttp::new().on("tactile+sensing+impedance", none()).on("tactile+sensing", one(1, "A review of tactile sensing")).on("impedance+control", one(2, "A review of impedance control"))).await;
-    assert_eq!((c, v["papers"].as_array().map(Vec::len)), (200, Some(2)), "{v}");
+    let (c, v) = course(MockHttp::new().on("tactile+sensing+impedance", none()).on("tactile+sensing", one(1, "A review of tactile sensing")).on("impedance+control", one(2, "A review of impedance control")).on("touch", one(3, "A review of dental robots with a touch screen"))).await;
+    assert_eq!((c, v["papers"].as_array().map(Vec::len)), (200, Some(3)), "{v}");
+    assert_eq!(v["papers"][2]["title"], "A review of dental robots with a touch screen", "what is named least comes last");
     let (c, v) = course(MockHttp::new().on("api.openalex.org", none())).await;
     assert_eq!(c, 404);
     assert!(v["error"].as_str().unwrap().contains("L-Chron"), "it says where the words are: {v}");

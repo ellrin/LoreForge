@@ -57,7 +57,7 @@ async fn course(State(st): State<AppState>, Extension(at): Extension<At>, Path(p
         _ => courses::in_english(&st, view.question.trim()).await.map_err(shown)?,
     };
     let (mut used, mut sources) = (vec![], vec![]);
-    for p in reviews(&st, &q, &words).await? {
+    for p in reviews(&st, &q, &words, &wanted).await? {
         if let Some((text, _)) = papers::text_of(&st, &p).await {
             used.push(p);
             sources.push(text);
@@ -76,15 +76,22 @@ async fn course(State(st): State<AppState>, Extension(at): Extension<At>, Path(p
     Ok(Json(json!({ "syllabus": syllabus, "searchWords": words, "papers": used, "research": pid, "terms": terms, "uncovered": uncovered })))
 }
 
-/// The reviews of all the search words together, else of each alone, taken in turn: a new idea has
-/// no review of its own, only of its parts.
-async fn reviews(st: &AppState, q: &str, words: &[String]) -> Result<Vec<Paper>, Fail> {
+/// The reviews of all the search words together, else of each word and each concept alone: a new idea
+/// has no review of its own, only of its parts. Those that name most of the parts come first; one that
+/// names none is left out (a word's most cited review was about dental robots).
+async fn reviews(st: &AppState, q: &str, words: &[String], wanted: &[Topic]) -> Result<Vec<Paper>, Fail> {
     match courses::reviews(st, q, q).await {
         Err(f) if f.0 == StatusCode::NOT_FOUND => (),
         r => return r.map_err(shown),
     }
+    let mut parts: Vec<String> = vec![];
+    for w in words.iter().map(String::as_str).chain(wanted.iter().take(4).map(|t| t.term.as_str())) {
+        if w.is_ascii() && !parts.iter().any(|x| same(x, w)) {
+            parts.push(w.trim().to_lowercase());
+        }
+    }
     let mut each = vec![];
-    for w in words.iter().filter(|_| words.len() > 1) {
+    for w in &parts {
         match courses::reviews(st, w, w).await {
             Ok(v) => each.push(v.into_iter()),
             Err(f) if f.0 == StatusCode::NOT_FOUND => (),
@@ -103,6 +110,12 @@ async fn reviews(st: &AppState, q: &str, words: &[String]) -> Result<Vec<Paper>,
             None => false,
         });
     }
+    let names = |p: &Paper| {
+        let (title, text) = (p.title.to_lowercase(), p.text());
+        parts.iter().map(|w| usize::from(text.contains(w)) + usize::from(title.contains(w))).sum::<usize>()
+    };
+    out.retain(|p| names(p) > 0);
+    out.sort_by_key(|p| std::cmp::Reverse(names(p)));
     if out.is_empty() { Err(Fail(StatusCode::NOT_FOUND, "找不到回顧論文。到 L-Chron 換一個搜尋用的字".into())) } else { Ok(out) }
 }
 

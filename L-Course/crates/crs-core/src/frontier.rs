@@ -165,7 +165,7 @@ impl Paper {
             _ => format!("title:{}", self.title.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>()),
         }
     }
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         format!("{} {}", self.title, self.abstract_text.as_deref().unwrap_or("")).to_lowercase()
     }
     fn months(&self, today: NaiveDate) -> f64 {
