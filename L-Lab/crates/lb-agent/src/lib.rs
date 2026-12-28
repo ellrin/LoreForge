@@ -274,7 +274,7 @@ impl AgentBackend for SystemAgentBackend {
                 AgentKind::Agy => "",
             };
             let probe = format!(
-                "bin=$(command -v {cli} 2>/dev/null || (test -x \"$HOME/.local/bin/{cli}\" && echo \"$HOME/.local/bin/{cli}\")); \
+                "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin\"; bin=$(command -v {cli} 2>/dev/null || (test -x \"$HOME/.local/bin/{cli}\" && echo \"$HOME/.local/bin/{cli}\")); \
                  if [ -n \"$bin\" ]; then echo \"BIN:$bin\"; \"$bin\" --version 2>/dev/null | head -n 1; {check}fi; true"
             );
             let (binary_path, version, logged_in, failed) = match self.hosts.exec_command(host, None, &probe).await {
