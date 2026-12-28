@@ -277,6 +277,58 @@ pub fn document_macros(text: &str) -> BTreeMap<String, Macro> {
     out
 }
 
+/// `latex` with the document's own commands written out, arguments put in: what reads one equation away
+/// from its paper (pandoc, KaTeX) knows none of them. A call whose arguments are not all in braces stays.
+pub fn expand_text(latex: &str, macros: &BTreeMap<String, Macro>) -> String {
+    let mut s = latex.to_string();
+    for _ in 0..8 {
+        let mut out = String::with_capacity(s.len());
+        let (mut i, mut changed) = (0, false);
+        while let Some(j) = s[i..].find('\\').map(|j| i + j) {
+            out.push_str(&s[i..j]);
+            let name: String = s[j + 1..].chars().take_while(char::is_ascii_alphabetic).collect();
+            let after = j + 1 + name.len();
+            let Some(m) = macros.get(&name).filter(|_| !name.is_empty()) else {
+                // `\\` and `\{` whole, so their second character starts nothing
+                let end = if name.is_empty() { after + s[after..].chars().next().map_or(0, char::len_utf8) } else { after };
+                out.push_str(&s[j..end]);
+                i = end;
+                continue;
+            };
+            let (mut args, mut k) = (vec![], after);
+            while args.len() < m.nargs as usize
+                && let Some((a, e)) = group(&s, skip_ws(&s, k))
+            {
+                args.push(a);
+                k = e;
+            }
+            if args.len() < m.nargs as usize {
+                out.push_str(&s[j..after]);
+                i = after;
+                continue;
+            }
+            let mut body = m.body.trim().to_string();
+            for (n, a) in args.iter().enumerate() {
+                body = body.replace(&format!("#{}", n + 1), a);
+            }
+            out.push_str(&body);
+            // `\x y` with `\x` → `\alpha` must not become `\alphay`
+            if crate::macros::ends_with_control_word(&body) && s[k..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                out.push(' ');
+            }
+            i = k;
+            changed = true;
+        }
+        out.push_str(&s[i..]);
+        // a command that calls itself would only grow
+        if !changed || out.len() > 20_000 {
+            return if changed { latex.to_string() } else { out };
+        }
+        s = out;
+    }
+    s
+}
+
 fn skip_ws(t: &str, mut k: usize) -> usize {
     while t[k..].starts_with(|c: char| c.is_whitespace()) {
         k += t[k..].chars().next().unwrap().len_utf8();
@@ -1049,6 +1101,15 @@ mod tests {
         let mut v = Vec::new();
         math::collect_syms(&s.math[0].atoms, &mut v);
         assert_eq!(v[0].key(), "\\boldsymbol{x}");
+    }
+
+    #[test]
+    fn an_equation_is_written_out_with_the_papers_own_commands() {
+        let m = document_macros("\\newcommand{\\norm}[1]{\\left\\lVert #1 \\right\\rVert}\\newcommand{\\R}{\\mathbb{R}}\\newcommand{\\a}{\\alpha}\\newcommand{\\two}[2]{#1/#2}\\newcommand{\\me}{\\me}");
+        assert_eq!(expand_text("r = \\norm{v - \\norm{u}}^2 \\in \\R", &m), "r = \\left\\lVert v - \\left\\lVert u \\right\\rVert \\right\\rVert^2 \\in \\mathbb{R}");
+        assert_eq!(expand_text("\\a{}x \\\\ \\normal \\{b\\}", &m), "\\alpha{}x \\\\ \\normal \\{b\\}");
+        assert_eq!(expand_text("\\two{1} + 2", &m), "\\two{1} + 2");
+        assert_eq!(expand_text("\\me", &m), "\\me");
     }
 
     #[test]

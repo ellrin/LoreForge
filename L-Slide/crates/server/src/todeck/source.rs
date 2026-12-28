@@ -424,6 +424,14 @@ pub fn from_latex(dir: &Path, cache: &Path) -> Result<Material, String> {
         m.refs.insert(r.key.clone(), short_ref(&r.fields, &r.text));
     }
     m.notation = Notation::load(&dir.join("notation.json")).unwrap_or_default();
+    // the author's own `\newcommand`s are known only inside the paper: an equation with one was left off its page
+    if let Ok(doc) = lore_notation::Document::load(dir) {
+        let mut own = lore_notation::scan::document_macros(&doc.text);
+        own.retain(|name, _| !lore_notation::macros::scan_macros(&m.notation).contains_key(name));
+        for e in &mut m.equations {
+            e.latex = lore_notation::scan::expand_text(&e.latex, &own);
+        }
+    }
     m.symbols = m
         .notation
         .entries
@@ -958,6 +966,14 @@ pub fn safe_name(id: &str) -> String {
 #[cfg(test)]
 mod lab_tests {
     use super::*;
+
+    #[test]
+    fn an_equation_brings_the_papers_own_commands() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("main.tex"), "\\documentclass{article}\n\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}\n\\begin{document}\n\\section{Method}\n\\begin{equation}\\label{eq:r}\nr = \\norm{v}^2\n\\end{equation}\n\\end{document}\n").unwrap();
+        let m = from_latex(d.path(), &d.path().join("cache")).unwrap();
+        assert!(m.equations[0].latex.contains("\\lVert v \\rVert^2"), "{:?}", m.equations);
+    }
 
     #[test]
     fn odd_records_are_read_or_said() {
