@@ -310,7 +310,7 @@ window.LabStudy = (L) => {
   // ── dock: agent and terminals ──────────────────────────────
   const dock = { open: keep("dock") !== false, h: keep("dockH") || 260, tab: "agent", ask: "", chat: null, chatOf: "", clis: null, clisOf: "", models: {}, usage: {}, terms: [], xt: {}, pick: keep("pick") || {}, poll: 0 };
   const KIND = { claude: "Claude Code", codex: "Codex", agy: "agy" }, EFF = { none: "無", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" }, SAFE = { plan_read_only: "只看不改", workspace_edit: "可改檔案", full_with_confirm: "可執行指令" };
-  const pick = () => { const all = dock.clis || [], ok = all.filter((c) => c.there && KIND[c.id]); const p = dock.pick[state.activeHostId] || {}; return { kind: ok.some((c) => c.id === p.kind) ? p.kind : ok[0]?.id || "", model: p.model || "", effort: p.effort || "", safety: p.safety || "workspace_edit" }; };
+  const pick = () => { const all = dock.clis || [], ok = all.filter((c) => c.there && KIND[c.id]); const t = last(), p = dock.pick[state.activeHostId] || (t ? { kind: t.kind, model: t.host_id === state.activeHostId ? t.model : "", safety: t.safety } : {}); return { kind: ok.some((c) => c.id === p.kind) ? p.kind : ok[0]?.id || "", model: p.model || "", effort: p.effort || "", safety: p.safety || "workspace_edit" }; };
   const setPick = (x) => { dock.pick[state.activeHostId] = { ...pick(), ...x }; keep("pick", dock.pick); paintDock(); };
   const last = () => dock.chat?.turns?.at(-1);
 
@@ -353,7 +353,7 @@ window.LabStudy = (L) => {
     need(p.kind);
     if (!dock.clis) { bar.innerHTML = `<span class="faint">檢查主機上的 CLI…</span>`; return; }
     bar.innerHTML = `${p.kind ? `${win ? `<span class="use${win.used_percent >= 80 ? " hot" : ""}" title="${esc(u.windows.map((w) => `${w.label} ${Math.round(w.used_percent)}%`).join("、"))}">${esc(win.label)}已用 ${Math.round(win.used_percent)}%</span>` : ""}<button type="button" class="btn small" data-b="kind">${esc(KIND[p.kind])}${ic("chevron")}</button>${ms.length ? `<button type="button" class="btn small" data-b="model">${esc(m?.label || "模型")}${ic("chevron")}</button>` : ""}${(m || ms[0])?.efforts?.length ? `<button type="button" class="btn small" data-b="effort">${esc(EFF[p.effort] ? `思考：${EFF[p.effort]}` : "思考")}${ic("chevron")}</button>` : ""}<button type="button" class="btn small" data-b="safety">${SAFE[p.safety]}${ic("chevron")}</button>` : `<button type="button" class="btn small accent2" data-b="clis">${ic("download")}<span>安裝 CLI</span></button>`}`;
-    const menu = { kind: () => [...dock.clis.filter((c) => c.there && KIND[c.id]).map((c) => ({ label: `${KIND[c.id]} ${c.there}`, current: c.id === p.kind, run: () => setPick({ kind: c.id, model: "", effort: "" }) })), "-", { label: "這台主機的 CLI…", run: () => clisDialog() }], model: () => [{ label: "預設模型", current: !p.model, run: () => setPick({ model: "", effort: "" }) }, ...ms.map((x) => ({ label: x.label, current: x.id === p.model, run: () => setPick({ model: x.id, effort: "" }) }))], effort: () => ["", ...(m || ms[0]).efforts].map((e) => ({ label: e ? EFF[e] || e : "預設", current: e === p.effort, run: () => setPick({ effort: e }) })), safety: () => Object.entries(SAFE).map(([v, t]) => ({ label: t, current: v === p.safety, run: () => setPick({ safety: v }) })) };
+    const menu = { kind: () => [...dock.clis.filter((c) => c.there && KIND[c.id]).map((c) => ({ label: `${KIND[c.id]} ${c.there}`, current: c.id === p.kind, run: () => setPick({ kind: c.id, model: "", effort: "" }) })), "-", ...(u && !u.windows?.length ? [{ label: "看用量", run: () => { openTerm({ run: dock.clis.find((c) => c.id === p.kind)?.id || "" }); toast(u.note || "請在終端機裡看用量"); } }] : []), { label: "這台主機的 CLI…", run: () => clisDialog() }], model: () => [{ label: "預設模型", current: !p.model, run: () => setPick({ model: "", effort: "" }) }, ...ms.map((x) => ({ label: x.label, current: x.id === p.model, run: () => setPick({ model: x.id, effort: "" }) }))], effort: () => ["", ...(m || ms[0]).efforts].map((e) => ({ label: e ? EFF[e] || e : "預設", current: e === p.effort, run: () => setPick({ effort: e }) })), safety: () => Object.entries(SAFE).map(([v, t]) => ({ label: t, current: v === p.safety, run: () => setPick({ safety: v }) })) };
     bar.querySelectorAll("[data-b]").forEach((b) => (b.onclick = (e) => (b.dataset.b === "clis" ? clisDialog() : LoreShell.menu(e.currentTarget, menu[b.dataset.b]()))));
   }
 
@@ -410,7 +410,7 @@ window.LabStudy = (L) => {
   function attach(id) {
     if (dock.xt[id]) return dock.xt[id];
     const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
-    const el = T(`<div class="xt"></div>`), term = new window.Terminal({ fontFamily: v("--mono") || "Menlo", fontSize: 13, cursorBlink: true, allowProposedApi: true, theme: { background: v("--panel"), foreground: v("--text"), cursor: v("--accent-text"), selectionBackground: v("--accent-soft") } }), fit = new window.FitAddon.FitAddon();
+    const el = T(`<div class="xt"></div>`), term = new window.Terminal({ fontFamily: v("--mono") || "Menlo", fontSize: 13, cursorBlink: true, allowProposedApi: true, macOptionClickForcesSelection: true, theme: { background: v("--panel"), foreground: v("--text"), cursor: v("--accent-text"), selectionBackground: v("--accent-soft") } }), fit = new window.FitAddon.FitAddon();
     term.loadAddon(fit);
     const x = (dock.xt[id] = { el, term, fit, ws: null, open: false });
     const link = () => {
@@ -419,6 +419,8 @@ window.LabStudy = (L) => {
       ws.onmessage = (m) => term.write(typeof m.data === "string" ? m.data : new Uint8Array(m.data));
       ws.onclose = async () => { if (!dock.xt[id]) return; const t = (await api.terms2().catch(() => null))?.find((y) => y.id === id); if (t?.alive) setTimeout(link, 1000); else { term.write("\r\n\x1b[2m已結束\x1b[0m\r\n"); } };
     };
+    // text selected in tmux arrives as OSC 52: onto this Mac's clipboard. A request to read it is not answered.
+    term.parser.registerOscHandler(52, (d) => { const b = d.split(";")[1]; if (b && b !== "?") try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0)))).catch(() => {}); } catch { /* not base64 */ } return true; });
     const enc = new TextEncoder();
     term.onData((d) => x.ws?.readyState === 1 && x.ws.send(enc.encode(d)));
     term.onResize(({ cols, rows }) => x.ws?.readyState === 1 && x.ws.send(JSON.stringify({ cols, rows })));
@@ -432,7 +434,7 @@ window.LabStudy = (L) => {
     el.hidden = !on;
     if (!on) return;
     if (dock.tab !== "agent" && !dock.terms.some((t) => t.id === dock.tab)) dock.tab = "agent";
-    const draft = $("#chatIn")?.value || "", focused = document.activeElement?.id === "chatIn", n = (t) => state.overview.hosts.find((h) => h.id === t.host_id)?.name || t.title;
+    const draft = $("#chatIn")?.value || "", focused = document.activeElement?.id === "chatIn", n = (t) => { const same = dock.terms.filter((x) => x.host_id === t.host_id); return (state.overview.hosts.find((h) => h.id === t.host_id)?.name || t.title) + (same.length > 1 ? ` ${same.indexOf(t) + 1}` : ""); };
     el.classList.toggle("shut", !dock.open);
     el.style.height = dock.open ? `${dock.h}px` : "";
     el.innerHTML = `<div class="dock-grip" aria-hidden="true"></div><div class="dock-hd"><button type="button" class="dock-t${dock.tab === "agent" ? " on" : ""}" data-t="agent">${ic("spark")}<span>Agent</span></button>${dock.terms.map((t) => `<span class="dock-tw"><button type="button" class="dock-t${dock.tab === t.id ? " on" : ""}" data-t="${esc(t.id)}">${ic("term")}<span>${esc(n(t))}</span></button><button type="button" class="ico tiny" data-tx="${esc(t.id)}" aria-label="關閉終端機">${ic("x")}</button></span>`).join("")}<button type="button" class="ico small" id="termNew" aria-label="新終端機" title="新終端機">${dock.terms.length ? ic("plus") : ic("term")}</button><span class="sp"></span><span id="dockPick"></span><button type="button" class="ico small" id="dockShut" aria-label="${dock.open ? "收起" : "展開"}">${ic(dock.open ? "chevron" : "chevronUp")}</button></div>${dock.open ? `<div class="dock-body">${dock.tab === "agent" ? `<div id="chatFeed"></div><form id="chatForm">${dock.ask ? `<span class="pill">${esc(bundle().blocks.find((b) => b.id === dock.ask)?.title || "")}</span>` : ""}<textarea id="chatIn" rows="1" placeholder="跟 agent 說…"></textarea>${last()?.state === "running" ? `<button type="button" class="btn" id="chatStop">停止</button>` : `<button type="submit" class="btn accent2" id="chatGo">${ic("send")}<span>送出</span></button>`}</form>` : ""}</div>` : ""}`;

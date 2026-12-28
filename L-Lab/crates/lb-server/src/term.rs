@@ -88,7 +88,10 @@ fn local_launch(shell: &str, has_tmux: bool, cwd: &str, taken: &str, fresh: &str
     };
     let (argv, session) = if has_tmux {
         let session = if taken.is_empty() { fresh } else { taken };
-        (["tmux", "new-session", "-A", "-s", session].map(String::from).to_vec(), session.to_string())
+        {
+            let own = if taken.is_empty() { OWN_LOOK.as_slice() } else { &[] };
+            (["tmux", "new-session", "-A", "-s", session].iter().chain(own).map(|a| a.to_string()).collect(), session.to_string())
+        }
     } else if taken.is_empty() {
         (vec![shell.to_string(), "-l".into()], String::new())
     } else {
@@ -96,6 +99,10 @@ fn local_launch(shell: &str, has_tmux: bool, cwd: &str, taken: &str, fresh: &str
     };
     Ok(Launch { argv, cwd, session, remote: false })
 }
+
+/// For a session L-Lab makes itself, never for one the author set up: no status line (the tab says it),
+/// and the mouse, or the wheel cannot reach what has scrolled away.
+const OWN_LOOK: [&str; 8] = [";", "set", "status", "off", ";", "set", "mouse", "on"];
 
 /// What the far login shell is given: wrapped in `sh` because that shell may be fish.
 fn for_far(script: &str) -> String {
@@ -109,7 +116,7 @@ fn far_script(cwd: &str, session: &str, taken: bool) -> String {
         s.push_str(&format!("cd {} 2>/dev/null || {{ printf '%s\\n' {}; read _; }}\n", shell_quote_path(cwd), shell_quote("[L-Lab] 進不去指定的資料夾，按 Enter 改在家目錄開")));
     }
     s.push_str("case ${LC_ALL:-${LC_CTYPE:-$LANG}} in *[Uu][Tt][Ff]*8*) ;; *) LANG=C.UTF-8; export LANG ;; esac\n");
-    s.push_str(&format!("if command -v tmux >/dev/null 2>&1; then printf '\\033]7770;ready\\007'; exec tmux new-session -A -s {}; fi\n", shell_quote(session)));
+    s.push_str(&format!("if command -v tmux >/dev/null 2>&1; then printf '\\033]7770;ready\\007'; exec tmux new-session -A -s {}{}; fi\n", shell_quote(session), if taken { String::new() } else { OWN_LOOK.map(|a| format!(" {}", shell_quote(a))).concat() }));
     s.push_str("printf '\\033]7770;no-tmux\\007'\n");
     if taken {
         s.push_str(&format!("printf '%s\\n' {}\n", shell_quote("[L-Lab] 那台主機沒有 tmux，接不回；這是新的終端機")));
@@ -700,9 +707,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("work dir")).unwrap();
         let with = local_launch("/bin/zsh", true, "~/work dir", "", "lore_ab12cd34", home.path()).unwrap();
-        assert_eq!(with.argv, ["tmux", "new-session", "-A", "-s", "lore_ab12cd34"]);
+        assert_eq!(with.argv[..5], ["tmux", "new-session", "-A", "-s", "lore_ab12cd34"]);
+        assert_eq!(with.argv[5..], OWN_LOOK);
         assert_eq!((with.session.as_str(), with.cwd, with.remote), ("lore_ab12cd34", Some(home.path().join("work dir")), false));
-        assert_eq!(local_launch("/bin/zsh", true, "", "eval-prep", "lore_x", home.path()).unwrap().argv[4], "eval-prep");
+        assert_eq!(local_launch("/bin/zsh", true, "", "eval-prep", "lore_x", home.path()).unwrap().argv[4..], ["eval-prep"]);
         let without = local_launch("/bin/zsh", false, "", "", "lore_x", home.path()).unwrap();
         assert_eq!((without.argv, without.session, without.cwd), (vec!["/bin/zsh".to_string(), "-l".into()], String::new(), None));
         assert!(local_launch("/bin/zsh", false, "", "eval-prep", "lore_x", home.path()).unwrap_err().contains("tmux"));
@@ -756,7 +764,8 @@ mod tests {
         assert!(valid_session(session));
         fake("tmux");
         let dir = evil.canonicalize().unwrap().to_string_lossy().into_owned();
-        let out = run(&dir, session, false);
+        assert!(run(&dir, session, false).ends_with("<;><set><status><off><;><set><mouse><on>"));
+        let out = run(&dir, session, true);
         assert_eq!(out, format!("\x1b]7770;ready\x07<{dir}><new-session><-A><-s><{session}>"));
         std::fs::remove_file(bin.join("tmux")).unwrap();
         fake("login");
