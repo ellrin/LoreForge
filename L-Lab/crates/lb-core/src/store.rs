@@ -307,6 +307,8 @@ impl LabStore {
         let timeline = read_json_or_default(&dir.join("timeline.json"))?;
         let thoughts = read_json_or_default(&dir.join("thoughts.json"))?;
         let tables = read_json_or_default(&dir.join("tables.json"))?;
+        let at = dir.join("blocks.json");
+        let blocks = if at.exists() { read_json_or_default(&at)? } else { default_blocks() };
         Ok(StudyBundle {
             study,
             plans,
@@ -314,6 +316,7 @@ impl LabStore {
             timeline,
             thoughts,
             tables,
+            blocks,
         })
     }
 
@@ -329,6 +332,7 @@ impl LabStore {
         write_json(&dir.join("timeline.json"), &bundle.timeline)?;
         write_json(&dir.join("thoughts.json"), &bundle.thoughts)?;
         write_json(&dir.join("tables.json"), &bundle.tables)?;
+        write_json(&dir.join("blocks.json"), &bundle.blocks)?;
         Ok(())
     }
 

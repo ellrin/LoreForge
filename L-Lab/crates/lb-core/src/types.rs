@@ -467,7 +467,7 @@ fn default_decimals() -> usize {
     2
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineRecord {
     pub step: usize,
     pub what: String,
@@ -477,6 +477,79 @@ pub struct TimelineRecord {
     pub changed: String,
     #[serde(default)]
     pub exp_id: Option<String>,
+    /// RFC 3339; empty in an entry made before there were dates.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at: String,
+    /// The author's own reason. Empty = not given: shown as such, never made up, or in months nobody
+    /// knows why the data was cut.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The kind of the block it is about (`data`, `method`, …, or a block's id).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// `author`, or the CLI that did it (`claude`, `codex`, `agy`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// What a newer version wrote here: kept, or saving a study would drop it.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// One block of the study page. Every block is this one shape, the built-in ones too: the author adds
+/// kinds nobody planned for, and they must not need new code.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    pub id: String,
+    /// `data`, `method`, `test`, `metrics` hold fields; `experiments`, `timeline`, `notes` are drawn from
+    /// the study itself; anything else (`custom`) holds fields.
+    pub kind: String,
+    pub title: String,
+    /// Takes the whole row; else half of it.
+    #[serde(default)]
+    pub wide: bool,
+    #[serde(default)]
+    pub fields: Vec<BlockField>,
+    /// `` = the author's; `asked` = an agent is on it; `draft` = filled in, waiting for the author's yes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockField {
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    /// `` = text; `equation` = LaTeX; `path` = where something lies, which never leaves for a paper.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub form: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Blocks drawn from the study itself: no fields of their own.
+pub const DRAWN_BLOCKS: [&str; 3] = ["experiments", "timeline", "notes"];
+
+/// The page of a study that has no blocks file yet.
+pub fn default_blocks() -> Vec<Block> {
+    let b = |kind: &str, title: &str, wide: bool, fields: &[(&str, &str)]| Block {
+        id: kind.into(),
+        kind: kind.into(),
+        title: title.into(),
+        wide,
+        fields: fields.iter().map(|(l, f)| BlockField { label: (*l).into(), form: (*f).into(), ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    vec![
+        b("data", "資料集", false, &[("內容", ""), ("數量", ""), ("切分", "")]),
+        b("method", "方法", false, &[("模型", ""), ("訓練", ""), ("方程式", "equation")]),
+        b("experiments", "實驗對照", true, &[]),
+        b("test", "測試集", false, &[("內容", ""), ("數量", "")]),
+        b("metrics", "指標", false, &[("主要", ""), ("統計", "")]),
+        b("timeline", "時間軸", true, &[]),
+        b("notes", "研究筆記", true, &[]),
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +597,8 @@ pub struct StudyBundle {
     pub timeline: Vec<TimelineRecord>,
     pub thoughts: Vec<ThoughtRecord>,
     pub tables: Vec<TableSpec>,
+    #[serde(default)]
+    pub blocks: Vec<Block>,
 }
 
 // ───────────────────────────── Workbench / IDE / Agent ─────────────────────────────

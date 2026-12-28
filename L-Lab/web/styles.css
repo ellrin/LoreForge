@@ -1622,6 +1622,8 @@ body { background: var(--bg); color: var(--text); }
 .plan-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Multi-Metric Comparison Table with SVG Lineage & CI Error-Bar */
+.table-scroll { overflow-x: auto; }
+.table-scroll .exp-table td { white-space: normal; }
 .lab-table {
   width: 100%;
   border-collapse: collapse;
@@ -2446,3 +2448,6 @@ dialog.dialog.ns-dlg .seg button[aria-pressed="true"] {
 .run-log:hover { color: var(--text); }
 .run-log.full { white-space: pre-wrap; max-height: 60vh; overflow: auto; cursor: auto; margin: 0; }
 button.pill { cursor: pointer; font: inherit; font-size: 12px; }
+/* a table wider than its block scrolls inside it; the row's buttons stay in sight */
+.table-scroll .exp-table th:last-child,
+.table-scroll .exp-table td:last-child { position: sticky; right: 0; background: var(--surface); }

@@ -1951,7 +1951,7 @@
             kind: state.aiKind,
             host_id: state.activeHostId,
             study_id: state.activeStudyId,
-            work_dir: host?.work_root || "",
+            work_dir: activeWorkDir(),
             prompt,
             safety_mode: state.aiMode === "readonly" ? "plan_read_only" : "workspace_edit",
             include_plan: state.aiCtxPlan,
@@ -2315,7 +2315,7 @@
         </div>
         ${
           stats.experiments.length
-            ? `<table class="lab-table exp-table">
+            ? `<div class="table-scroll"><table class="lab-table exp-table">
           <thead>
             <tr>
               <th>#</th>
@@ -2348,7 +2348,7 @@
                         <strong class="mono">${esc(es.exp_id)}</strong>
                       </div>
                     </td>
-                    <td style="min-width:265px;">
+                    <td style="min-width:200px;">
                       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;">
                         <span>${esc(es.title)}</span>
                         ${isLive ? `<span class="pill ok">執行中</span>` : failed ? `<button type="button" class="pill warn" data-run-log="${esc(failed.id)}" title="${esc(failed.anomaly || "")}">${failed.status === "failed" ? "失敗" : "中斷"}，看紀錄</button>` : isPending ? `<span class="pill warn">${missingOnActive.length ? "待同步" : "待執行"}</span>` : ""}
@@ -2402,8 +2402,8 @@
                           ? missingOnActive.length
                             ? `<button type="button" class="btn small accent-outline" data-go-ds="1">${ic("syncArrows")}<span>同步資料</span></button>`
                             : `<button type="button" class="btn small accent-outline" data-run-exp="${esc(es.exp_id)}">${ic("play")}<span>啟動</span></button>`
-                          : `<button type="button" class="btn small" data-run-exp="${esc(es.exp_id)}" title="換一個種子再跑一次">${ic("refresh")}<span>再跑</span></button>
-                             <button type="button" class="btn small" data-fork-exp="${esc(es.exp_id)}">${ic("branch")}<span>延伸新組</span></button>`
+                          : `<button type="button" class="btn small" data-run-exp="${esc(es.exp_id)}" aria-label="再跑" title="再跑（換一個種子）">${ic("refresh")}</button>
+                             <button type="button" class="btn small" data-fork-exp="${esc(es.exp_id)}" aria-label="延伸新組" title="延伸新組">${ic("branch")}</button>`
                       }
                       <span class="row-chev" aria-hidden="true">›</span>
                     </td>
@@ -2411,7 +2411,7 @@
               })
               .join("")}
           </tbody>
-        </table>`
+        </table></div>`
             : `<div class="muted" style="padding:12px 0 4px;">尚未建立實驗組，建立並設定指標後將自動呈現對照表</div>`
         }
       </section>
@@ -2952,8 +2952,9 @@
             <div class="plan-chips" style="margin-bottom:8px;">
               <span class="pill ok">✓ 格式通過</span>
               <span class="pill">${exported.record.experiments.length} 組實驗</span>
-              <span class="pill">${exported.pending_count} 組待補 ?</span>
+              ${exported.check.filled.length ? `<span class="pill warn">${exported.check.filled.length} 處補 999</span>` : ""}
             </div>
+            ${[...exported.check.filled.map((x) => `${x} → 999`), ...exported.check.notes].map((x) => `<div class="muted" style="font-size:13.5px;line-height:1.7;">${esc(x)}</div>`).join("")}
             <div class="diff-box" style="max-height:300px;">${esc(pretty)}</div>`;
         },
         actions: [

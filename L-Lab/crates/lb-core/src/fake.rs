@@ -319,6 +319,8 @@ pub fn sample_study_bundle() -> StudyBundle {
                 observed: "平均 Dice 84.10 ± 0.30%，但細小邊緣 HD95 達 6.45 mm".into(),
                 changed: "引入 Boundary Loss (λ=0.3) 並加上多尺度跳層注意力".into(),
                 exp_id: Some("E1".into()),
+                at: "2026-12-20T09:00:00Z".into(),
+                ..Default::default()
             },
             TimelineRecord {
                 step: 2,
@@ -326,6 +328,8 @@ pub fn sample_study_bundle() -> StudyBundle {
                 observed: "Dice 提升至 86.87 ± 0.35% (+2.77%, p < 0.01)，HD95 降至 4.94 mm".into(),
                 changed: "排程將外部泛化集由 NAS 同步至伺服器執行 E3".into(),
                 exp_id: Some("E2".into()),
+                at: "2026-12-21T09:00:00Z".into(),
+                ..Default::default()
             },
         ],
         thoughts: vec![
@@ -344,6 +348,7 @@ pub fn sample_study_bundle() -> StudyBundle {
                 author: "author".into(),
             },
         ],
+        blocks: default_blocks(),
         tables: vec![TableSpec {
             id: "tbl_main".into(),
             caption: "Quantitative segmentation comparison on the benchmark dataset".into(),

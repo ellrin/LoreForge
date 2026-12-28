@@ -120,6 +120,7 @@ async fn study(State(s): State<Shared>, Extension(at): Extension<At>, Path(pid):
                 timeline: vec![],
                 thoughts: vec![],
                 tables: vec![],
+                blocks: lb_core::types::default_blocks(),
             };
             s.store.save_study(&b)?;
             b

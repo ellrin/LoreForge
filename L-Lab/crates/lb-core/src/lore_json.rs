@@ -2,7 +2,7 @@
 //! `L-Paper/crates/server/src/record_import.rs` and `pc_core::draft::prompts::record_schema`.
 
 use crate::stats::{enough_decimals, fmt_fixed, summarize_values};
-use crate::types::{Experiment, MetricColumnSpec, RunStatus, StudyBundle, TableSpec};
+use crate::types::{DRAWN_BLOCKS, Experiment, MetricColumnSpec, RunStatus, StudyBundle, TableSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,6 +50,31 @@ pub struct LoreRecord {
     pub thoughts: Vec<LoreThought>,
     pub tables: Vec<LoreTable>,
     pub conflicts: Vec<String>,
+    /// What the study's blocks say (data, model, equations, …): the paper's Methods are written from it.
+    pub methods: Vec<LoreMethod>,
+}
+
+/// One block of the study page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoreMethod {
+    pub title: String,
+    /// `label: value`, one a line.
+    pub text: String,
+    /// LaTeX, without delimiters.
+    pub equations: Vec<String>,
+}
+
+/// What stands where something is not known yet: L-Paper's own mark (`PLACEHOLDER_NUM`), so a gap is seen
+/// in the paper and counted there instead of being written around.
+pub const MISSING: &str = "999";
+
+/// What the check before the export found: shown to the author, never only logged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportCheck {
+    /// Places that got [`MISSING`].
+    pub filled: Vec<String>,
+    /// Left out or worth a look.
+    pub notes: Vec<String>,
 }
 
 /// Optional sidecar provenance linking L-Paper `E#` IDs back to `lore-lb://`.
@@ -68,6 +93,46 @@ pub struct LoreExportBundle {
     pub record: LoreRecord,
     pub provenance: Vec<ProvenanceLink>,
     pub pending_count: usize,
+    #[serde(default)]
+    pub check: ExportCheck,
+}
+
+/// A measured value that reads exactly like the mark for a gap keeps its number and loses the likeness.
+fn measured(s: String) -> String {
+    if s.trim_end_matches('%').trim() == MISSING { s.replacen(MISSING, "999.0", 1) } else { s }
+}
+
+/// The blocks that hold fields, as the paper's Methods material. An empty field is [`MISSING`]; what an
+/// agent wrote and the author has not confirmed stays home.
+fn methods_of(bundle: &StudyBundle, check: &mut ExportCheck) -> Vec<LoreMethod> {
+    let mut out = vec![];
+    for b in bundle.blocks.iter().filter(|b| !DRAWN_BLOCKS.contains(&b.kind.as_str())) {
+        let title = b.title.trim();
+        if !b.state.is_empty() {
+            check.notes.push(format!("「{title}」還沒確認，沒有匯出"));
+            continue;
+        }
+        let (mut lines, mut equations) = (vec![], vec![]);
+        for f in &b.fields {
+            let (label, value) = (f.label.trim(), f.value.trim());
+            if f.form == "path" || (label.is_empty() && value.is_empty()) {
+                continue;
+            }
+            if value.is_empty() {
+                check.filled.push(format!("{title}：{label}"));
+            }
+            let value = if value.is_empty() { MISSING } else { value };
+            if f.form == "equation" && value != MISSING {
+                equations.push(value.to_string());
+            } else {
+                lines.push(if label.is_empty() { value.to_string() } else { format!("{label}: {value}") });
+            }
+        }
+        if !title.is_empty() && (!lines.is_empty() || !equations.is_empty()) {
+            out.push(LoreMethod { title: title.into(), text: lines.join("\n"), equations });
+        }
+    }
+    out
 }
 
 /// The metric and unit an experiment is judged by: its own, else the study's (the first experiment that
@@ -137,6 +202,10 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
     let mut experiments = Vec::with_capacity(bundle.experiments.len());
     let mut provenance = Vec::with_capacity(bundle.experiments.len());
     let mut pending_count = 0usize;
+    let mut check = ExportCheck::default();
+    if bundle.study.summary.trim().is_empty() {
+        check.notes.push("研究沒有摘要，用了研究名稱".into());
+    }
 
     for (idx, exp) in bundle.experiments.iter().enumerate() {
         let new_id = format!("E{}", idx + 1);
@@ -162,8 +231,13 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
             }
         } else {
             pending_count += 1;
-            "?".to_string()
+            check.filled.push(format!("{new_id} {}：結果", exp.title.trim()));
+            MISSING.to_string()
         };
+        let result = if result == MISSING { result } else { measured(result) };
+        if exp.purpose.trim().is_empty() {
+            check.notes.push(format!("{new_id} 沒寫目的，L-Paper 會問你"));
+        }
 
         let metrics = if unit.is_empty() {
             metric
@@ -207,7 +281,8 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
             } else {
                 exp.purpose.trim().to_string()
             },
-            purpose_sure: exp.purpose_sure,
+            // a stock purpose is not the author's: L-Paper asks
+            purpose_sure: exp.purpose_sure && !exp.purpose.trim().is_empty(),
             mode: exp.mode.clone(),
         });
     }
@@ -215,16 +290,20 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
     // Timeline: strictly sequential step 1..=N
     let mut timeline = Vec::new();
     let mut valid_t_ids = BTreeSet::new();
-    for (idx, step) in bundle.timeline.iter().enumerate() {
-        if step.what.trim().is_empty() {
-            continue;
-        }
-        let n = idx + 1;
+    // numbered as they leave: an empty entry in between broke the 1, 2, 3 L-Paper insists on
+    let mut kept = BTreeMap::new();
+    for step in bundle.timeline.iter().filter(|s| !s.what.trim().is_empty()) {
+        let n = timeline.len() + 1;
+        kept.insert(format!("T{}", step.step), format!("T{n}"));
         valid_t_ids.insert(format!("T{n}"));
         timeline.push(LoreTimelineStep {
             step: n,
-            what: step.what.trim().to_string(),
-            observed: step.observed.trim().to_string(),
+            what: match step.at.get(..10) {
+                Some(day) => format!("{day} {}", step.what.trim()),
+                None => step.what.trim().to_string(),
+            },
+            // the reason goes first: it is what a paper's Methods must answer for
+            observed: [&step.why, &step.observed].iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；"),
             changed: step.changed.trim().to_string(),
         });
     }
@@ -240,7 +319,9 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
         for a in &th.about {
             if let Some(mapped) = id_map.get(a) {
                 about.push(mapped.clone());
-            } else if valid_e_ids.contains(a) || valid_t_ids.contains(a) {
+            } else if let Some(t) = kept.get(a).filter(|t| valid_t_ids.contains(*t)) {
+                about.push(t.clone());
+            } else if valid_e_ids.contains(a) {
                 about.push(a.clone());
             }
         }
@@ -303,15 +384,16 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
                     .collect();
                 let cell = if let Some(sum) = summarize_values(&col.metric_key, &vals, col.decimals)
                 {
-                    if col.show_sd {
+                    measured(if col.show_sd {
                         sum.formatted_mean_sd
                     } else {
                         fmt_fixed(sum.mean, col.decimals)
-                    }
+                    })
                 } else if done_runs.is_empty() {
-                    // planned, running, failed or stopped: no result yet, the same 「?」 as in `result`
-                    "?".to_string()
+                    // planned, running, failed or stopped: no result yet, the same mark as in `result`
+                    MISSING.to_string()
                 } else {
+                    check.notes.push(format!("{lore_id} 沒有 {}，表格寫 —", col.header));
                     "—".to_string()
                 };
                 row.push(cell);
@@ -337,6 +419,7 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
         thoughts,
         tables,
         conflicts: vec![],
+        methods: methods_of(bundle, &mut check),
     };
     validate_lore_record(&record)?;
 
@@ -351,6 +434,7 @@ pub fn export_study(bundle: &StudyBundle) -> Result<LoreExportBundle, String> {
         record,
         provenance,
         pending_count,
+        check,
     })
 }
 
@@ -365,7 +449,7 @@ pub fn validate_lore_record(rec: &LoreRecord) -> Result<(), String> {
             || e.title.trim().is_empty()
             || e.result.trim().is_empty()
         {
-            return Err("實驗須從 E1 依序編號並填寫標題與結果，待補請填 ?".into());
+            return Err("實驗須從 E1 依序編號並填寫標題與結果，待補請填 999".into());
         }
         ids.insert(e.id.clone());
     }
@@ -411,11 +495,11 @@ mod tests {
         assert_eq!(exported.record.experiments[0].id, "E1");
         assert_eq!(exported.record.experiments[1].id, "E2");
         assert_eq!(exported.record.experiments[2].id, "E3");
-        // E3 is still planned -> strict '?'
-        assert_eq!(exported.record.experiments[2].result, "?");
+        // E3 is still planned
+        assert_eq!(exported.record.experiments[2].result, MISSING);
         assert_eq!(exported.pending_count, 1);
         assert!(!exported.record.tables.is_empty());
-        assert_eq!(exported.record.tables[0].rows[2].last().unwrap(), "?");
+        assert_eq!(exported.record.tables[0].rows[2].last().unwrap(), MISSING);
         validate_lore_record(&exported.record).unwrap();
     }
 
@@ -435,11 +519,36 @@ mod tests {
         let x = export_study(&b).unwrap();
         let r = &x.record;
         assert_eq!((r.experiments[0].metrics.as_str(), r.experiments[0].result.as_str()), ("success (%)", "61.00 ± 0.28%"));
-        assert_eq!((r.experiments[1].result.as_str(), r.experiments[2].result.as_str(), x.pending_count), ("88.90%", "?", b.experiments.len() - 2));
+        assert_eq!((r.experiments[1].result.as_str(), r.experiments[2].result.as_str(), x.pending_count), ("88.90%", "999", b.experiments.len() - 2));
         let t = &r.tables[0];
         assert_eq!(t.columns, ["Experiment", "Change", "success (%)", "bias", "tiny"]);
         assert_eq!(t.rows[0][2..], ["61.00 ± 0.28", "-0.12 ± 0.01", "0.00130 ± 0.00014"]);
         assert_eq!(t.rows[1][3..], ["0.02", "0.00090"]);
-        assert_eq!(t.rows[2][2..], ["?", "?", "?"]);
+        assert_eq!(t.rows[2][2..], ["999", "999", "999"]);
+    }
+
+    #[test]
+    fn a_gap_leaves_as_999_and_is_said() {
+        use crate::types::{Block, BlockField, TimelineRecord};
+        let mut b = sample_study_bundle();
+        let f = |label: &str, value: &str, form: &str| BlockField { label: label.into(), value: value.into(), form: form.into(), ..Default::default() };
+        let block = |kind: &str, title: &str, state: &str, fields| Block { id: kind.into(), kind: kind.into(), title: title.into(), state: state.into(), fields, ..Default::default() };
+        b.blocks = vec![
+            block("method", "方法", "", vec![f("模型", "三層 MLP", ""), f("訓練", "", ""), f("獎勵", r"r = w_v r_v", "equation"), f("放哪", "/volume1/raw", "path")]),
+            block("custom", "失敗案例", "draft", vec![f("斜坡", "46%", "")]),
+            block("timeline", "時間軸", "", vec![]),
+        ];
+        b.experiments[0].purpose.clear();
+        b.timeline.insert(1, TimelineRecord::default());
+        b.timeline.push(TimelineRecord { step: 4, what: "刪掉 1,860 段".into(), why: "感測器鬆脫".into(), at: "2026-11-26T01:00:00Z".into(), ..Default::default() });
+        b.thoughts[0].about = vec!["T4".into()];
+        let x = export_study(&b).unwrap();
+        assert_eq!(x.record.methods, [LoreMethod { title: "方法".into(), text: "模型: 三層 MLP\n訓練: 999".into(), equations: vec!["r = w_v r_v".into()] }]);
+        assert!(x.check.filled.contains(&"方法：訓練".to_string()) && x.check.filled.iter().any(|s| s.starts_with("E3 ")), "{:?}", x.check);
+        assert!(x.check.notes.iter().any(|s| s.contains("失敗案例")) && !x.record.experiments[0].purpose_sure);
+        let last = x.record.timeline.last().unwrap();
+        assert_eq!((last.step, last.what.as_str(), last.observed.as_str()), (3, "2026-11-26 刪掉 1,860 段", "感測器鬆脫"));
+        assert_eq!(x.record.thoughts[0].about, ["T3"]);
+        assert_eq!(measured("999".into()), "999.0");
     }
 }

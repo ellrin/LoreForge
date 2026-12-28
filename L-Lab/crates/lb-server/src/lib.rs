@@ -231,6 +231,8 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/studies/{sid}/experiments/{eid}/runs", post(study_add_run))
         .route("/api/studies/{sid}/thoughts", post(study_add_thought))
         .route("/api/studies/{sid}/tables", put(study_put_tables))
+        .route("/api/studies/{sid}/blocks", put(study_put_blocks))
+        .route("/api/studies/{sid}/timeline", post(study_add_step))
         .route("/api/studies/{sid}/stats", get(study_stats))
         .route("/api/studies/{sid}/export/lore-json", get(study_export_lore_json))
         .route("/api/studies/{sid}/sync-chron", post(study_sync_chron))
@@ -1033,6 +1035,7 @@ async fn studies_create(State(s): State<Shared>, Json(req): Json<CreateStudyReq>
         timeline: vec![],
         thoughts: vec![],
         tables: vec![],
+        blocks: default_blocks(),
     };
     s.store.save_study(&bundle)?;
     Ok(Json(bundle))
@@ -1314,6 +1317,11 @@ async fn study_fork_experiment(
         observed: "建立新對照輪次（待執行）".into(),
         changed: forked.change.clone(),
         exp_id: Some(next_id),
+        at: chrono::Utc::now().to_rfc3339(),
+        why: forked.purpose.trim().to_string(),
+        about: "experiments".into(),
+        by: "author".into(),
+        ..Default::default()
     });
     bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
     s.store.save_study(&bundle)?;
@@ -1375,6 +1383,47 @@ async fn study_add_thought(
     bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
     s.store.save_study(&bundle)?;
     Ok(Json(th))
+}
+
+async fn study_put_blocks(
+    State(s): State<Shared>,
+    AxPath(sid): AxPath<String>,
+    Json(blocks): Json<Vec<Block>>,
+) -> Res<Vec<Block>> {
+    let mut seen = std::collections::BTreeSet::new();
+    if blocks.iter().any(|b| b.id.trim().is_empty() || b.title.trim().is_empty() || !seen.insert(b.id.as_str())) {
+        return Err(ApiError::bad("每個區塊都要有名稱，且不能重複"));
+    }
+    let _lock = research::WRITE.lock().await;
+    let mut bundle = s.store.load_study(&sid)?;
+    bundle.blocks = blocks;
+    bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
+    s.store.save_study(&bundle)?;
+    Ok(Json(bundle.blocks))
+}
+
+/// One entry of the timeline: by the author, or by an agent that says so. An empty reason is kept empty.
+async fn study_add_step(
+    State(s): State<Shared>,
+    AxPath(sid): AxPath<String>,
+    Json(mut step): Json<TimelineRecord>,
+) -> Res<TimelineRecord> {
+    if step.what.trim().is_empty() {
+        return Err(ApiError::bad("請寫做了什麼"));
+    }
+    let _lock = research::WRITE.lock().await;
+    let mut bundle = s.store.load_study(&sid)?;
+    step.step = bundle.timeline.iter().map(|t| t.step).max().unwrap_or(0) + 1;
+    if step.at.trim().is_empty() {
+        step.at = chrono::Utc::now().to_rfc3339();
+    }
+    if step.by.trim().is_empty() {
+        step.by = "author".into();
+    }
+    bundle.timeline.push(step.clone());
+    bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
+    s.store.save_study(&bundle)?;
+    Ok(Json(step))
 }
 
 async fn study_put_tables(
@@ -1938,6 +1987,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blocks_and_reasons_are_kept_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LabStore::open(dir.path().join("data"), dir.path().join("local")).unwrap();
+        let mut b = lb_core::fake::sample_study_bundle();
+        b.study.id = "s1".into();
+        store.save_study(&b).unwrap();
+        // a study from before there were blocks gets the built-in page
+        std::fs::remove_file(dir.path().join("data/studies/s1/blocks.json")).unwrap();
+        assert_eq!(store.load_study("s1").unwrap().blocks, default_blocks());
+        // a kind and a field nobody planned for come back as they were written
+        let odd = json!([{ "id": "b9", "kind": "cost", "title": "運算成本", "fields": [{ "label": "GPU", "value": "12", "unit": "h" }], "chart": { "kind": "bar" } }]);
+        b.blocks = serde_json::from_value(odd).unwrap();
+        b.timeline.push(serde_json::from_value(json!({ "step": 9, "what": "x", "later": 1 })).unwrap());
+        store.save_study(&b).unwrap();
+        let back = serde_json::to_value(store.load_study("s1").unwrap()).unwrap();
+        assert_eq!((&back["blocks"][0]["chart"]["kind"], &back["blocks"][0]["fields"][0]["unit"]), (&json!("bar"), &json!("h")));
+        assert_eq!(back["timeline"].as_array().unwrap().last().unwrap()["later"], json!(1));
+    }
+
+    #[tokio::test]
     async fn end_to_end_mock_api_flow_passes() {
         let dir = tempfile::tempdir().unwrap();
         let web = dir.path().join("web");
@@ -1979,7 +2048,7 @@ mod tests {
         // 2. Strict .lore.json export
         let (st, exp) = json_req(&app, "GET", "/api/studies/study_seg_bench/export/lore-json", None).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(exp["record"]["experiments"][2]["result"], "?");
+        assert_eq!(exp["record"]["experiments"][2]["result"], "999");
 
         // 3. Deterministic stats
         let (st, stats) = json_req(&app, "GET", "/api/studies/study_seg_bench/stats", None).await;
