@@ -178,6 +178,8 @@ async fn start(State(s): State<Shared>, Path((sid, eid)): Path<(String, String)>
         }
     }
     env.insert("LORELAB_SEED".into(), req.seed.to_string());
+    // without the study the host does not know where to keep the results, and nothing comes back
+    env.insert("LORELAB_STUDY".into(), sid.clone());
 
     let git = match cwd.is_empty() {
         true => None,
