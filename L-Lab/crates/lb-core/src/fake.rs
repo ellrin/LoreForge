@@ -5,9 +5,14 @@ use crate::jobs::{JobSpec, JobStatus};
 use crate::store::{LabStore, Result as StoreResult};
 use crate::traits::{AgentBackend, HostBackend};
 use crate::types::*;
+use crate::upload::{
+    scan_local_paths, OverwritePolicy, TransferMode, UploadJob, UploadPreflight, UploadProgress,
+};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub fn sample_hosts() -> Vec<HostConfig> {
     vec![
@@ -438,6 +443,16 @@ pub struct FakeHostBackend {
     pub unreachable: Mutex<Option<String>>,
     /// The connection drops as a job starts: it starts, and the host is unreachable from then on.
     pub cut_at_start: Mutex<bool>,
+    /// Synthetic upload error returned immediately by `run_upload` (for failure/auto-pause tests).
+    pub upload_fail: Mutex<Option<String>>,
+    /// Artificial per-step delay in ms during `run_upload` (for cancel & concurrency=1 tests).
+    pub upload_delay_ms: Mutex<u64>,
+    /// Recorded `UploadJob::id`s executed by `run_upload` in order.
+    pub upload_runs: Mutex<Vec<String>>,
+    /// Synthetic remote free bytes for `preflight_upload` (defaults to 500 GiB).
+    pub upload_remote_free_bytes: Mutex<Option<u64>>,
+    /// Synthetic conflicting top-level names for `preflight_upload`.
+    pub upload_conflicts: Mutex<Vec<String>>,
 }
 
 impl Default for FakeHostBackend {
@@ -477,6 +492,11 @@ impl Default for FakeHostBackend {
             jobs: Default::default(),
             unreachable: Default::default(),
             cut_at_start: Default::default(),
+            upload_fail: Default::default(),
+            upload_delay_ms: Default::default(),
+            upload_runs: Default::default(),
+            upload_remote_free_bytes: Mutex::new(Some(500 * 1024 * 1024 * 1024)),
+            upload_conflicts: Default::default(),
         }
     }
 }
@@ -818,6 +838,180 @@ impl HostBackend for FakeHostBackend {
         let (_, st) = jobs.get_mut(id).ok_or_else(|| format!("沒有工作 {id}"))?;
         (st.state, st.exit_code) = (crate::jobs::JobState::Failed, Some(130));
         Ok(())
+    }
+
+    async fn preflight_upload(
+        &self,
+        host: &HostConfig,
+        local_paths: &[PathBuf],
+        remote_dest: &str,
+        mode: TransferMode,
+        bwlimit_kbps: Option<u32>,
+        overwrite: OverwritePolicy,
+    ) -> Result<UploadPreflight, String> {
+        if let Some(e) = self.unreachable.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let dest = remote_dest.trim();
+        if dest.is_empty() {
+            return Err("請指定遠端目標資料夾".into());
+        }
+        let (total_files, total_bytes, has_dir, top_names) = scan_local_paths(local_paths)?;
+        let chosen_mode = mode.resolve_mode(total_files, total_bytes, has_dir);
+        let remote_free_bytes = *self.upload_remote_free_bytes.lock().unwrap();
+        let configured_conflicts = self.upload_conflicts.lock().unwrap().clone();
+        let conflicts: Vec<String> = top_names
+            .into_iter()
+            .filter(|n| configured_conflicts.iter().any(|c| c == n))
+            .collect();
+        let fits = remote_free_bytes.map_or(true, |free| free >= total_bytes);
+        let mut warnings = Vec::new();
+        if remote_free_bytes.is_none() {
+            warnings.push("無法偵測遠端剩餘磁碟空間，請自行確認容量充足".into());
+        } else if !fits {
+            warnings.push("遠端磁碟剩餘空間不足，請先釋放空間或更換目標路徑".into());
+        }
+        if !conflicts.is_empty() {
+            match overwrite {
+                OverwritePolicy::Skip => {
+                    warnings.push(format!("目標目錄已有 {} 個同名項目，將略過不覆蓋", conflicts.len()));
+                }
+                OverwritePolicy::Overwrite => {
+                    warnings.push(format!("目標目錄已有 {} 個同名項目，將會覆蓋原有檔案", conflicts.len()));
+                }
+            }
+        }
+        let bw_flag = bwlimit_kbps
+            .filter(|&k| k > 0)
+            .map(|k| format!(" --bwlimit={k}"))
+            .unwrap_or_default();
+        let command_preview = match chosen_mode {
+            TransferMode::TarStream => format!(
+                "tar -czf - ... | ssh {} 'mkdir -p {dest} && tar -xzf - -C {dest}'",
+                if host.address.trim().is_empty() { &host.id } else { &host.address }
+            ),
+            TransferMode::Rsync | TransferMode::Auto => format!(
+                "rsync -avh --partial{bw_flag}{} ... {}:{dest}/",
+                if overwrite == OverwritePolicy::Skip { " --ignore-existing" } else { "" },
+                if host.address.trim().is_empty() { &host.id } else { &host.address }
+            ),
+        };
+        Ok(UploadPreflight {
+            local_paths: local_paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            total_files,
+            total_bytes,
+            chosen_mode,
+            remote_dest: dest.to_string(),
+            remote_free_bytes,
+            conflicts,
+            fits,
+            command_preview,
+            warnings,
+        })
+    }
+
+    async fn run_upload(
+        &self,
+        _host: &HostConfig,
+        job: &UploadJob,
+        cancel: Arc<AtomicBool>,
+        on_progress: Arc<dyn Fn(UploadProgress) + Send + Sync>,
+    ) -> Result<UploadProgress, String> {
+        self.upload_runs.lock().unwrap().push(job.id.clone());
+        if let Some(e) = self.unreachable.lock().unwrap().clone() {
+            return Err(e);
+        }
+        if let Some(e) = self.upload_fail.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let files_total = job.progress.files_total.max(job.local_paths.len() as u64);
+        let bytes_total = job.progress.bytes_total;
+        let delay_ms = *self.upload_delay_ms.lock().unwrap();
+
+        for step in 1..=4u64 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("已取消上傳".into());
+            }
+            if delay_ms > 0 {
+                // Non-blocking async sleep in short slices so cancel is detected quickly even on single-threaded test runtimes.
+                let mut left = delay_ms;
+                while left > 0 {
+                    let slice = left.min(20);
+                    async_sleep(std::time::Duration::from_millis(slice)).await;
+                    left -= slice;
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("已取消上傳".into());
+                    }
+                }
+            }
+            let pct = (step as f64 / 4.0) * 100.0;
+            let progress = UploadProgress {
+                files_done: (files_total * step) / 4,
+                files_total,
+                bytes_done: (bytes_total * step) / 4,
+                bytes_total,
+                pct,
+                speed_bps: 10 * 1024 * 1024,
+            };
+            on_progress(progress);
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消上傳".into());
+        }
+
+        Ok(UploadProgress {
+            files_done: files_total,
+            files_total,
+            bytes_done: bytes_total,
+            bytes_total,
+            pct: 100.0,
+            speed_bps: 10 * 1024 * 1024,
+        })
+    }
+}
+
+/// Pure-std non-blocking timer future so `FakeHostBackend::run_upload` never
+/// blocks a single-threaded async test runtime when `upload_delay_ms > 0`.
+struct AsyncSleep {
+    done: Arc<AtomicBool>,
+    waker: Arc<Mutex<Option<std::task::Waker>>>,
+}
+
+fn async_sleep(dur: std::time::Duration) -> AsyncSleep {
+    let done = Arc::new(AtomicBool::new(false));
+    let waker: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
+    let d2 = Arc::clone(&done);
+    let w2 = Arc::clone(&waker);
+    std::thread::spawn(move || {
+        std::thread::sleep(dur);
+        d2.store(true, Ordering::Release);
+        if let Some(w) = w2.lock().unwrap().take() {
+            w.wake();
+        }
+    });
+    AsyncSleep { done, waker }
+}
+
+impl std::future::Future for AsyncSleep {
+    type Output = ();
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.done.load(Ordering::Acquire) {
+            return std::task::Poll::Ready(());
+        }
+        *self.waker.lock().unwrap() = Some(cx.waker().clone());
+        if self.done.load(Ordering::Acquire) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
     }
 }
 

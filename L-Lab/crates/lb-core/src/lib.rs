@@ -12,6 +12,7 @@ pub mod stats;
 pub mod store;
 pub mod traits;
 pub mod types;
+pub mod upload;
 
 pub use store::{LabStore, StoreError};
 pub use types::*;

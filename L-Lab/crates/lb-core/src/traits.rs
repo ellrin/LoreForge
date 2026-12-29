@@ -3,7 +3,11 @@
 
 use crate::jobs::{JobSpec, JobStatus};
 use crate::types::*;
+use crate::upload::{OverwritePolicy, TransferMode, UploadJob, UploadPreflight, UploadProgress};
 use async_trait::async_trait;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 #[async_trait]
 pub trait HostBackend: Send + Sync {
@@ -71,6 +75,25 @@ pub trait HostBackend: Send + Sync {
     async fn job_status(&self, host: &HostConfig, id: &str, lines: usize) -> Result<JobStatus, String>;
     /// End it: the command gets an interrupt and ten seconds, then its session is closed.
     async fn stop_job(&self, host: &HostConfig, id: &str) -> Result<(), String>;
+
+    // Campus-safe upload (single shared SSH connection, zero auto-retry)
+    async fn preflight_upload(
+        &self,
+        host: &HostConfig,
+        local_paths: &[PathBuf],
+        remote_dest: &str,
+        mode: TransferMode,
+        bwlimit_kbps: Option<u32>,
+        overwrite: OverwritePolicy,
+    ) -> Result<UploadPreflight, String>;
+
+    async fn run_upload(
+        &self,
+        host: &HostConfig,
+        job: &UploadJob,
+        cancel: Arc<AtomicBool>,
+        on_progress: Arc<dyn Fn(UploadProgress) + Send + Sync>,
+    ) -> Result<UploadProgress, String>;
 }
 
 #[async_trait]
