@@ -48,27 +48,88 @@ fn enriched_path() -> String {
     }
 }
 
-/// Detect once whether local `rsync` supports `--append-verify` (rsync 3.x).
-/// Stock macOS `openrsync` (2.6.9 compat) rejects `--append-verify`, so we fall
-/// back cleanly to `--partial` when running on `openrsync`.
-fn rsync_supports_append_verify() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        let out = std::process::Command::new("rsync")
+/// Capabilities of the locally available `rsync` binary (probed once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RsyncCapabilities {
+    /// True on GNU/Homebrew rsync 3.x (`--append-verify` supported); false on macOS `openrsync`.
+    pub append_verify: bool,
+    /// True on rsync 3.2.4+ (`--old-args` supported so POSIX-quoted remote paths aren't double-escaped).
+    pub old_args: bool,
+}
+
+/// Detect local `rsync` capabilities once via `--version` and `--help`.
+pub fn rsync_capabilities() -> RsyncCapabilities {
+    static CAPS: OnceLock<RsyncCapabilities> = OnceLock::new();
+    *CAPS.get_or_init(|| {
+        let path_env = enriched_path();
+        let append_verify = std::process::Command::new("rsync")
             .arg("--version")
-            .env("PATH", enriched_path())
+            .env("PATH", &path_env)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| {
                 let text = String::from_utf8_lossy(&o.stdout);
-                // GNU/Homebrew rsync 3.x prints "rsync  version 3.x.y ..."; openrsync prints "openrsync: protocol version 29".
                 !text.contains("openrsync") && text.contains("version 3.")
-            }
-            _ => false,
+            });
+        let old_args = std::process::Command::new("rsync")
+            .arg("--help")
+            .env("PATH", &path_env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .ok()
+            .is_some_and(|o| {
+                let out = String::from_utf8_lossy(&o.stdout);
+                let err = String::from_utf8_lossy(&o.stderr);
+                out.contains("--old-args") || err.contains("--old-args")
+            });
+        RsyncCapabilities {
+            append_verify,
+            old_args,
         }
     })
+}
+
+/// Build a safe POSIX `mkdir -p` command for remote destination preparation over muxed SSH.
+pub fn build_remote_mkdir_script(remote_dest: &str) -> String {
+    format!("mkdir -p {}", shell_quote_path(remote_dest))
+}
+
+/// Build argv for `rsync` upload without ever embedding user paths in `--rsync-path`.
+pub fn build_rsync_args(
+    local_paths: &[PathBuf],
+    dest_arg: String,
+    bwlimit_kbps: Option<u32>,
+    overwrite: OverwritePolicy,
+    remote_mux_ssh: Option<&str>,
+    caps: RsyncCapabilities,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-avh".into(), "--partial".into()];
+    if caps.append_verify {
+        args.push("--append-verify".into());
+    }
+    if remote_mux_ssh.is_some() && caps.old_args {
+        args.push("--old-args".into());
+    }
+    if overwrite == OverwritePolicy::Skip {
+        args.push("--ignore-existing".into());
+    }
+    if let Some(kbps) = bwlimit_kbps.filter(|&k| k > 0) {
+        args.push(format!("--bwlimit={kbps}"));
+    }
+    args.push("--progress".into());
+    if let Some(rsh) = remote_mux_ssh {
+        args.push("-e".into());
+        args.push(rsh.to_string());
+    }
+    for p in local_paths {
+        args.push(strip_trailing_sep(p).to_string_lossy().into_owned());
+    }
+    args.push(dest_arg);
+    args
 }
 
 /// Format `user@host` or `host` target string for SSH/rsync.
@@ -291,7 +352,7 @@ pub fn build_command_preview(
         }
         TransferMode::Rsync | TransferMode::Auto => {
             let mut flags = String::from("-avh --partial");
-            if rsync_supports_append_verify() {
+            if rsync_capabilities().append_verify {
                 flags.push_str(" --append-verify");
             }
             if overwrite == OverwritePolicy::Skip {
@@ -869,27 +930,17 @@ impl SystemHostBackend {
         cancel: Arc<AtomicBool>,
         on_progress: Arc<dyn Fn(UploadProgress) + Send + Sync>,
     ) -> Result<UploadProgress, String> {
-        let mut args: Vec<String> = vec!["-avh".into(), "--partial".into()];
-        if rsync_supports_append_verify() {
-            args.push("--append-verify".into());
-        }
-        if overwrite == OverwritePolicy::Skip {
-            args.push("--ignore-existing".into());
-        }
-        if let Some(kbps) = bwlimit_kbps.filter(|&k| k > 0) {
-            args.push(format!("--bwlimit={kbps}"));
-        }
-        args.push("--progress".into());
+        let caps = rsync_capabilities();
 
-        // Keep mux permit alive while rsync uses the single shared ControlMaster socket.
+        // Keep mux permit alive while preparing remote dir and running rsync over the single ControlMaster socket.
         let gate;
         let _permit;
-        let dest_arg = if host.kind == HostKind::LocalMac {
+        let (remote_mux_ssh, dest_arg) = if host.kind == HostKind::LocalMac {
             let expanded = self.expand_tilde(remote_dest);
             std::fs::create_dir_all(&expanded)
                 .map_err(|e| format!("無法建立目標資料夾 {}：{e}", expanded.display()))?;
             let s = expanded.to_string_lossy();
-            format!("{}/", s.trim_end_matches('/'))
+            (None, format!("{}/", s.trim_end_matches('/')))
         } else {
             let target = ssh_target(host)?;
             gate = mux::for_host(host);
@@ -900,18 +951,41 @@ impl SystemHostBackend {
             let mux_args = mux::use_args(host).ok_or_else(|| {
                 "無法建立安全的 SSH 共用連線控制通道（ControlPath），已中止上傳".to_string()
             })?;
-            args.push("-e".into());
-            args.push(format_rsync_mux_ssh(&mux_args));
+            if cancel.load(Ordering::Relaxed) {
+                return Err("已取消上傳".into());
+            }
+
+            // Prepare remote directory safely via POSIX-quoted `mkdir -p` over the SAME mux socket
+            // (never via `--rsync-path`, which macOS openrsync strips quotes from). Zero retry.
+            let mut mkdir_args = mux_args.clone();
+            mkdir_args.push(target.clone());
+            mkdir_args.push(build_remote_mkdir_script(remote_dest));
+            let mkdir_refs: Vec<&str> = mkdir_args.iter().map(String::as_str).collect();
+            let (code, _, err) = self
+                .run_local("ssh", &mkdir_refs, None, PREFLIGHT_TIMEOUT)
+                .await
+                .map_err(|e| format!("建立遠端目標目錄失敗（不自動重試）：{e}"))?;
+            if code != 0 {
+                let why = clean_stderr(&err, "遠端建立目錄失敗");
+                return Err(format!("無法建立遠端目標目錄（exit {code}，不自動重試）：{why}"));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err("已取消上傳".into());
+            }
+
+            let rsh = format_rsync_mux_ssh(&mux_args);
             let dest_q = shell_quote_path(remote_dest);
-            args.push(format!("--rsync-path=mkdir -p {dest_q} && rsync"));
-            format!("{target}:{dest_q}/")
+            (Some(rsh), format!("{target}:{dest_q}/"))
         };
 
-        // Strip trailing slashes on source dirs so rsync preserves top-level folder names identically to tar.
-        for p in local_paths {
-            args.push(strip_trailing_sep(p).to_string_lossy().into_owned());
-        }
-        args.push(dest_arg);
+        let args = build_rsync_args(
+            local_paths,
+            dest_arg,
+            bwlimit_kbps,
+            overwrite,
+            remote_mux_ssh.as_deref(),
+            caps,
+        );
 
         let mut cmd = Command::new("rsync");
         cmd.args(&args)
@@ -1159,6 +1233,53 @@ mod tests {
         assert!(rsh.contains("ControlPath="));
         assert!(rsh.contains("ProxyCommand=false"));
         assert!(!rsh.contains("scp"));
+
+        // Safe remote mkdir quoting (hostile semicolons, spaces, apostrophes)
+        assert_eq!(
+            build_remote_mkdir_script("~/a b; echo PWNED"),
+            "mkdir -p \"$HOME\"/'a b; echo PWNED'"
+        );
+        assert_eq!(
+            build_remote_mkdir_script("/data/it's $(id)"),
+            "mkdir -p '/data/it'\\''s $(id)'"
+        );
+
+        // Rsync arg builder MUST NEVER pass `--rsync-path` with user paths; passes `--old-args` when supported.
+        let hostile_dest = format!("ellrin@gpu:{}/", shell_quote_path("~/a b; echo PWNED"));
+        let args_rsync3 = build_rsync_args(
+            &[PathBuf::from("/tmp/src_dir/")],
+            hostile_dest.clone(),
+            Some(5120),
+            OverwritePolicy::Skip,
+            Some(&rsh),
+            RsyncCapabilities {
+                append_verify: true,
+                old_args: true,
+            },
+        );
+        assert!(!args_rsync3.iter().any(|a| a.contains("--rsync-path")), "{args_rsync3:?}");
+        assert!(args_rsync3.contains(&"--append-verify".to_string()));
+        assert!(args_rsync3.contains(&"--old-args".to_string()));
+        assert!(args_rsync3.contains(&"--ignore-existing".to_string()));
+        assert!(args_rsync3.contains(&"--bwlimit=5120".to_string()));
+        assert!(args_rsync3.contains(&rsh));
+        assert!(args_rsync3.contains(&"/tmp/src_dir".to_string()));
+
+        let args_openrsync = build_rsync_args(
+            &[PathBuf::from("/tmp/file.bin")],
+            hostile_dest,
+            None,
+            OverwritePolicy::Overwrite,
+            Some(&rsh),
+            RsyncCapabilities {
+                append_verify: false,
+                old_args: false,
+            },
+        );
+        assert!(!args_openrsync.iter().any(|a| a.contains("--rsync-path")));
+        assert!(!args_openrsync.contains(&"--append-verify".to_string()));
+        assert!(!args_openrsync.contains(&"--old-args".to_string()));
+        assert!(!args_openrsync.contains(&"--ignore-existing".to_string()));
     }
 
     #[tokio::test]
