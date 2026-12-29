@@ -274,15 +274,21 @@ body.panel-resizing iframe { pointer-events: none; }
 :is(.menu.model .sw[aria-pressed="true"], .lore-settings .sw[aria-checked="true"]) i::after { left: 12px; }
 .lore-settings .sw { margin-left: 0; border: 0; width: auto; height: 28px; flex: none; white-space: nowrap; }
 .lore-settings .new-mark { margin-left: 6px; color: var(--accent-text); font-size: 11px; }
-/* 有新版: a dot on the gear, no words */
+/* 有新版: a dot on the gear and on the 模型 tab until updated or dismissed */
 #actSettings.has-news { position: relative; }
 #actSettings.has-news::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-text); }
+.lore-settings .tabs button.has-news { position: relative; padding-right: 18px; }
+.lore-settings .tabs button.has-news::after { content: ""; position: absolute; top: 8px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-text); }
 
 /* ── settings (the gear dialog): one height for every tab ───────── */
 .lore-settings { height: min(680px, calc(100vh - 48px)); }
+.set-update-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 14px; border-radius: var(--r); border: 1px solid color-mix(in srgb, var(--accent-text) 35%, var(--line)); background: var(--accent-soft); font-size: 13px; color: var(--text); }
+.set-update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-text); flex: none; }
+.set-update-txt { flex: 1; min-width: 0; font-weight: 500; }
+.set-update-acts { display: flex; align-items: center; gap: 6px; flex: none; }
 .set-sec { display: flex; flex-direction: column; gap: 8px; }
 .set-sec + .set-sec { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-.set-label { font: 600 11px var(--mono); color: var(--faint); letter-spacing: .04em; }
+.set-label { font: 600 11.5px var(--mono); color: var(--faint); letter-spacing: .04em; }
 details.set-steps > summary.set-label { cursor: pointer; list-style: none; user-select: none; }
 details.set-steps > summary.set-label::-webkit-details-marker { display: none; }
 details.set-steps > summary.set-label::after { content: " ›"; }
@@ -294,6 +300,28 @@ details.set-steps[open] > summary.set-label { margin-bottom: 6px; }
 .set-row > .v.mono { font: 12px var(--mono); }
 .set-row .yes { color: var(--ok); }
 .set-row .no { color: var(--faint); }
+/* Aligned 3-column grid for 連線 & 模型分級 rows across every Lore app */
+.set-conn { gap: 0; }
+.set-conn > .set-label { margin-bottom: 6px; }
+.set-conn .set-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.set-conn .set-row:last-child { border-bottom: 0; }
+.set-conn .set-row > .k { width: auto; color: var(--text); font-weight: 500; }
+.set-conn .set-val { gap: 8px; }
+.set-conn select.set-input { min-width: 152px; }
+.set-conn .set-act { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 70px; }
+.set-conn .set-act.set-renew { display: inline-grid; grid-template-columns: auto 70px; align-items: center; justify-items: end; gap: 12px; }
+.set-conn .set-act .btn.small { min-width: 70px; justify-content: center; }
+.set-conn .btn.has-update { position: relative; border-color: var(--accent-text); color: var(--accent-text); }
+.set-conn .btn.has-update::after { content: ""; position: absolute; top: -3px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-text); }
+.set-tiers .set-row, .set-steps .set-row { display: grid; grid-template-columns: 112px 176px minmax(0, 1fr); align-items: center; gap: 12px; min-height: 36px; }
+.set-tiers .set-row > .k, .set-steps .set-row > .k { width: auto; }
+.set-tiers .engine-chip, .set-steps .engine-chip { width: 100%; justify-content: space-between; }
+@media (max-width: 640px) {
+  .set-conn .set-row { grid-template-columns: 84px minmax(0, 1fr); }
+  .set-conn .set-act { grid-column: 2; justify-content: flex-start; }
+  .set-tiers .set-row, .set-steps .set-row { grid-template-columns: 96px minmax(0, 1fr); }
+  .set-tiers .set-row > .v, .set-steps .set-row > .v { grid-column: 2; }
+}
 .set-empty { color: var(--faint); font-size: 13px; }
 .set-val { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .set-val > .v { font-size: 13px; }

@@ -322,12 +322,27 @@
       return v;
     },
   };
+  const DISMISS_KEY = "lore.updates.dismissed";
+  function readDismissed() {
+    try { return JSON.parse(localStorage.getItem(DISMISS_KEY) || "{}") || {}; } catch { return {}; }
+  }
+  function dismissUpdates(entries) {
+    const cur = readDismissed();
+    for (const [k, u] of entries) cur[k] = u?.latest || "seen";
+    try { localStorage.setItem(DISMISS_KEY, JSON.stringify(cur)); } catch {}
+    updateNews();
+  }
+  function pendingUpdates(U = engines.data?.updates ?? {}) {
+    const d = readDismissed();
+    return Object.entries(U).filter(([k, u]) => u?.newer && !u.auto && d[k] !== (u.latest || "seen"));
+  }
   /** 有新版: a dot on the gear while a CLI that does not update itself has a newer version; an automatic
    *  update is told once, by the first app that sees it. */
   function updateNews() {
-    const U = engines.data?.updates ?? {}, late = Object.keys(U).filter((k) => U[k].newer && !U[k].auto);
+    const U = engines.data?.updates ?? {}, late = pendingUpdates(U);
     S.gear?.classList.toggle("has-news", late.length > 0);
-    if (S.gear) S.gear.title = late.length ? `設定 ⌘,（${late.map((k) => ENGINE_NAME[k]).join("、")} 有新版）` : "設定 ⌘,";
+    if (S.gear) S.gear.title = late.length ? `設定 ⌘,（${late.map(([k]) => ENGINE_NAME[k]).join("、")} 有新版）` : "設定 ⌘,";
+    dlg?.querySelector('button[data-tab="model"]')?.classList.toggle("has-news", late.length > 0);
     for (const [k, u] of Object.entries(U)) {
       if (!u.tell) continue;
       const { after, error } = u.tell; u.tell = null;
@@ -501,11 +516,16 @@
     const act = (label, run) => h("button", { type: "button", class: "btn small", onclick: run }, label);
     const chipOf = (ok, text) => h("span", { class: "chip" + (ok ? " ok" : "") }, text);
     // 更新: new models come with a new CLI, so each service that runs through one updates here
-    const renew = (engine) => { const f = document.createDocumentFragment(), b = renewButton(engine), u = d.updates?.[engine];
-      if (u?.newer) { b.title = `${u.version} → ${u.latest}`; b.append(h("span", { class: "new-mark" }, "新")); }
+    const renew = (engine) => {
+      const b = renewButton(engine), u = d.updates?.[engine];
+      if (u?.newer) {
+        b.classList.add("has-update");
+        b.title = u.version && u.latest ? `${u.version} → ${u.latest}` : "有新版可更新";
+      }
       // 自動更新 is each CLI's own choice, off until switched on: a new CLI can bring a new model in the middle of a paper
       const sw = u && h("button", { type: "button", class: "sw", role: "switch", "aria-checked": String(u.auto), "aria-label": `${ENGINE_NAME[engine]} 自動更新`, onclick: () => engines.put({ updates: { [engine]: !u.auto } }).then(redraw).catch((e) => toast(e.message, { err: true })) }, "自動更新", h("i"));
-      f.append(...[sw, b].filter(Boolean)); return f; };
+      return h("div", { class: "set-act set-renew" }, sw || h("span"), b);
+    };
     const renewButton = (engine) => act("更新", async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = "更新中…";
       try { const r = await engines.post("update", { engine }); toast(r.before === r.after ? `${ENGINE_NAME[engine]} 已是最新${r.after ? `（${r.after}）` : ""}` : `${ENGINE_NAME[engine]} 更新到 ${r.after}`); redraw(); }
@@ -514,17 +534,41 @@
     });
     const L = d.local ?? {}, C = d.claude ?? {}, X = d.codex, K = d.key;
     const ready = engineReady(d), usable = Object.keys(ENGINE_NAME).filter((k) => ready[k] && (k !== "agy" || d.google));
-    const conn = h("div", { class: "set-sec" }, h("div", { class: "set-label" }, usable.length ? "連線" : "連上一個就能用"));
+    const pending = pendingUpdates(d.updates ?? {});
+    if (pending.length && el.dataset.only !== "connections") {
+      const desc = pending.map(([k, u]) => `${ENGINE_NAME[k]}${u.version && u.latest ? ` ${u.version} → ${u.latest}` : ""}`).join("、");
+      const updateAll = h("button", { type: "button", class: "btn small primary", onclick: async (e) => {
+        const btn = e.currentTarget; btn.disabled = true; btn.textContent = "更新中…";
+        for (const [k] of pending) {
+          try { const r = await engines.post("update", { engine: k }); toast(r.before === r.after ? `${ENGINE_NAME[k]} 已是最新` : `${ENGINE_NAME[k]} 更新到 ${r.after}`); }
+          catch (x) { toast(`${ENGINE_NAME[k]}：${x.message}`, { err: true }); }
+        }
+        redraw();
+      } }, "立即更新");
+      const skip = h("button", { type: "button", class: "ghost small", onclick: () => { dismissUpdates(pending); redraw(); } }, "略過這版");
+      el.append(h("div", { class: "set-update-bar", role: "status" },
+        h("span", { class: "set-update-dot", "aria-hidden": "true" }),
+        h("span", { class: "set-update-txt" }, `有新版可用：${desc}`),
+        h("div", { class: "set-update-acts" }, skip, updateAll)));
+    }
+    const conn = h("div", { class: "set-sec set-conn" }, h("div", { class: "set-label" }, usable.length ? "連線" : "連上一個就能用"));
     // 主要用: every step on one engine (`main`); 自動 = each step's own order;
     // not in L-Control: one press there would replace the four levels chosen on its next page
     if ("main" in d && usable.length && el.dataset.only !== "connections") conn.append(row("主要用", seg([["auto", "自動"], ...usable.map((k) => [k, ENGINE_NAME[k]])], d.main ?? "auto", (v) => engines.put({ main: v }).then(redraw), "主要用")));
-    const line = (k, vals, ...acts) => conn.append(row(k, h("div", { class: "set-val" }, ...vals.filter(Boolean)), ...acts));
+    const line = (k, vals, ...acts) => {
+      const flat = acts.filter(Boolean);
+      const actCell = flat.length === 1 && flat[0].classList?.contains("set-act") ? flat[0] : h("div", { class: "set-act" }, ...flat);
+      conn.append(row(k, h("div", { class: "set-val" }, ...vals.filter(Boolean)), actCell));
+    };
     // Claude: the subscription (its CLI) or an API key
     const csel = ready.claude && (C.models?.length ? h("select", { class: "set-input", "aria-label": "Claude 模型" }, ...C.models.map((m) => h("option", { value: m.id, selected: m.id === C.model }, m.label ?? m.id))) : h("span", { class: "v mono" }, C.model ?? "—"));
     if (csel?.tagName === "SELECT") csel.onchange = () => engines.put({ claude: { model: csel.value } }).then(redraw).catch((e) => toast(e.message, { err: true }));
     const vias = Object.entries(C.vias ?? {}).filter(([, ok]) => ok).map(([v]) => [v, v === "subscription" ? "訂閱" : "金鑰"]);
-    line("Claude", [csel, vias.length > 1 ? seg(vias, C.via, (v) => engines.put({ claude: { via: v } }), "連線方式") : chipOf(ready.claude, ready.claude ? (C.via === "api" ? "金鑰" : "訂閱") : STATE[C.state] ?? "—"), ready.claude && vision(!!C.vision, C.via === "subscription" ? "訂閱不能傳圖" : "需要金鑰")],
-      ...(S.opts?.modelSetup ? [act(ready.claude ? "更換…" : "登入…", () => S.opts.modelSetup("claude"))] : [act(C.vias?.api ? "更換金鑰…" : "用金鑰…", () => askKey("claude", d, redraw)), !C.vias?.subscription && act("登入…", () => signIn("claude", redraw))]), C.vias?.subscription && renew("claude"));
+    const claudeInline = S.opts?.modelSetup
+      ? [act(ready.claude ? "更換…" : "登入…", () => S.opts.modelSetup("claude"))]
+      : [act(C.vias?.api ? "更換金鑰…" : "用金鑰…", () => askKey("claude", d, redraw)), !C.vias?.subscription && act("登入…", () => signIn("claude", redraw))];
+    line("Claude", [csel, vias.length > 1 ? seg(vias, C.via, (v) => engines.put({ claude: { via: v } }), "連線方式") : chipOf(ready.claude, ready.claude ? (C.via === "api" ? "金鑰" : "訂閱") : STATE[C.state] ?? "—"), ready.claude && vision(!!C.vision, C.via === "subscription" ? "訂閱不能傳圖" : "需要金鑰"), ...claudeInline],
+      C.vias?.subscription ? renew("claude") : null);
     if (X) {
       const xsel = X.ready && X.models?.length ? h("select", { class: "set-input", "aria-label": "Codex 模型", onchange: () => engines.put({ codex: { model: xsel.value } }).catch((e) => toast(e.message, { err: true })) }, h("option", { value: "", selected: !X.model }, "Codex 預設"), ...X.models.map((m) => h("option", { value: m.id, selected: m.id === X.model }, m.label ?? m.id))) : null;
       line("Codex", [xsel, chipOf(X.ready, X.ready ? "訂閱" : X.installed ? "未登入" : "未安裝")], X.ready ? renew("codex") : act("登入…", () => signIn("codex", redraw)));
@@ -533,7 +577,7 @@
     const G = d.google ?? {};
     if (G.available || G.checked) {
       const n = googleRows(G.models).size;
-      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked))], !n && act("登入…", () => signIn("agy", redraw)), refreshButton(redraw, "ico small"), !!n && renew("agy"));
+      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked)), refreshButton(redraw, "ico small")], n ? renew("agy") : act("登入…", () => signIn("agy", redraw)));
     } else if (K) line("Antigravity", [chipOf(false, G.installed ? "未登入" : "未安裝")], G.installed && act("登入…", () => signIn("agy", redraw)));
     if (K) {
       const host = (() => { try { return new URL(K.url).host; } catch { return ""; } })();
@@ -1043,11 +1087,13 @@
       Promise.resolve(t.build(body)).then(() => paintIcons(body));
       try { localStorage.setItem("lore.settings.tab", t.id); } catch {}
     };
-    for (const t of tabs) tl.append(h("button", { type: "button", role: "tab", dataset: { tab: t.id }, onclick: () => show(t) }, t.label));
+    for (const t of tabs) tl.append(h("button", { type: "button", role: "tab", dataset: { tab: t.id }, class: t.id === "model" && pendingUpdates().length ? "has-news" : null, onclick: () => show(t) }, t.label));
     dlg.append(h("div", { class: "dlg" }, h("div", { class: "dlg-head" }, h("h2", {}, "設定"), tl, ico("x", "關閉 Esc", () => dlg.close(), { class: "ico close" })), body));
     let last = null;
     try { last = localStorage.getItem("lore.settings.tab"); } catch {}
-    show(tabs.find((t) => t.id === arg) ?? tabs.find((t) => t.id === last) ?? tabs[0]);
+    // When the gear dot is lit for a CLI update, guide straight to 模型 so the user immediately sees why.
+    const guided = !arg && pendingUpdates().length ? tabs.find((t) => t.id === "model") : null;
+    show(tabs.find((t) => t.id === arg) ?? guided ?? tabs.find((t) => t.id === last) ?? tabs[0]);
     // focus the panel, not the first tab: a freshly focused tab drew a clipped focus ring
     body.tabIndex = -1;
     if (!dlg.open) { dlg.showModal(); body.focus({ preventScroll: true }); }
