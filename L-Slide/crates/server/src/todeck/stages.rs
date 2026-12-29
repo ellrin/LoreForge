@@ -503,8 +503,8 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
     // the limits and the length are checked, not trusted: one corrective request, then what
     // is still over is split or reported (nothing is ever shrunk to fit)
     // a brief line no slide carries is one more problem of the same single corrective request
-    // a study's numbers are the record's (or the presenter's own 補充), checked
-    let unknown = |x: &Plan| if m.lab { unknown_numbers(x, &m, &p.brief) } else { vec![] };
+    // a paper's or study's numbers must come from the source (or the presenter's own 補充), checked even for local models
+    let unknown = |x: &Plan| unknown_numbers(x, &m, &p.brief);
     let problems_of = |x: &Plan| [check_plan(x, &p.length), part_problems(x, parts.as_ref()), brief_problems(x, &p.brief), number_problems(x, &unknown(x))].concat();
     let count = |u: &[(usize, Vec<String>)]| u.iter().map(|(_, n)| n.len()).sum::<usize>();
     let problems = problems_of(&plan);

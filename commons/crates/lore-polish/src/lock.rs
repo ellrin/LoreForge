@@ -127,6 +127,100 @@ fn close(s: &[char], i: usize, end: &str) -> usize {
     s.len()
 }
 
+/// End of a standalone numeric value starting at `i` (exclusive), or None.
+/// Keeps identifiers like `ResNet50`, `x_1`, `3D`, `2nd` untouched, while locking values like
+/// `89.4%`, `100\%`, `-0.42`, `±0.3`, `1,200`, `1e-4` so local models cannot alter them.
+fn number_end(s: &[char], i: usize) -> Option<usize> {
+    let prev = i.checked_sub(1).map(|k| s[k]);
+    if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\\') {
+        return None;
+    }
+    let n = s.len();
+    let mut k = i;
+    if matches!(s[k], '-' | '+' | '±' | '−') {
+        let unary = prev.is_none_or(|c| c.is_whitespace() || "([{\"',;:=<>~/（，、：；".contains(c));
+        if !unary || !s.get(k + 1).is_some_and(char::is_ascii_digit) {
+            return None;
+        }
+        k += 1;
+    }
+    if !s.get(k).is_some_and(char::is_ascii_digit) {
+        return None;
+    }
+    while k < n && s[k].is_ascii_digit() {
+        k += 1;
+    }
+    // thousands separators: `1,200` (three digits per group)
+    while k + 3 < n && s[k] == ',' && s[k + 1].is_ascii_digit() && s[k + 2].is_ascii_digit() && s[k + 3].is_ascii_digit() && !s.get(k + 4).is_some_and(char::is_ascii_digit) {
+        k += 4;
+    }
+    // decimal part: `.45` (never a trailing sentence period)
+    if k + 1 < n && s[k] == '.' && s[k + 1].is_ascii_digit() {
+        k += 2;
+        while k < n && s[k].is_ascii_digit() {
+            k += 1;
+        }
+    }
+    // scientific notation: `1e-4`, `2.5E+3`
+    if k + 1 < n && matches!(s[k], 'e' | 'E') {
+        let mut e = k + 1;
+        if e < n && matches!(s[e], '+' | '-') {
+            e += 1;
+        }
+        if e < n && s[e].is_ascii_digit() {
+            k = e + 1;
+            while k < n && s[k].is_ascii_digit() {
+                k += 1;
+            }
+        }
+    }
+    // percent sign: `%` or LaTeX `\%`
+    if k < n && s[k] == '%' {
+        k += 1;
+    } else if k + 1 < n && s[k] == '\\' && s[k + 1] == '%' {
+        k += 2;
+    }
+    // do not split `3D`, `2nd`, `10x`
+    if s.get(k).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_') {
+        return None;
+    }
+    Some(k)
+}
+
+/// Numeric spans only (for plain text where `%` is not a LaTeX comment, e.g. PDF translation).
+pub fn number_spans(text: &str) -> Vec<(usize, usize)> {
+    let s: Vec<char> = text.chars().collect();
+    let (n, mut out, mut i) = (s.len(), vec![], 0);
+    while i < n {
+        if s[i] == OPEN {
+            // never re-match the slot index inside `⟦1⟧`
+            i = (i + 1..n).find(|&k| s[k] == CLOSE).map_or(n, |k| k + 1);
+            continue;
+        }
+        if let Some(z) = number_end(&s, i) {
+            out.push((i, z));
+            i = z;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Lock standalone numbers in plain text (`⟦1⟧`, `⟦2⟧`, …) before sending to an LLM.
+pub fn lock_numbers(text: &str) -> Locked {
+    let s: Vec<char> = text.chars().collect();
+    let (mut out, mut slots, mut at) = (String::new(), vec![], 0);
+    for (a, b) in number_spans(text) {
+        out.extend(&s[at..a]);
+        slots.push(s[a..b].iter().collect());
+        out += &token(slots.len());
+        at = b;
+    }
+    out.extend(&s[at..]);
+    Locked { text: out, slots }
+}
+
 /// The locked spans of `s` (char indices, in order): `macros` are the registry's macro names
 /// (with or without the backslash), `literal` any other strings to keep as they are
 /// (L-Slide: a line break inside a paragraph).
@@ -138,6 +232,11 @@ pub fn spans(text: &str, macros: &[String], literal: &[String]) -> Vec<(usize, u
     let mut out = vec![];
     let mut i = 0;
     while i < n {
+        if s[i] == OPEN {
+            // never re-match the slot index inside `⟦1⟧` during restore()
+            i = (i + 1..n).find(|&k| s[k] == CLOSE).map_or(n, |k| k + 1);
+            continue;
+        }
         if let Some(l) = lits.iter().find(|l| starts(&s, i, l)) {
             let z = i + l.chars().count();
             out.push((i, z));
@@ -158,6 +257,11 @@ pub fn spans(text: &str, macros: &[String], literal: &[String]) -> Vec<(usize, u
             continue;
         }
         if c != '\\' {
+            if let Some(z) = number_end(&s, i) {
+                out.push((i, z));
+                i = z;
+                continue;
+            }
             i += 1;
             continue;
         }
@@ -262,7 +366,7 @@ impl Locked {
     /// resolved left as they are) and what is wrong with it; empty problems = safe to apply.
     pub fn restore(&self, reply: &str, macros: &[String], literal: &[String]) -> (String, Vec<Problem>) {
         let mut problems = vec![];
-        // LaTeX of a locked kind the model typed itself (placeholders are not LaTeX)
+        // LaTeX or numbers of a locked kind the model typed itself (placeholders are not LaTeX)
         for (a, b) in spans(reply, macros, literal) {
             let s: Vec<char> = reply.chars().collect();
             let part: String = s[a..b].iter().collect();
@@ -271,6 +375,20 @@ impl Locked {
             }
             problems.push(Problem::Added { what: part });
         }
+        self.restore_slots(reply, problems)
+    }
+
+    /// Put locked numbers back into a plain-text `reply` (paired with [`lock_numbers`]).
+    pub fn restore_numbers(&self, reply: &str) -> (String, Vec<Problem>) {
+        let mut problems = vec![];
+        let s: Vec<char> = reply.chars().collect();
+        for (a, b) in number_spans(reply) {
+            problems.push(Problem::Added { what: s[a..b].iter().collect() });
+        }
+        self.restore_slots(reply, problems)
+    }
+
+    fn restore_slots(&self, reply: &str, mut problems: Vec<Problem>) -> (String, Vec<Problem>) {
         let mut seen = vec![0usize; self.slots.len()];
         let mut out = String::new();
         let mut rest = reply;
@@ -333,10 +451,10 @@ mod tests {
         let l = lock(P, &macros(), &[]);
         assert_eq!(
             l.slots,
-            ["\\ref{fig:a}", "\\citet[p.~3]{smith2020}", "$\\mathcal{L}=\\sum_i x_i$", "\\ribmask", "\\(x\\)", "\\eqref{eq:loss}", "\\label{sec:x}", "% note"]
+            ["\\ref{fig:a}", "\\citet[p.~3]{smith2020}", "$\\mathcal{L}=\\sum_i x_i$", "\\ribmask", "\\(x\\)", "\\eqref{eq:loss}", "\\label{sec:x}", "100\\%", "% note"]
         );
         assert!(l.text.starts_with("As shown in Fig.~⟦1⟧ and by ⟦2⟧, the loss ⟦3⟧ of ⟦4⟧ drops ⟦5⟧;"), "{}", l.text);
-        assert!(l.text.contains("100\\% sure ⟦8⟧\nmore"), "an escaped % is prose: {}", l.text);
+        assert!(l.text.contains("⟦8⟧ sure ⟦9⟧\nmore"), "an escaped % does not start a comment: {}", l.text);
         // nothing changed: the same text back, nothing wrong
         assert_eq!(l.restore(&l.text, &macros(), &[]), (P.to_string(), vec![]));
     }
@@ -350,7 +468,7 @@ mod tests {
     #[test]
     fn a_dropped_placeholder_is_refused_and_named() {
         let l = lock(P, &macros(), &[]);
-        let reply = "Fig.~⟦1⟧ and ⟦2⟧ show that ⟦3⟧ of ⟦4⟧ falls ⟦5⟧ (Eq.~⟦6⟧).⟦7⟧ ⟦8⟧\n";
+        let reply = "Fig.~⟦1⟧ and ⟦2⟧ show that ⟦3⟧ of ⟦4⟧ falls ⟦5⟧ (Eq.~⟦6⟧).⟦7⟧ ⟦8⟧ ⟦9⟧\n";
         let (_, problems) = l.restore(reply, &macros(), &[]);
         assert!(problems.is_empty(), "{problems:?}");
         let dropped = reply.replace("⟦2⟧", "earlier work");
@@ -394,5 +512,16 @@ mod tests {
         let l = lock("First line\nsecond $y$", &[], &br);
         assert_eq!(l.slots, ["\n", "$y$"]);
         assert_eq!(l.restore("First ⟦1⟧ second ⟦2⟧", &[], &br).0, "First \n second $y$");
+    }
+
+    #[test]
+    fn prose_numbers_are_locked_and_identifiers_stay() {
+        let src = "ResNet50 on 3D scans (n = 1,200, 2nd run) reached 89.4% (±0.3, -0.42, 1e-4) in 2024-2025.";
+        let l = lock_numbers(src);
+        assert_eq!(l.slots, ["1,200", "89.4%", "±0.3", "-0.42", "1e-4", "2024", "2025"]);
+        assert!(l.text.contains("ResNet50") && l.text.contains("3D") && l.text.contains("2nd"), "{}", l.text);
+        assert_eq!(l.restore_numbers(&l.text), (src.to_string(), vec![]));
+        let (_, bad) = l.restore_numbers(&l.text.replace("⟦2⟧", "91.0%"));
+        assert!(bad.contains(&Problem::Added { what: "91.0%".into() }) && bad.contains(&Problem::Missing { what: "89.4%".into() }), "{bad:?}");
     }
 }

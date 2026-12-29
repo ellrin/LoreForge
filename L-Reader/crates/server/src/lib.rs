@@ -1011,13 +1011,17 @@ async fn translate(State(s): State<Shared>, Json(b): Json<TranslateBody>) -> R {
     if text.is_empty() {
         return Err(bad("沒有選取文字"));
     }
-    let mut user = format!("選取：{text}");
+    // local models can corrupt numbers during translation: lock them as ⟦1⟧, ⟦2⟧ and restore afterwards
+    let locked = lore_polish::lock::lock_numbers(text);
+    let mut user = format!("選取：{}", locked.text);
     if !b.context.trim().is_empty() && b.context.trim() != text {
         user += &format!("\n\n上下文：{}", b.context.trim());
     }
     let choice = reading::model_choice(&s.workspace, "lr-translate");
     let a = s.llm.complete_on("lr-translate", choice.as_deref(), LlmRequest::prompt(llm::TRANSLATE_SYSTEM, user).max_tokens(800)).await.map_err(llm_error)?;
-    Ok(Json(json!({ "translation": a.text, "engine": a.engine, "fallback_used": a.fallback_used })))
+    let (translation, problems) = if locked.slots.is_empty() { (a.text, vec![]) } else { locked.restore_numbers(&a.text) };
+    let warnings: Vec<String> = problems.into_iter().map(|p| p.message()).collect();
+    Ok(Json(json!({ "translation": translation, "engine": a.engine, "fallback_used": a.fallback_used, "warnings": warnings })))
 }
 
 async fn chat(State(s): State<Shared>, Path(sha): Path<String>) -> R {

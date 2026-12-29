@@ -286,6 +286,11 @@ Mandatory Rules:\n\
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("解析修正建議失敗：{e}") }))).into_response(),
     };
 
+    let known_nums: std::collections::BTreeSet<String> = lore_polish::lock::lock_numbers(&paper_ctx)
+        .slots
+        .into_iter()
+        .chain(lore_polish::lock::lock_numbers(&items_json).slots)
+        .collect();
     let mut proposals = Vec::new();
     for raw_p in parsed.proposals {
         if raw_p.after.trim().is_empty() || raw_p.section_index >= sections.len() {
@@ -304,6 +309,19 @@ Mandatory Rules:\n\
         };
         let item_meta = req.items.iter().find(|i| i.id == raw_p.item_id);
         let has_999 = raw_p.after.contains("999");
+        // flag any number not in the paper or revision tasks so a local model's hallucinated value is visible before applying
+        let mut unknown: Vec<String> = lore_polish::lock::lock_numbers(&raw_p.after)
+            .slots
+            .into_iter()
+            .filter(|n| n != "999" && !known_nums.contains(n))
+            .collect();
+        unknown.sort();
+        unknown.dedup();
+        let reason = if unknown.is_empty() {
+            raw_p.reason
+        } else {
+            format!("{}〔注意：含原文未出現的數字：{}，套用前請核對〕", raw_p.reason, unknown.join("、"))
+        };
         proposals.push(RevisionProposal {
             item_id: raw_p.item_id,
             op: if raw_p.op == "insert_after" { "insert_after".into() } else { "replace_paragraph".into() },
@@ -314,7 +332,7 @@ Mandatory Rules:\n\
             paragraph_index: clamped_pi,
             before,
             after: raw_p.after.trim().to_string(),
-            reason: raw_p.reason,
+            reason,
             has_999,
             target_label: if !raw_p.target_label.is_empty() {
                 raw_p.target_label

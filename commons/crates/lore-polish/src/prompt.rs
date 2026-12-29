@@ -60,8 +60,8 @@ fn head(s: &str, n: usize) -> String {
 
 pub const SYSTEM: &str = "You are the author's writing assistant. You rewrite ONLY the passage he selected, following his instructions \
 (which words to keep, which connectives to add, drop or replace, what is too wordy). Keep the meaning and the facts; change nothing he did not ask for \
-beyond what reads naturally. Tokens like ⟦1⟧, ⟦2⟧ stand for citations, cross-references, labels, mathematics and registered symbols: keep every one exactly \
-once, unchanged, where it fits the new sentence; never write LaTeX citations, references, labels or math yourself. Keep other LaTeX markup (\\emph{…}, ~) as it is. \
+beyond what reads naturally. Tokens like ⟦1⟧, ⟦2⟧ stand for citations, cross-references, labels, mathematics, numbers and registered symbols: keep every one exactly \
+once, unchanged, where it fits the new sentence; never write LaTeX citations, references, labels, math or new numbers yourself. Keep other LaTeX markup (\\emph{…}, ~) as it is. \
 Write in the passage's language unless told otherwise; match the author's own phrases and the rewrites he liked. \
 Answer with one JSON object {\"rewrite\": \"…\"} holding only the rewritten passage — no comments, no surrounding text.";
 

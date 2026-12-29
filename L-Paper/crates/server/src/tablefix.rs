@@ -407,7 +407,7 @@ Your job is to refactor a LaTeX table so it meets publication typography limits 
 3. Define nonstandard abbreviations alphabetically in `abbreviations`.\n\
 4. **Superscript Footnote Offloading**: If the table has a verbose `Notes` / `Comments` / `Status` prose column (cells > 35 chars) or any cell with a long caveat (> 45 chars), DROP the verbose `Notes` column (or keep only a 1–2 word status tag like `Inconclusive`, `Pending`) and attach superscript markers to the relevant model/row name or value. {footnote_rule}\n\
 5. Use concise, reader-facing terminology. Preserve measurements and their context.\n\
-6. **Preserve Every Number & Pending Marker**: NEVER alter, round away, or invent any numeric result. Keep `999` pending markers intact and include a general note `Values marked 999 denote pending unblinded results.` if `999` appears.\n\
+6. **Preserve Every Number & Pending Marker**: Numbers in the table are locked as `⟦1⟧`, `⟦2⟧`, …; keep every placeholder verbatim inside its cell and NEVER alter, drop, duplicate, round away, or invent any numeric result. Keep `999` pending markers intact and include a general note `Values marked 999 denote pending unblinded results.` if `999` appears.\n\
 7. **LaTeX Safety**: Escape `%` as `\\%` and `_` as `\\_` in text cells. Keep valid inline math (`$...$`, `$\\Delta$`, `$\\ge$`, `$\\approx$`, `Ark$^+$`). Do NOT wrap headers in `\\textbf{{...}}` (the deterministic layout solver handles bold headers).\n\
 8. **Cross-Paper Consistency**:\n\
    - Match EVERY symbol, variable, and abbreviation to the paper's Notation Registry and Equations.\n\
@@ -432,18 +432,33 @@ Return ONLY a single valid JSON object matching this schema:\n\
     );
 
     // Serialize current table + diagnostics + notation + equations + citing paragraphs.
+    // Lock every numeric token in table cells as ⟦1⟧, ⟦2⟧, … so local models cannot alter or round them.
+    let mut num_slots: Vec<String> = Vec::new();
+    let lock_cell = |cell: &str, slots: &mut Vec<String>| -> String {
+        let cs: Vec<char> = cell.chars().collect();
+        let (mut out, mut at) = (String::new(), 0);
+        for (a, b) in lore_polish::lock::number_spans(cell) {
+            out.extend(&cs[at..a]);
+            let tok: String = cs[a..b].iter().collect();
+            slots.push(tok);
+            out.push_str(&lore_polish::lock::token(slots.len()));
+            at = b;
+        }
+        out.extend(&cs[at..]);
+        out
+    };
     let current_headers: Vec<String> = req
         .table
         .rows
         .first()
-        .map(|r| r.iter().map(|c| c.text.clone()).collect())
+        .map(|r| r.iter().map(|c| lock_cell(&c.text, &mut num_slots)).collect())
         .unwrap_or_default();
     let current_rows: Vec<Vec<String>> = req
         .table
         .rows
         .iter()
         .skip(1)
-        .map(|r| r.iter().map(|c| c.text.clone()).collect())
+        .map(|r| r.iter().map(|c| lock_cell(&c.text, &mut num_slots)).collect())
         .collect();
 
     let mut user = format!(
@@ -512,12 +527,15 @@ Return ONLY a single valid JSON object matching this schema:\n\
         .await?;
     let json_str = extract_json_object(&raw)
         .ok_or_else(|| "模型未回傳有效 JSON，請重試".to_string())?;
-    let parsed: LlmFixOutput = serde_json::from_str(json_str)
+    let mut parsed: LlmFixOutput = serde_json::from_str(json_str)
         .map_err(|e| format!("解析模型回傳失敗：{e}"))?;
 
     if parsed.headers.is_empty() || parsed.rows.is_empty() {
         return Err("模型回傳的表格缺少表頭或資料列".into());
     }
+
+    // Restore ⟦n⟧ placeholders and verify the exact multiset of numeric values was preserved.
+    restore_and_verify_table_numbers(&mut parsed.headers, &mut parsed.rows, &num_slots)?;
 
     // Reconstruct TexTable preserving caption/label/booktabs rules.
     let ncols = parsed.headers.len();
@@ -817,6 +835,46 @@ async fn table_fix_apply(
     .into_response()
 }
 
+/// Restore `⟦n⟧` placeholders in table headers/rows and verify that the exact multiset of numeric
+/// values matches `slots` (blocks altered, rounded, dropped, duplicated, or fabricated numbers).
+fn restore_and_verify_table_numbers(headers: &mut [String], rows: &mut [Vec<String>], slots: &[String]) -> Result<(), String> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let restore_cell = |cell: &mut String| -> Result<(), String> {
+        for (idx, val) in slots.iter().enumerate() {
+            let tok = lore_polish::lock::token(idx + 1);
+            if cell.contains(&tok) {
+                *cell = cell.replace(&tok, val);
+            }
+        }
+        if cell.contains('⟦') || cell.contains('⟧') {
+            return Err("模型回傳了無法還原的數字佔位符，沒有套用，請重試".into());
+        }
+        Ok(())
+    };
+    for h in headers.iter_mut() {
+        restore_cell(h)?;
+    }
+    for r in rows.iter_mut() {
+        for c in r.iter_mut() {
+            restore_cell(c)?;
+        }
+    }
+    let mut expected: Vec<String> = slots.to_vec();
+    expected.sort();
+    let mut actual: Vec<String> = headers
+        .iter()
+        .chain(rows.iter().flatten())
+        .flat_map(|cell| lore_polish::lock::lock_numbers(cell).slots)
+        .collect();
+    actual.sort();
+    if actual != expected {
+        return Err("模型改動或遺漏了表格數字，沒有套用，請重試".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -934,7 +992,7 @@ mod tests {
         assert!(texmeasure::pdflatex().is_some(), "NOT RUN: no pdflatex on this machine");
         let root = tempfile::tempdir().unwrap();
         let (ws, dir, (si, pi)) = paper_with(root.path());
-        let long = "the share of synthetic wugs that the sorting bank put into the correct one of its many compartments on the first attempt";
+        let long = "the share of synthetic wugs that the sorting bank put into the correct one of its many compartments on the first attempt (⟦1⟧)";
         let script = json!({ "pc-table-fix": [{ "headers": ["Method", "Accuracy"], "rows": [["A", long]] }] });
         let (s, _) = state(&ws, &script);
         // `article` has no `\botrule`: with it nothing is measured and the estimates answer instead
@@ -942,9 +1000,22 @@ mod tests {
         assert!(texmeasure::measure(&dir, &table).await.is_ok());
         let req = FixRequest { table, section_index: Some(si), paragraph_index: Some(pi), engine: None, mode: None };
         let done = run_table_fix(&s, &dir, &req).await.unwrap();
-        assert!(done.table.rows[1][1].text.contains("compartments"));
+        assert!(done.table.rows[1][1].text.contains("compartments") && done.table.rows[1][1].text.contains("0.91"));
         assert!(done.layout_before.one_line, "{:?}", done.layout_before);
         assert!(!done.layout_after.one_line, "{:?}", done.layout_after);
+    }
+
+    #[tokio::test]
+    async fn altered_table_number_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (ws, dir, (si, pi)) = paper_with(root.path());
+        // local model alters 0.91 -> 0.95: refused before touching the table
+        let script = json!({ "pc-table-fix": [{ "headers": ["Method", "Accuracy"], "rows": [["A", "0.95"]] }] });
+        let (s, asked) = state(&ws, &script);
+        let req = FixRequest { table: textable::parse(TABLE).unwrap(), section_index: Some(si), paragraph_index: Some(pi), engine: None, mode: None };
+        let err = run_table_fix(&s, &dir, &req).await.unwrap_err();
+        assert!(err.contains("表格數字"), "{err}");
+        assert!(asked.asked.lock().unwrap()[0].1.contains("⟦1⟧"), "numbers must be sent as placeholders");
     }
 
     #[tokio::test]

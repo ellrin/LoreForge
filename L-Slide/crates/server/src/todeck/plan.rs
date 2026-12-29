@@ -927,6 +927,8 @@ pub fn unknown_numbers(p: &Plan, m: &Material, brief: &[String]) -> Vec<(usize, 
     let mut said: Vec<&str> = vec![&m.title, &m.abstract_text];
     said.extend(m.sections.iter().flat_map(|(h, t)| [h.as_str(), t.as_str()]));
     said.extend(m.tables.iter().flat_map(|t| std::iter::once(t.caption.as_str()).chain(t.grid.iter().flatten().flatten().map(String::as_str))));
+    said.extend(m.figures.iter().map(|f| f.caption.as_str()));
+    said.extend(m.equations.iter().map(|e| e.latex.as_str()));
     said.extend(brief.iter().map(String::as_str));
     let known: BTreeSet<(String, bool)> = said.iter().flat_map(|t| numbers_in(t)).map(|n| (n.value, n.negative)).collect();
     let mut out = vec![];
@@ -956,7 +958,7 @@ pub fn unknown_numbers(p: &Plan, m: &Material, brief: &[String]) -> Vec<(usize, 
 
 /// [`unknown_numbers`] as lines of the corrective request.
 pub fn number_problems(p: &Plan, unknown: &[(usize, Vec<String>)]) -> Vec<String> {
-    unknown.iter().map(|(i, n)| format!("Slide {} (\"{}\"): {} is not in the record. Copy the record's numbers as written, or leave the number out.", i + 1, clip(&p.slides[*i].title, 40), n.join(", "))).collect()
+    unknown.iter().map(|(i, n)| format!("Slide {} (\"{}\"): {} is not in the source. Copy the source's numbers as written, or leave the number out.", i + 1, clip(&p.slides[*i].title, 40), n.join(", "))).collect()
 }
 
 /// The deck of a study from L-Lab's record (`source::from_lab`): there is no paper yet.

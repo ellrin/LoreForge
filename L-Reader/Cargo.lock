@@ -2599,6 +2599,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-polish"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "lore-home",
+ "lore-llm",
+ "lore-notation",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "lore-research"
 version = "0.1.0"
 dependencies = [
@@ -2701,6 +2715,7 @@ dependencies = [
  "lore-llm",
  "lore-notation",
  "lore-plot",
+ "lore-polish",
  "lore-research",
  "lore-shell",
  "lr-core",

@@ -383,15 +383,17 @@ async fn todos_fill(
 
     let system = "You are updating specific LaTeX paragraphs/tables in a manuscript using newly provided experimental results.\n\
 Rules:\n\
-1. Replace ONLY the relevant `999` placeholders or outdated phrasing with the exact numbers provided by the author. NEVER invent numbers not in the author's input.\n\
+1. Numbers in the Author-Provided Results are locked as `⟦1⟧`, `⟦2⟧`, …; replace ONLY the relevant `999` placeholders or outdated phrasing using those exact `⟦n⟧` placeholders. NEVER alter or invent numbers not in the author's input.\n\
 2. Preserve all LaTeX table structure (`\\begin{table}`, column specs, `\\toprule`/`\\midrule`/`\\botrule`, `\\label`, `tablenotes`) and citations (`\\cite`, `\\ref`).\n\
 3. Keep remaining unprovided values as `999`.\n\
 4. Return ONLY valid JSON:\n\
 {\"summary\": \"繁體中文摘要\", \"edits\": [{\"file\": \"sections/...\", \"paragraph_index\": 0, \"new_text\": \"complete updated paragraph LaTeX\"}]}".to_string();
 
+    // local models can mistype digits from author-provided results: lock them as ⟦1⟧, ⟦2⟧ and verify on return
+    let locked_data = lore_polish::lock::lock_numbers(&req.data);
     let user = format!(
         "## Todo Item ({})\nTitle: {}\nSpec: {}\n\n## Author-Provided Results\n{}\n\n## Target Manuscript Paragraphs\n{}",
-        item.id, item.title, item.needed_spec, req.data, context_blocks
+        item.id, item.title, item.needed_spec, locked_data.text, context_blocks
     );
     let fill_schema = json!({
         "type": "object",
@@ -432,6 +434,7 @@ Rules:\n\
     let ts = now_iso();
     let mut change_ids = Vec::new();
     let mut touched_secs: BTreeSet<usize> = BTreeSet::new();
+    let allowed_from_data: BTreeSet<String> = locked_data.slots.iter().cloned().collect();
 
     for ed in parsed.edits {
         if !target_locs.contains(&(ed.file.clone(), ed.paragraph_index)) {
@@ -443,7 +446,24 @@ Rules:\n\
         let Some(old_text) = sections[si].paragraphs.get(ed.paragraph_index).cloned() else {
             continue;
         };
-        let new_trimmed = ed.new_text.trim().to_string();
+        // Restore any ⟦n⟧ placeholders from Author-Provided Results and reject fabricated numbers
+        let mut restored = ed.new_text.trim().to_string();
+        for (idx, val) in locked_data.slots.iter().enumerate() {
+            restored = restored.replace(&lore_polish::lock::token(idx + 1), val);
+        }
+        if restored.contains('⟦') || restored.contains('⟧') {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "模型回傳了無法還原的數字佔位符，沒有寫入，請重試" }))).into_response();
+        }
+        let old_nums: BTreeSet<String> = lore_polish::lock::lock_numbers(&old_text).slots.into_iter().collect();
+        let fabricated: Vec<String> = lore_polish::lock::lock_numbers(&restored)
+            .slots
+            .into_iter()
+            .filter(|n| n != "999" && !old_nums.contains(n) && !allowed_from_data.contains(n))
+            .collect();
+        if !fabricated.is_empty() {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("模型產生了原稿與輸入中不存在的數字（{}），沒有寫入，請重試", fabricated.join("、")) }))).into_response();
+        }
+        let new_trimmed = restored;
         if new_trimmed.is_empty() || new_trimmed == old_text.trim() {
             continue;
         }
