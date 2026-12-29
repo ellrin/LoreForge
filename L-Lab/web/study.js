@@ -493,7 +493,7 @@ window.LabStudy = (L) => {
     $("#termNew").onclick = async (e) => { const at = e.currentTarget, live = await api.termSessions(state.activeHostId).catch(() => []), open = dock.terms.map((t) => t.session), more = live.filter((x) => !open.includes(x)); if (!more.length) return openTerm(); LoreShell.menu(at, [{ icon: "plus", label: "新終端機", run: () => openTerm() }, "-", ...more.map((x) => ({ label: `接回 ${x}`, run: () => openTerm({ session: x }) }))]); };
     $("#dockShut").onclick = () => { dock.open = !dock.open; keep("dock", dock.open); paintDock(); };
     const grip = $(".dock-grip", el);
-    grip.onpointerdown = (e) => { if (!dock.open) return; grip.setPointerCapture(e.pointerId); const y = e.clientY, h = dock.h; grip.onpointermove = (m) => { dock.h = Math.round(Math.max(150, Math.min(innerHeight * 0.7, h + y - m.clientY))); el.style.height = `${dock.h}px`; }; grip.onpointerup = () => { grip.onpointermove = null; keep("dockH", dock.h); }; };
+    grip.onpointerdown = (e) => { if (!dock.open) return; e.preventDefault(); grip.setPointerCapture(e.pointerId); const y = e.clientY, h = dock.h; grip.onpointermove = (m) => { dock.h = Math.round(Math.max(150, Math.min(innerHeight * 0.7, h + y - m.clientY))); el.style.height = `${dock.h}px`; }; const end = () => { grip.onpointermove = null; keep("dockH", dock.h); }; grip.onpointerup = end; grip.onpointercancel = end; };
   }
 
   // the results of the study's hosts, once each time it is opened

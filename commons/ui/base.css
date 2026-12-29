@@ -79,6 +79,7 @@ svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-widt
 
 /* ── menus (fixed, under their button) ─────────────────────────── */
 .menu { position: fixed; z-index: 60; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r); box-shadow: 0 6px 24px #0007; padding: 4px; display: flex; flex-direction: column; min-width: 180px; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 64px); overflow-y: auto; }
+.menu > * { flex: none; }
 .menu button { text-align: left; background: none; border: 0; padding: 6px 10px; border-radius: 4px; font-size: 13px; display: flex; gap: 8px; align-items: center; color: var(--text); white-space: nowrap; }
 .menu button > .lbl { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--surface); outline: none; }

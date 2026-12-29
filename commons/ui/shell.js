@@ -76,8 +76,14 @@
   const place = (el, anchor, gap = 4) => {
     const r = rectOf(el, anchor);
     const w = el.offsetWidth, hh = el.offsetHeight;
-    const below = r.bottom + gap + hh < innerHeight - 8 || r.top - gap - hh < 8;
-    el.style.top = `${below ? r.bottom + gap : r.top - gap - hh}px`;
+    const spaceBelow = innerHeight - r.bottom - gap - 8;
+    const spaceAbove = r.top - gap - 8;
+    // Open below when it fits or has at least as much room as above; otherwise flip upwards and clamp maxHeight so the menu stays inside the viewport and scrolls cleanly.
+    const below = spaceBelow >= hh || spaceBelow >= spaceAbove;
+    const avail = Math.max(96, Math.floor(below ? spaceBelow : spaceAbove));
+    el.style.maxHeight = `${avail}px`;
+    const actualH = Math.min(el.offsetHeight, avail);
+    el.style.top = `${below ? Math.min(r.bottom + gap, innerHeight - actualH - 8) : Math.max(8, r.top - gap - actualH)}px`;
     el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
   };
 
