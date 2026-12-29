@@ -179,6 +179,7 @@ const PCFrame = (() => {
         { id: "actDb", icon: "database", label: "資料庫", menu: DB_TABLES },
         { id: "actTpl", icon: "layout", label: "模板", run: () => openWindow("dlgTpl") },
         { id: "actNotes", icon: "notebook", label: "筆記", run: () => PCNotes.open() },
+        { id: "actEcho", icon: "chat", label: "Echo", run: () => invokeEcho() },
       ],
       ai: { id: "actDraft", icon: "spark", label: "討論草稿", run: () => PCDraft.open() },
       notation: () => PCNotation.open(),
@@ -249,6 +250,19 @@ const PCFrame = (() => {
           if (window.LoreMakeDeck?.open) LoreMakeDeck.open();
           else LoreShell.toast("先開啟一篇論文");
         },
+      },
+      onTurn: () => {
+        if (window.PCNotes?.isOpen?.()) return;
+        if (word() || txt() || document.querySelector("dialog[open]")) return;
+        if (document.querySelector("#paper .para textarea")) return;
+        if (typeof state !== "undefined" && state?.paper?.name && typeof openPaper === "function") {
+          const prevCur = state.cur ? { ...state.cur } : null;
+          openPaper(state.paper.name, { keepHome: false }).then(() => {
+            if (prevCur && state.paper?.sections?.[prevCur.s]?.paragraphs?.[prevCur.p] != null) {
+              state.cur = prevCur;
+            }
+          }).catch(() => {});
+        }
       },
     });
     // 做成簡報 (commons/ui/makedeck.js): L-Slide reads the paper's folder
@@ -326,6 +340,7 @@ const PCFrame = (() => {
       actDb: "資料庫",
       actTpl: "模板",
       actNotes: "筆記",
+      actEcho: "喚起 L-Echo",
       actDeck: "做成簡報",
       actNotation: "符號對照表",
       actExport: "匯出",
@@ -378,6 +393,22 @@ const PCFrame = (() => {
     });
   }
 
+  /** Reverse-invoke independent L-Echo with current paper/section/paragraph context. */
+  async function invokeEcho(fn, prompt) {
+    const invoke = window.LoreShell?.focus?.invoke ?? window.LoreFocus?.invoke;
+    if (typeof invoke !== "function") {
+      LoreShell.toast("L-Echo 介面尚未就緒", { err: true });
+      return null;
+    }
+    const r = await invoke({
+      ...(fn ? { function: fn } : {}),
+      ...(prompt ? { prompt } : {}),
+      launch: true,
+    });
+    if (r?.ok) LoreShell.toast("已交給 L-Echo");
+    return r;
+  }
+
   /** The start screen: brand and gear only. */
   function home(on) {
     if (!shell) return;
@@ -386,7 +417,7 @@ const PCFrame = (() => {
   }
 
   return {
-    mount, status, home, save, print, settle,
+    mount, status, home, save, print, settle, invokeEcho,
     setName: (n, title) => { shell?.setName(n); if (title != null && picker()) picker().title = title; window.LoreFocus?.now?.(); },
     get shell() { return shell; },
   };

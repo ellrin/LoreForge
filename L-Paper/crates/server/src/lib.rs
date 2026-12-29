@@ -4290,6 +4290,7 @@ pub fn router(paths: Paths) -> Router {
         .merge(lore_cards::router(std::sync::Arc::new(brain()), std::sync::Arc::new(CardHost(state.clone())), "papercomposer"))
         .merge(notation::routes())
         .merge(notes::routes())
+        .merge(echofocus::routes())
         .merge(shell::routes())
         .merge(todeck::routes())
         .merge(venueprof::routes())

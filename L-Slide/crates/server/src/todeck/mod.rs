@@ -174,7 +174,7 @@ pub struct MakeBody {
 }
 
 /// A new job from a request body (the base is checked now).
-fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>, Response> {
+pub(crate) fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>, Response> {
     let style = match &b.style {
         Some(st) if !st.is_empty() => st.clone(),
         _ => s.ws.style_ids().into_iter().next().ok_or_else(|| err(StatusCode::BAD_REQUEST, "沒有底版"))?,
@@ -211,7 +211,7 @@ fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>, Response>
 }
 
 /// The job object plus `job` (its id), as `POST /api/todeck` with a mode answers.
-fn view_with_id(s: &Shared, job: &Job) -> Value {
+pub(crate) fn view_with_id(s: &Shared, job: &Job) -> Value {
     let mut v = jobs(s).view(job);
     v["job"] = job.id.clone().into();
     v

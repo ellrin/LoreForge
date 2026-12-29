@@ -268,6 +268,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/decks/{name}/learn", axum::routing::put(kbterms::understood))
         .merge(reader::routes())
         .merge(vault::routes())
+        .merge(echofocus::routes())
         .merge(todeck::routes().layer(local_cors()))
         .route("/api/info", get(info).layer(local_cors()))
 }
