@@ -1011,6 +1011,7 @@
     S.focus = id;
     build(dedupe(list));
     if (!quiet) updateCard();
+    window.LoreShell?.focus?.now?.();
   }
   // arrow keys: the layer-1 node shown nearest that direction becomes the focus
   function hop(th) {
@@ -1561,16 +1562,50 @@
     shelfEl.classList.toggle("has-echo", !!prefs.echo);
     window.LoreShell?.focus?.now?.();
   }
-  window.LoreShell?.focus?.({ area: () => {
-    if (!prefs.echo || innerWidth <= 760 || innerHeight < 370) return null;
-    const width = echoWidth(), height = Math.min(innerHeight - 66, Math.round(clamp(innerHeight * 0.62, 420, 640)));
-    const left = innerWidth - width - 12;
-    return {
-      clear: { left: 0, top: 0, width: left, height: innerHeight },
-      room: { left, top: innerHeight - height - 12, width, height },
-    };
-  } });
+  window.LoreShell?.focus?.({
+    doc: () => {
+      const it = S.focus ? S.items.get(S.focus) : null;
+      if (!it) return { doc: "", title: "L-Shelf", state: { filing_open: !!filingCtl?.isOpen() } };
+      return {
+        doc: it.id,
+        title: it.name,
+        state: {
+          kind: it.kind,
+          ext: it.ext,
+          labels: it.labels.slice(0, 8),
+          sensitive: !!it.sensitive,
+          filing_open: !!filingCtl?.isOpen(),
+        },
+      };
+    },
+    area: () => {
+      if (!prefs.echo || innerWidth <= 760 || innerHeight < 370) return null;
+      const width = echoWidth(), height = Math.min(innerHeight - 66, Math.round(clamp(innerHeight * 0.62, 420, 640)));
+      const left = innerWidth - width - 12;
+      return {
+        clear: { left: 0, top: 0, width: left, height: innerHeight },
+        room: { left, top: innerHeight - height - 12, width, height },
+      };
+    },
+    onTurn: () => {
+      if (S.focus && !S.demo) {
+        S.detail.delete(S.focus);
+        updateCard();
+      }
+    },
+  });
   syncEchoSeat();
+  // compact "問 Echo" reverse-invoke button in the top bar right slot
+  const echoBtn = h("button", {
+    type: "button",
+    class: "filing-trig echo-trig",
+    "aria-label": "問 Echo",
+    onclick: () => {
+      if (S.demo || CFG.demo) { LoreShell.toast("示範模式無法連線 L-Echo"); return; }
+      window.LoreShell?.focus?.invoke?.({ function: "discuss" });
+    },
+  }, icon("spark"), h("span", {}, "問 Echo"));
+  shell.slots.right.append(echoBtn);
   // ── filing confirmation drawer (in-app 歸位 button) ──
   const filingCtl = window.LoreFiling?.mount({
     slot: shell.slots.right,
@@ -1620,6 +1655,10 @@
       try {
         const r = await (await fetch(`/api/events${seq == null ? "" : `?after=${seq}`}`, { cache: "no-store" })).json();
         if (seq != null && r.seq > seq && r.act?.focus) goTo(r.act.focus);
+        if (seq != null && r.seq > seq && r.act?.refresh) {
+          S.detail.clear();
+          if (S.focus) updateCard();
+        }
         if (typeof r.seq !== "number") throw 0;
         seq = r.seq;
       } catch { await new Promise((ok) => setTimeout(ok, 5000)); }

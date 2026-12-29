@@ -33,6 +33,7 @@
 pub mod cards;
 pub mod classify;
 pub mod dataset;
+pub mod echo_host;
 pub mod filing;
 pub mod filing_ai;
 pub mod filing_api;
@@ -47,6 +48,8 @@ pub mod search;
 pub mod thumbs;
 pub mod timeline;
 pub mod watcher;
+
+pub use echo_host::ShelfEchoHost;
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -143,6 +146,10 @@ pub struct AppState {
     pub user_dir: PathBuf,
     /// The page's scan, one at a time.
     scan: Mutex<scan::Status>,
+    /// Per-item L-Echo discussion turns (in-memory, bounded).
+    pub echo_turns: Mutex<HashMap<String, Vec<lore_shell::focus::Turn>>>,
+    /// Latest confirmed L-Echo tag / target suggestions brought back via `/api/lore/turn`.
+    pub echo_suggestions: Mutex<HashMap<String, echo_host::EchoSuggestion>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -166,6 +173,8 @@ impl AppState {
             watcher,
             user_dir: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
             scan: Mutex::new(Default::default()),
+            echo_turns: Mutex::new(HashMap::new()),
+            echo_suggestions: Mutex::new(HashMap::new()),
         })
     }
 
@@ -234,6 +243,13 @@ fn err(code: StatusCode, msg: &str) -> Response {
 }
 
 pub fn router(shared: Shared) -> Router {
+    let focus = lore_shell::focus::Focus::new("ls", "L-Shelf").with_host(ShelfEchoHost::new(shared.clone()));
+    router_with_focus(shared, focus)
+}
+
+/// Mounts the full L-Shelf router with a caller-supplied [`lore_shell::focus::Focus`]
+/// (tests pass `.with_echo(Arc::new(|| None))` so isolated runs never probe real L-Echo).
+pub fn router_with_focus(shared: Shared, focus: lore_shell::focus::Focus) -> Router {
     let api = Router::new()
         .route("/theme.css", get(theme_css))
         .route("/theme.js", get(theme_js))
@@ -269,7 +285,7 @@ pub fn router(shared: Shared) -> Router {
         .merge(watcher::router(shared.clone()))
         .merge(scan::router(shared.clone()))
         .merge(kit)
-        .merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf")))
+        .merge(lore_shell::focus::router(focus))
         .fallback_service(web)
 }
 

@@ -91,7 +91,10 @@ fn fixture() -> Fx {
     write(&web.join("index.html"), b"<!doctype html><title>L-Shelf</title>");
     let rec = Arc::new(Rec::default());
     let shared = AppState::new(lore_home::Home::at(base.join("lf")), web, catalog, base.join("cache"), rec.clone());
-    Fx { _t: t, root, app: router(shared), rec }
+    let focus = lore_shell::focus::Focus::new("ls", "L-Shelf")
+        .with_host(ShelfEchoHost::new(shared.clone()))
+        .with_echo(Arc::new(|| None));
+    Fx { _t: t, root, app: router_with_focus(shared, focus), rec }
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, String, Vec<u8>) {

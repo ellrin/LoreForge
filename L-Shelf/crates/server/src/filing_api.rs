@@ -3,13 +3,14 @@
 use crate::Shared;
 use crate::filing::{self, Row, Settings};
 use crate::filing_ai::{self, Guesses};
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 fn err(code: StatusCode, msg: &str) -> Response {
@@ -22,7 +23,7 @@ fn now_rfc3339() -> String {
 
 /// Loads `<catalog>/filing.json`, falling back to `Settings::default_for($HOME)` (or empty
 /// defaults when `HOME` is unset) without failing.
-fn load_or_default_settings(catalog_dir: &Path) -> Settings {
+pub(crate) fn load_or_default_settings(catalog_dir: &Path) -> Settings {
     Settings::load(catalog_dir).unwrap_or_else(|| {
         std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -195,11 +196,445 @@ pub fn router(shared: Shared) -> Router {
     Router::new()
         .route("/api/filing/plan", get(get_plan))
         .route("/api/filing/refresh", post(refresh_plan))
+        .route("/api/filing/tags", get(get_tags))
+        .route("/api/filing/inspect", get(inspect_path))
+        .route("/api/filing/tag", post(apply_tag))
         .route("/api/filing/move", post(move_rows))
         .route("/api/filing/trash", post(trash_rows))
         .route("/api/filing/undo", post(undo_last))
         .route("/api/filing/policy", put(update_policy))
         .with_state(shared)
+}
+
+/// Maximum direct children returned by `GET /api/filing/inspect` (metadata-only).
+const INSPECT_MAX_ITEMS: usize = 200;
+/// Maximum indexed paths checked for Finder tag discovery in `GET /api/filing/tags`.
+const TAG_SCAN_LIMIT: usize = 500;
+
+fn normalize_for_scope(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn validate_abs_path(raw: &str) -> Result<PathBuf, &'static str> {
+    if raw.contains('\0') {
+        return Err("路徑包含不合法字元");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路徑不可為空");
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err("路徑必須是絕對路徑");
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("路徑不可包含 ..");
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Whether `path` lies inside L-Shelf's managed scope (`settings.sources`, `settings.root`, or a
+/// recorded catalog path). Compares both raw and canonicalized paths without opening file contents.
+pub(crate) fn in_managed_scope(path: &Path, settings: &Settings, idx: &crate::index::Index) -> bool {
+    let canon = normalize_for_scope(path);
+    let under = |base: &Path| {
+        if base.as_os_str().is_empty() {
+            return false;
+        }
+        if path.starts_with(base) || canon.starts_with(base) {
+            return true;
+        }
+        let base_c = normalize_for_scope(base);
+        path.starts_with(&base_c) || canon.starts_with(&base_c)
+    };
+    if under(&settings.root) || settings.sources.iter().any(|s| under(s)) {
+        return true;
+    }
+    idx.entries.iter().any(|e| {
+        e.paths.iter().any(|ep| {
+            let ep_path = Path::new(ep);
+            ep_path == path || normalize_for_scope(ep_path) == canon
+        })
+    })
+}
+
+fn push_unique_ci(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return;
+    }
+    if seen.insert(clean.to_lowercase()) {
+        out.push(clean.to_string());
+    }
+}
+
+/// Top-level non-hidden project folders under `root`, with their Finder xattr tags (metadata-only).
+pub(crate) fn top_level_folders(root: &Path) -> Vec<(String, PathBuf, Vec<String>)> {
+    if root.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        let p = entry.path();
+        let tags = lore_catalog::tags::read_finder_tags(&p);
+        out.push((name, p, tags));
+    }
+    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+fn collect_edit_tags(catalog_dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(catalog_dir.join("edits")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        if let Some(arr) = v.get("tags").and_then(|x| x.as_array()) {
+            for t in arr.iter().filter_map(|x| x.as_str()) {
+                out.push(t.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `GET /api/filing/tags`: metadata-only inventory of Finder tags, catalog labels/topics, and
+/// top-level folders under `settings.root` (zero file-content reads, zero local LLM calls).
+async fn get_tags(State(s): State<Shared>) -> Response {
+    let r = tokio::task::spawn_blocking(move || -> Value {
+        let settings = load_or_default_settings(&s.catalog);
+        let idx = s.index();
+        let guesses = Guesses::load(&s.catalog);
+
+        let mut finder_tags = Vec::new();
+        let mut finder_seen = HashSet::new();
+
+        let top_dirs = top_level_folders(&settings.root);
+        let mut folders_json = Vec::with_capacity(top_dirs.len());
+        for (name, path, tags) in &top_dirs {
+            for t in tags {
+                push_unique_ci(&mut finder_tags, &mut finder_seen, t);
+            }
+            folders_json.push(json!({
+                "name": name,
+                "path": path.display().to_string(),
+                "tags": tags,
+            }));
+        }
+
+        // Also inspect Finder xattr tags on direct files under `settings.root` and direct
+        // subfolders of `Projects`/`Research` (xattr metadata only, never opens file contents).
+        if !settings.root.as_os_str().is_empty() {
+            if let Ok(rd) = std::fs::read_dir(&settings.root) {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    if entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                        for t in lore_catalog::tags::read_finder_tags(&entry.path()) {
+                            push_unique_ci(&mut finder_tags, &mut finder_seen, &t);
+                        }
+                    }
+                }
+            }
+            for branch in ["Projects", "Research"] {
+                for (_, sub_path, sub_tags) in top_level_folders(&settings.root.join(branch)) {
+                    let _ = sub_path;
+                    for t in sub_tags {
+                        push_unique_ci(&mut finder_tags, &mut finder_seen, &t);
+                    }
+                }
+            }
+        }
+
+        // Bounded xattr tag read over existing indexed paths.
+        let mut checked = 0usize;
+        'outer: for entry in &idx.entries {
+            for p in &entry.paths {
+                if checked >= TAG_SCAN_LIMIT {
+                    break 'outer;
+                }
+                let pb = Path::new(p);
+                if std::fs::symlink_metadata(pb).is_ok() {
+                    checked += 1;
+                    for t in lore_catalog::tags::read_finder_tags(pb) {
+                        push_unique_ci(&mut finder_tags, &mut finder_seen, &t);
+                    }
+                }
+            }
+        }
+        for t in collect_edit_tags(&s.catalog) {
+            push_unique_ci(&mut finder_tags, &mut finder_seen, &t);
+        }
+        finder_tags.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+
+        let mut labels = Vec::new();
+        let mut labels_seen = HashSet::new();
+        for entry in &idx.entries {
+            for lb in &entry.item.labels {
+                push_unique_ci(&mut labels, &mut labels_seen, lb);
+            }
+        }
+        for g in guesses.guesses.values() {
+            for lb in &g.labels {
+                push_unique_ci(&mut labels, &mut labels_seen, lb);
+            }
+        }
+        labels.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+
+        let mut topics = Vec::new();
+        let mut topics_seen = HashSet::new();
+        for t in settings.topics.values() {
+            let clean = filing::sanitize_folder_segment(t);
+            if !clean.is_empty() && clean != filing::OPEN {
+                push_unique_ci(&mut topics, &mut topics_seen, &clean);
+            }
+        }
+        for g in guesses.guesses.values() {
+            let clean = filing::sanitize_folder_segment(&g.topic);
+            if !clean.is_empty() && clean != filing::OPEN {
+                push_unique_ci(&mut topics, &mut topics_seen, &clean);
+            }
+        }
+        if !settings.root.as_os_str().is_empty() {
+            for (name, _, _) in top_level_folders(&settings.root.join("Research")) {
+                if name != filing::OPEN {
+                    push_unique_ci(&mut topics, &mut topics_seen, &name);
+                }
+            }
+        }
+        topics.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+
+        json!({
+            "root": settings.root.display().to_string(),
+            "finder_tags": finder_tags,
+            "labels": labels,
+            "topics": topics,
+            "folders": folders_json,
+        })
+    })
+    .await;
+
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct InspectQ {
+    path: String,
+}
+
+/// `GET /api/filing/inspect?path=<abs_path>`: lists direct child metadata (`name`, `is_dir`,
+/// `size`, `ext`) without ever opening or reading file contents.
+async fn inspect_path(State(s): State<Shared>, Query(q): Query<InspectQ>) -> Response {
+    let r = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+        let path = validate_abs_path(&q.path).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err((StatusCode::NOT_FOUND, "找不到這個路徑".into()));
+            }
+            Err(e) => return Err((StatusCode::BAD_REQUEST, format!("無法讀取路徑資訊：{e}"))),
+        };
+        let settings = load_or_default_settings(&s.catalog);
+        let idx = s.index();
+        if !in_managed_scope(&path, &settings, &idx) {
+            return Err((StatusCode::BAD_REQUEST, "路徑不在 L-Shelf 管理範圍內".into()));
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        if !meta.is_dir() {
+            return Ok(json!({
+                "path": path.display().to_string(),
+                "is_dir": false,
+                "name": name,
+                "item_count": 0,
+                "items": [],
+                "truncated": false,
+            }));
+        }
+
+        let rd = std::fs::read_dir(&path).map_err(|e| (StatusCode::BAD_REQUEST, format!("無法讀取資料夾：{e}")))?;
+        let mut children: Vec<(String, bool, u64, String)> = Vec::new();
+        for entry in rd.flatten() {
+            let child_name = entry.file_name().to_string_lossy().to_string();
+            if child_name == ".DS_Store" || child_name == "desktop.ini" {
+                continue;
+            }
+            let child_path = entry.path();
+            let Ok(cm) = std::fs::symlink_metadata(&child_path) else {
+                continue;
+            };
+            let is_dir = cm.is_dir();
+            let size = if is_dir { 0 } else { cm.len() };
+            let ext = if is_dir {
+                String::new()
+            } else {
+                child_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default()
+            };
+            children.push((child_name, is_dir, size, ext));
+        }
+        children.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let item_count = children.len();
+        let truncated = item_count > INSPECT_MAX_ITEMS;
+        let items: Vec<Value> = children
+            .into_iter()
+            .take(INSPECT_MAX_ITEMS)
+            .map(|(name, is_dir, size, ext)| {
+                json!({
+                    "name": name,
+                    "is_dir": is_dir,
+                    "size": size,
+                    "ext": ext,
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "path": path.display().to_string(),
+            "is_dir": true,
+            "name": name,
+            "item_count": item_count,
+            "items": items,
+            "truncated": truncated,
+        }))
+    })
+    .await;
+
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((code, msg))) => err(code, &msg),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TagReq {
+    path: String,
+    tags: Vec<String>,
+}
+
+/// Validate and deduplicate tag inputs (rejects control characters and overly long tags).
+pub(crate) fn clean_tag_list(raw: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut clean = Vec::new();
+    let mut seen = HashSet::new();
+    for t in raw {
+        if t.contains('\0') || t.contains('\n') || t.contains('\r') {
+            return Err("標籤不可包含換行或不合法字元");
+        }
+        let trimmed = t.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 64 {
+            return Err("單一標籤長度不可超過 64 字");
+        }
+        if seen.insert(trimmed.to_lowercase()) {
+            clean.push(trimmed.to_string());
+        }
+    }
+    if clean.is_empty() {
+        return Err("至少需要一個標籤");
+    }
+    Ok(clean)
+}
+
+/// Applies Finder xattr tags to `path` and records a catalog `tags` edit if indexed (metadata-only).
+pub(crate) fn apply_tags_to_path(s: &Shared, path: &Path, clean_tags: &[String]) -> Result<Vec<String>, (StatusCode, String)> {
+    lore_catalog::tags::sync_finder_tags(path, clean_tags)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("無法寫入 Finder 標籤：{e}")))?;
+
+    let read_back = lore_catalog::tags::read_finder_tags(path);
+    let final_tags = if read_back.is_empty() { clean_tags.to_vec() } else { read_back };
+
+    let idx = s.index();
+    let canon = normalize_for_scope(path);
+    let matched_id = idx
+        .entries
+        .iter()
+        .find(|e| {
+            e.paths.iter().any(|ep| {
+                let ep_path = Path::new(ep);
+                ep_path == path || normalize_for_scope(ep_path) == canon
+            })
+        })
+        .map(|e| e.item.id.clone());
+
+    if let Some(id) = matched_id
+        && s.catalog.join(".git").exists()
+    {
+        let cat = lore_catalog::Catalog { dir: s.catalog.clone() };
+        cat.record_edit(&id, "tags", json!(final_tags))
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("無法記錄目錄編輯：{e}")))?;
+        s.invalidate();
+    }
+
+    Ok(final_tags)
+}
+
+/// `POST /api/filing/tag`: applies Finder xattr tags via `sync_finder_tags` and records a catalog
+/// edit if the path is indexed (zero file-content reads, zero local LLM calls).
+async fn apply_tag(State(s): State<Shared>, Json(req): Json<TagReq>) -> Response {
+    let r = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+        let path = validate_abs_path(&req.path).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
+        let clean_tags = clean_tag_list(&req.tags).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err((StatusCode::NOT_FOUND, "找不到這個路徑".into()));
+            }
+            Err(e) => return Err((StatusCode::BAD_REQUEST, format!("無法讀取路徑資訊：{e}"))),
+        }
+        let settings = load_or_default_settings(&s.catalog);
+        let idx = s.index();
+        if !in_managed_scope(&path, &settings, &idx) {
+            return Err((StatusCode::BAD_REQUEST, "路徑不在 L-Shelf 管理範圍內".into()));
+        }
+        let final_tags = apply_tags_to_path(&s, &path, &clean_tags)?;
+        Ok(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "tags": final_tags,
+        }))
+    })
+    .await;
+
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((code, msg))) => err(code, &msg),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
 }
 
 async fn get_plan(State(s): State<Shared>) -> Response {
@@ -224,6 +659,10 @@ async fn refresh_plan(State(s): State<Shared>) -> Response {
 #[derive(Debug, Deserialize)]
 struct MoveReq {
     rows: Vec<MoveRowReq>,
+    /// Conflict handling when a destination already exists under `settings.root`:
+    /// `"reject"` (default, returns 409 Conflict atomically without overwriting) or `"rename"`.
+    #[serde(default)]
+    on_conflict: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -334,10 +773,29 @@ fn validate_from(from: &str, settings: &Settings, unit_roots: &[PathBuf]) -> Res
     Ok(())
 }
 
+/// `POST /api/filing/move`: atomically validates and moves files or whole folders from
+/// `settings.sources` into `settings.root` via same-volume rename (journaled for undo and synced
+/// immediately into the catalog).
+///
+/// - **Whole-folder move (new folder)**: `{ from: "<src>/batch", target: "Projects/NewStudy" }`
+///   moves `<src>/batch` to `<root>/Projects/NewStudy`.
+/// - **Whole-folder move (matched existing folder)**: `{ from: "<src>/batch", target: "Projects/Existing/batch" }`
+///   moves `<src>/batch` inside `<root>/Projects/Existing` without disturbing existing siblings.
+/// - **Redistribute**: move individual children of a plain (non-bundle, non-unit) folder to
+///   separate targets in one atomic batch.
+/// - **Guards**: preserves `validate_from`, `keep`, `bundle`, and `unit_roots` protections.
+/// - **Conflict refusal**: by default (`on_conflict` omitted or `"reject"`), refuses any
+///   destination that already exists on disk or collides within the batch with `409 Conflict`
+///   before touching the filesystem (zero overwrite).
 async fn move_rows(State(s): State<Shared>, Json(req): Json<MoveReq>) -> Response {
     if req.rows.is_empty() {
         return err(StatusCode::BAD_REQUEST, "沒有要搬移的項目");
     }
+    let reject_conflicts = match req.on_conflict.as_deref() {
+        None | Some("reject") => true,
+        Some("rename") => false,
+        Some(_) => return err(StatusCode::BAD_REQUEST, "未知的衝突處理方式，請使用 reject 或 rename"),
+    };
     let r = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
         let settings = load_or_default_settings(&s.catalog);
         if settings.root.as_os_str().is_empty() {
@@ -364,6 +822,7 @@ async fn move_rows(State(s): State<Shared>, Json(req): Json<MoveReq>) -> Respons
         }
 
         let mut rows_to_apply = Vec::with_capacity(validated.len());
+        let mut planned_dests: HashSet<PathBuf> = HashSet::new();
 
         for (from, target, rename) in validated {
             let from_path = Path::new(&from);
@@ -387,6 +846,16 @@ async fn move_rows(State(s): State<Shared>, Json(req): Json<MoveReq>) -> Respons
                 });
             row.target = Some(target);
             row.rename = rename;
+            if reject_conflicts
+                && let Some(dest) = filing::dest(&row, &settings.root)
+            {
+                if !planned_dests.insert(dest.clone()) {
+                    return Err((StatusCode::CONFLICT, format!("同一批次中有重複的目標路徑，未覆寫：{}", dest.display())));
+                }
+                if std::fs::symlink_metadata(&dest).is_ok() {
+                    return Err((StatusCode::CONFLICT, format!("目標位置已存在，未覆寫：{}", dest.display())));
+                }
+            }
             rows_to_apply.push(row);
         }
 
@@ -669,7 +1138,10 @@ mod tests {
             settings.save(&catalog).unwrap();
 
             let shared = crate::AppState::new(lore_home::Home::at(base.join("lf")), web, catalog.clone(), cache, Arc::new(NoopRunner));
-            let app = crate::router(shared);
+            let focus = lore_shell::focus::Focus::new("ls", "L-Shelf")
+                .with_host(crate::ShelfEchoHost::new(shared.clone()))
+                .with_echo(Arc::new(|| None));
+            let app = crate::router_with_focus(shared, focus);
             FilingFx { _tmp: tmp, base, downloads, root, catalog, app }
         }
     }
@@ -1062,5 +1534,376 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{un2}");
         assert_eq!(un2["restored"], 1);
         assert!(draft.exists());
+    }
+
+    #[tokio::test]
+    async fn tags_query_returns_root_finder_tags_labels_topics_and_folders() {
+        let fx = FilingFx::new(&[("ellrin_spine_study.pdf", b"%PDF-1.4 ellrin spine")], &[]);
+        let proj_alpha = fx.root.join("AlphaProject");
+        let research_topic = fx.root.join("Research/Spine_MRI");
+        std::fs::create_dir_all(&proj_alpha).unwrap();
+        std::fs::create_dir_all(&research_topic).unwrap();
+        // Hidden folder must be excluded from `folders`.
+        std::fs::create_dir_all(fx.root.join(".hidden_meta")).unwrap();
+
+        let _ = lore_catalog::tags::sync_finder_tags(&proj_alpha, &["Active".into(), "重點".into()]);
+
+        let mut s = Settings::load(&fx.catalog).unwrap();
+        s.topics.insert("chest".into(), "Chest XRay".into());
+        s.save(&fx.catalog).unwrap();
+
+        let id = lore_catalog::hash::sha256_bytes(b"%PDF-1.4 ellrin spine");
+        let mut g = Guesses { version: 1, ..Guesses::default() };
+        g.guesses.insert(
+            id,
+            filing_ai::Guess {
+                target: "Research/Papers".into(),
+                topic: "Spine_MRI".into(),
+                labels: vec!["Spine".into(), "MRI".into(), "脊椎".into()],
+                by: "local".into(),
+                personal: false,
+                reviewed_local: true,
+            },
+        );
+        g.save(&fx.catalog).unwrap();
+
+        let (st, body) = call_json(&fx.app, "GET", "/api/filing/tags", None).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["root"], fx.root.display().to_string());
+
+        let labels: Vec<&str> = body["labels"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(labels.contains(&"Spine") && labels.contains(&"MRI") && labels.contains(&"脊椎"), "{labels:?}");
+
+        let topics: Vec<&str> = body["topics"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(topics.contains(&"Chest_XRay") && topics.contains(&"Spine_MRI"), "{topics:?}");
+
+        let folders = body["folders"].as_array().unwrap();
+        let names: Vec<&str> = folders.iter().filter_map(|f| f["name"].as_str()).collect();
+        assert!(names.contains(&"AlphaProject") && names.contains(&"Research"), "{names:?}");
+        assert!(!names.contains(&".hidden_meta"), "hidden folders must be skipped");
+
+        #[cfg(target_os = "macos")]
+        {
+            let alpha = folders.iter().find(|f| f["name"] == "AlphaProject").unwrap();
+            assert_eq!(alpha["path"], proj_alpha.display().to_string());
+            let alpha_tags: Vec<&str> = alpha["tags"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+            assert!(alpha_tags.contains(&"Active") && alpha_tags.contains(&"重點"), "{alpha_tags:?}");
+            let finder_tags: Vec<&str> = body["finder_tags"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+            assert!(finder_tags.contains(&"Active") && finder_tags.contains(&"重點"), "{finder_tags:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn inspect_endpoint_lists_direct_children_metadata_and_validates_paths() {
+        let fx = FilingFx::new(
+            &[
+                ("mixed_drop/report.pdf", b"%PDF-1.4 report"),
+                ("mixed_drop/notes.MD", b"hello world"),
+                ("mixed_drop/nested/deep.txt", b"should not appear directly"),
+            ],
+            &[],
+        );
+        let mixed = fx.downloads.join("mixed_drop");
+        let (st, body) = call_json(&fx.app, "GET", &format!("/api/filing/inspect?path={}", mixed.display()), None).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["path"], mixed.display().to_string());
+        assert_eq!(body["is_dir"], true);
+        assert_eq!(body["name"], "mixed_drop");
+        assert_eq!(body["item_count"], 3);
+        assert_eq!(body["truncated"], false);
+
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        // Dirs sorted first, then files alphabetically; direct children only (no deep.txt).
+        assert_eq!(items[0]["name"], "nested");
+        assert_eq!(items[0]["is_dir"], true);
+        assert_eq!(items[0]["size"], 0);
+        assert_eq!(items[0]["ext"], "");
+        let notes = items.iter().find(|i| i["name"] == "notes.MD").unwrap();
+        assert_eq!(notes["is_dir"], false);
+        assert_eq!(notes["size"], 11);
+        assert_eq!(notes["ext"], "md");
+        assert!(items.iter().all(|i| i["name"] != "deep.txt"), "must list direct children only");
+
+        // Inspecting a single file returns is_dir: false with empty items.
+        let file_p = mixed.join("report.pdf");
+        let (st, fbody) = call_json(&fx.app, "GET", &format!("/api/filing/inspect?path={}", file_p.display()), None).await;
+        assert_eq!(st, StatusCode::OK, "{fbody}");
+        assert_eq!(fbody["is_dir"], false);
+        assert_eq!(fbody["name"], "report.pdf");
+        assert_eq!(fbody["item_count"], 0);
+        assert_eq!(fbody["items"], json!([]));
+
+        // Truncation when direct children exceed INSPECT_MAX_ITEMS.
+        let huge = fx.downloads.join("huge_batch");
+        std::fs::create_dir_all(&huge).unwrap();
+        for i in 0..(INSPECT_MAX_ITEMS + 5) {
+            std::fs::write(huge.join(format!("item_{i:03}.txt")), b"x").unwrap();
+        }
+        let (st, hbody) = call_json(&fx.app, "GET", &format!("/api/filing/inspect?path={}", huge.display()), None).await;
+        assert_eq!(st, StatusCode::OK, "{hbody}");
+        assert_eq!(hbody["item_count"], INSPECT_MAX_ITEMS + 5);
+        assert_eq!(hbody["items"].as_array().unwrap().len(), INSPECT_MAX_ITEMS);
+        assert_eq!(hbody["truncated"], true);
+
+        // Validation: relative path, traversal, outside scope -> 400; missing path -> 404.
+        let outside = fx.base.join("Outside/secret.txt");
+        write_file(&outside, b"nope");
+        for bad in [
+            "/api/filing/inspect?path=",
+            "/api/filing/inspect?path=relative/dir",
+            &format!("/api/filing/inspect?path={}/../Outside", fx.downloads.display()),
+            &format!("/api/filing/inspect?path={}", outside.display()),
+        ] {
+            let (st, _) = call_json(&fx.app, "GET", bad, None).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+        let missing = fx.downloads.join("does_not_exist");
+        let (st, _) = call_json(&fx.app, "GET", &format!("/api/filing/inspect?path={}", missing.display()), None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn tag_endpoint_applies_finder_tags_records_catalog_edit_and_rejects_invalid_paths() {
+        let fx = FilingFx::new(&[("ellrin_paper.pdf", b"%PDF-1.4 ellrin tag test")], &[]);
+        let file = fx.downloads.join("ellrin_paper.pdf");
+        let id = lore_catalog::hash::sha256_bytes(b"%PDF-1.4 ellrin tag test");
+        let mtime_before = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+        let (st, res) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/tag",
+            Some(json!({ "path": file.display().to_string(), "tags": ["Research", "外傷", "research"] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["path"], file.display().to_string());
+        let tags: Vec<&str> = res["tags"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(tags, vec!["Research", "外傷"]);
+
+        // Content and mtime are untouched.
+        assert_eq!(std::fs::read(&file).unwrap(), b"%PDF-1.4 ellrin tag test");
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime_before);
+
+        // Catalog edit recorded in `edits/<id>.json`.
+        let cat = lore_catalog::Catalog { dir: fx.catalog.clone() };
+        let edit = cat.edit(&id).expect("catalog edit should be recorded for indexed file");
+        assert_eq!(edit["tags"], json!(["Research", "外傷"]));
+
+        // Second tag call merges cleanly and shows up in GET /api/filing/tags.
+        let (st, res2) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/tag",
+            Some(json!({ "path": file.display().to_string(), "tags": ["CXR"] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{res2}");
+        let (st, all_tags) = call_json(&fx.app, "GET", "/api/filing/tags", None).await;
+        assert_eq!(st, StatusCode::OK, "{all_tags}");
+        let ftags: Vec<&str> = all_tags["finder_tags"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(ftags.contains(&"CXR"), "{ftags:?}");
+
+        // Invalid / missing paths and invalid tag payloads return 400 / 404.
+        let outside = fx.base.join("Outside/stranger.pdf");
+        write_file(&outside, b"outside");
+        for payload in [
+            json!({ "path": "", "tags": ["ok"] }),
+            json!({ "path": "rel/file.pdf", "tags": ["ok"] }),
+            json!({ "path": outside.display().to_string(), "tags": ["ok"] }),
+            json!({ "path": file.display().to_string(), "tags": [] }),
+            json!({ "path": file.display().to_string(), "tags": ["   "] }),
+            json!({ "path": file.display().to_string(), "tags": ["bad\ntag"] }),
+        ] {
+            let (st, _) = call_json(&fx.app, "POST", "/api/filing/tag", Some(payload.clone())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for {payload}");
+        }
+        let missing = fx.downloads.join("missing_file.pdf");
+        let (st, _) = call_json(&fx.app, "POST", "/api/filing/tag", Some(json!({ "path": missing.display().to_string(), "tags": ["ok"] }))).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn whole_folder_move_matched_and_new_plus_redistribute_and_conflict_refusal() {
+        let fx = FilingFx::new(
+            &[
+                // Plain folder moving whole to a NEW folder under root
+                ("fresh_batch/a.png", b"img a"),
+                ("fresh_batch/b.csv", b"col1,col2\n1,2\n"),
+                // Plain folder moving whole INTO an existing matched folder under root
+                ("matched_batch/scan.png", b"scan img"),
+                // Plain mixed folder whose children will be redistributed individually
+                ("mixed_drop/study.pdf", b"%PDF-1.4 mixed paper"),
+                ("mixed_drop/receipt.pdf", b"%PDF-1.4 mixed receipt"),
+                // Folder that will collide with an already-existing folder in root
+                ("dup_folder/new_version.txt", b"new payload"),
+                // File that will collide with an already-existing file in root
+                ("dup_file.pdf", b"%PDF-1.4 new copy"),
+                // Project unit (unit_roots guard: whole move allowed, splitting inner file rejected)
+                ("unit_proj/Cargo.toml", b"[package]\nname = \"demo\"\n"),
+                ("unit_proj/src/lib.rs", b"pub fn x() {}"),
+            ],
+            &[],
+        );
+
+        // Pre-populate matched existing project folder & conflict targets in `fx.root`.
+        let existing_proj = fx.root.join("Projects/ExistingStudy");
+        write_file(&existing_proj.join("README.md"), b"existing study readme");
+        let existing_dup_dir = fx.root.join("Projects/DupTarget");
+        write_file(&existing_dup_dir.join("original.txt"), b"must never be overwritten");
+        let existing_dup_file = fx.root.join("Personal/Finance/dup_file.pdf");
+        write_file(&existing_dup_file, b"original finance pdf");
+
+        // 1. Whole-folder move to a NEW folder under root.
+        let fresh = fx.downloads.join("fresh_batch");
+        let (st, mv1) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({ "rows": [{ "from": fresh.display().to_string(), "target": "Projects/BrandNewStudy" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{mv1}");
+        assert!(!fresh.exists());
+        assert!(fx.root.join("Projects/BrandNewStudy/a.png").exists());
+        assert!(fx.root.join("Projects/BrandNewStudy/b.csv").exists());
+
+        // 2. Whole-folder move INTO a matched EXISTING folder under root (existing sibling preserved).
+        let matched = fx.downloads.join("matched_batch");
+        let (st, mv2) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({ "rows": [{ "from": matched.display().to_string(), "target": "Projects/ExistingStudy/matched_batch" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{mv2}");
+        assert!(!matched.exists());
+        assert_eq!(std::fs::read(existing_proj.join("README.md")).unwrap(), b"existing study readme");
+        assert!(existing_proj.join("matched_batch/scan.png").exists());
+
+        // 3. Redistribute children of a plain mixed folder in one batch.
+        let mixed_paper = fx.downloads.join("mixed_drop/study.pdf");
+        let mixed_receipt = fx.downloads.join("mixed_drop/receipt.pdf");
+        let (st, mv3) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({
+                "rows": [
+                    { "from": mixed_paper.display().to_string(), "target": "Research/CXR/Papers" },
+                    { "from": mixed_receipt.display().to_string(), "target": "Personal/Finance" }
+                ]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{mv3}");
+        assert!(fx.root.join("Research/CXR/Papers/study.pdf").exists());
+        assert!(fx.root.join("Personal/Finance/receipt.pdf").exists());
+
+        // 4. Name-conflict refusal (409 Conflict, ZERO overwrite, source untouched) for both folder and file.
+        let dup_folder = fx.downloads.join("dup_folder");
+        let (st, cf1) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({ "rows": [{ "from": dup_folder.display().to_string(), "target": "Projects/DupTarget" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "folder conflict must return 409: {cf1}");
+        assert!(dup_folder.join("new_version.txt").exists(), "source folder must remain untouched");
+        assert_eq!(std::fs::read(existing_dup_dir.join("original.txt")).unwrap(), b"must never be overwritten");
+        assert!(!fx.root.join("Projects/DupTarget_2").exists(), "must not silently rename on conflict");
+
+        let dup_file = fx.downloads.join("dup_file.pdf");
+        let (st, cf2) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({ "rows": [{ "from": dup_file.display().to_string(), "target": "Personal/Finance" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "file conflict must return 409: {cf2}");
+        assert!(dup_file.exists(), "source file must remain untouched");
+        assert_eq!(std::fs::read(&existing_dup_file).unwrap(), b"original finance pdf");
+
+        // 5. Existing unit_roots guard remains intact: splitting a project unit's inner file is rejected (400),
+        //    while moving the whole project unit succeeds.
+        let unit_inner = fx.downloads.join("unit_proj/src/lib.rs");
+        let (st, _) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({ "rows": [{ "from": unit_inner.display().to_string(), "target": "Projects" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "must still reject splitting a project unit");
+
+        let unit_root = fx.downloads.join("unit_proj");
+        let (st, mv4) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/move",
+            Some(json!({ "rows": [{ "from": unit_root.display().to_string(), "target": "Projects" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "whole project unit move should succeed: {mv4}");
+        assert!(fx.root.join("Projects/unit_proj/Cargo.toml").exists());
+    }
+
+    #[tokio::test]
+    async fn metadata_routes_perform_zero_file_content_reads_and_zero_llm_calls() {
+        let fx = FilingFx::new(&[("probe/visible.txt", b"ellrin sample")], &[]);
+        let probe_dir = fx.downloads.join("probe");
+        let unreadable = probe_dir.join("no_read.bin");
+        let write_only = probe_dir.join("tag_only.bin");
+        write_file(&unreadable, b"secret payload must never be read");
+        write_file(&write_only, b"tag payload must never be read");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(&write_only, std::fs::Permissions::from_mode(0o200)).unwrap();
+            // Confirm OS actually blocks reading file contents on both files.
+            assert!(std::fs::read(&unreadable).is_err(), "0o000 file must be unreadable");
+            assert!(std::fs::read(&write_only).is_err(), "0o200 file must be unreadable");
+        }
+
+        // 1. GET /api/filing/inspect succeeds on folder containing 0o000 & 0o200 files without opening them.
+        let (st, insp) = call_json(&fx.app, "GET", &format!("/api/filing/inspect?path={}", probe_dir.display()), None).await;
+        assert_eq!(st, StatusCode::OK, "{insp}");
+        assert_eq!(insp["item_count"], 3);
+        let nr = insp["items"].as_array().unwrap().iter().find(|i| i["name"] == "no_read.bin").unwrap();
+        assert_eq!(nr["size"], 33);
+        assert_eq!(nr["ext"], "bin");
+
+        // 2. POST /api/filing/tag succeeds on write-only (unreadable) file without opening/reading its contents.
+        let (st, tagged) = call_json(
+            &fx.app,
+            "POST",
+            "/api/filing/tag",
+            Some(json!({ "path": write_only.display().to_string(), "tags": ["MetadataOnly"] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{tagged}");
+        assert_eq!(tagged["ok"], true);
+
+        // 3. GET /api/filing/tags succeeds without reading any file contents.
+        let (st, tags_res) = call_json(&fx.app, "GET", "/api/filing/tags", None).await;
+        assert_eq!(st, StatusCode::OK, "{tags_res}");
+
+        // 4. Zero local LLM calls: no filing-ai.json created by any of these metadata endpoints.
+        assert!(!fx.catalog.join(filing_ai::FILE).exists(), "metadata routes must never invoke local LLM or write filing-ai.json");
+
+        // Restore permissions so tempdir cleanup always succeeds cleanly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
+            let _ = std::fs::set_permissions(&write_only, std::fs::Permissions::from_mode(0o644));
+        }
     }
 }

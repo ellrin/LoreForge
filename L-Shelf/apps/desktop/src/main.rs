@@ -312,11 +312,21 @@ fn app_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Whether the app was launched with `--background` (no visible window until reopened).
+fn is_background_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|a| a.as_ref() == "--background")
+}
+
 fn main() {
+    let background = is_background_args(std::env::args());
     tauri::Builder::default()
         .manage(Desk::default())
         .invoke_handler(tauri::generate_handler![hide, frame])
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
@@ -342,6 +352,8 @@ fn main() {
                 .inner_size(r.w, r.h)
                 .position(r.x, r.y)
                 .min_inner_size(MIN_W, MIN_H)
+                .visible(!background)
+                .focused(!background)
                 // the usual window buttons (close, minimise, full screen) over the page; no title bar
                 .decorations(true)
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -351,7 +363,7 @@ fn main() {
                 .resizable(true)
                 .effects(WindowEffectsConfig { effects: vec![Effect::FullScreenUI], state: Some(EffectState::Active), radius: Some(CORNER), color: None, ..Default::default() })
                 .build()?;
-            app.state::<Desk>().focused.store(true, Ordering::SeqCst);
+            app.state::<Desk>().focused.store(!background, Ordering::SeqCst);
             let w2 = win.clone();
             win.on_window_event(move |ev| {
                 match ev {
@@ -387,9 +399,15 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building L-Shelf")
         .run(|app, event| match event {
-            // a click on the Dock icon: show or hide the window
+            // a click on the Dock icon: unhide and focus when hidden (e.g. --background), else toggle
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => toggle(app),
+            tauri::RunEvent::Reopen { has_visible_windows, .. } => {
+                if !has_visible_windows {
+                    show(app);
+                } else {
+                    toggle(app);
+                }
+            }
             _ => {
                 let _ = app;
             }
@@ -411,5 +429,14 @@ mod tests {
         assert_eq!(f, Rect { x: 0.0, y: 425.0, w: 1920.0, h: 600.0 });
         let small = Rect { x: 0.0, y: 0.0, w: 800.0, h: 500.0 };
         assert_eq!(fit(Rect { x: 0.0, y: 0.0, w: 1000.0, h: 700.0 }, small), small, "a screen smaller than the minimum");
+    }
+
+    #[test]
+    fn background_flag_parsed_from_args() {
+        assert!(!is_background_args(["loreshelf"]));
+        assert!(!is_background_args(["--background"]));
+        assert!(is_background_args(["loreshelf", "--background"]));
+        assert!(is_background_args(["loreshelf", "--other", "--background"]));
+        assert!(!is_background_args(["loreshelf", "--background=false"]));
     }
 }
