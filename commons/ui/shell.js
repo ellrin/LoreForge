@@ -311,13 +311,17 @@
     },
     /** 更新模型清單: lists the models again now (POST /api/engines/refresh → the GET body); a list
      *  that could not be read throws its one line, the other lists are kept as they came. */
-    async refresh() {
+    async refresh(only) {
       const r = await fetch("/api/engines/refresh", { method: "POST" });
       const v = await r.json().catch(() => null);
       if (!r.ok || !v) throw new Error(v?.error ?? `${r.status}`);
       this.data = v;
       document.dispatchEvent(new CustomEvent("lore-engines", { detail: v }));
-      const err = [v.google?.error, v.claude?.error, v.key?.error].filter(Boolean).join("；");
+      const errs = only === "google" ? [v.google?.error]
+        : only === "claude" ? [v.claude?.error]
+        : only === "key" ? [v.key?.error]
+        : [v.google?.error, v.claude?.via === "api" ? v.claude?.error : null, v.key?.url ? v.key?.error : null];
+      const err = errs.filter(Boolean).join("；");
       if (err) throw new Error(err);
       return v;
     },
@@ -352,14 +356,15 @@
   }
   /** The 更新模型清單 icon button (the model menu, 設定 → 模型): turns while the lists are read,
    *  a failure is the toast; `then(data)` after either. */
-  function refreshButton(then, cls = "ico tiny") {
-    const b = ico("refresh", "更新模型清單", async () => {
+  function refreshButton(then, cls = "ico tiny", only = null) {
+    const label = only === "google" ? "重新整理 Antigravity 模型清單" : "更新模型清單";
+    const b = ico("refresh", label, async () => {
       if (b.classList.contains("busy")) return;
       b.classList.add("busy"); b.setAttribute("aria-busy", "true");
-      try { await engines.refresh(); } catch (e) { toast(e.message, { err: true }); }
+      try { await engines.refresh(only); } catch (e) { toast(e.message, { err: true }); }
       b.classList.remove("busy"); b.removeAttribute("aria-busy");
       then?.(engines.data);
-    }, { class: `${cls} lore-refresh`, title: "更新模型清單" });
+    }, { class: `${cls} lore-refresh`, title: label });
     return b;
   }
   function seg(options, value, onPick, label) {
@@ -517,20 +522,24 @@
     const chipOf = (ok, text) => h("span", { class: "chip" + (ok ? " ok" : "") }, text);
     // 更新: new models come with a new CLI, so each service that runs through one updates here
     const renew = (engine) => {
-      const b = renewButton(engine), u = d.updates?.[engine];
-      if (u?.newer) {
+      const u = d.updates?.[engine], hasNew = !!u?.newer;
+      const b = renewButton(engine, hasNew);
+      if (hasNew) {
         b.classList.add("has-update");
         b.title = u.version && u.latest ? `${u.version} → ${u.latest}` : "有新版可更新";
+      } else {
+        b.classList.add("is-latest");
+        b.title = u?.version ? `目前版本 ${u.version}（點此檢查更新）` : "已是最新（點此檢查更新）";
       }
       // 自動更新 is each CLI's own choice, off until switched on: a new CLI can bring a new model in the middle of a paper
       const sw = u && h("button", { type: "button", class: "sw", role: "switch", "aria-checked": String(u.auto), "aria-label": `${ENGINE_NAME[engine]} 自動更新`, onclick: () => engines.put({ updates: { [engine]: !u.auto } }).then(redraw).catch((e) => toast(e.message, { err: true })) }, "自動更新", h("i"));
       return h("div", { class: "set-act set-renew" }, sw || h("span"), b);
     };
-    const renewButton = (engine) => act("更新", async (e) => {
-      const b = e.currentTarget; b.disabled = true; b.textContent = "更新中…";
+    const renewButton = (engine, hasNew) => act(hasNew ? "更新" : "已最新", async (e) => {
+      const b = e.currentTarget; const prev = b.textContent;
+      b.disabled = true; b.textContent = hasNew ? "更新中…" : "檢查中…";
       try { const r = await engines.post("update", { engine }); toast(r.before === r.after ? `${ENGINE_NAME[engine]} 已是最新${r.after ? `（${r.after}）` : ""}` : `${ENGINE_NAME[engine]} 更新到 ${r.after}`); redraw(); }
-      catch (x) { toast(x.message, { err: true }); }
-      b.disabled = false; b.textContent = "更新";
+      catch (x) { toast(x.message, { err: true }); b.disabled = false; b.textContent = prev; }
     });
     const L = d.local ?? {}, C = d.claude ?? {}, X = d.codex, K = d.key;
     const ready = engineReady(d), usable = Object.keys(ENGINE_NAME).filter((k) => ready[k] && (k !== "agy" || d.google));
@@ -577,7 +586,7 @@
     const G = d.google ?? {};
     if (G.available || G.checked) {
       const n = googleRows(G.models).size;
-      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked)), refreshButton(redraw, "ico small")], n ? renew("agy") : act("登入…", () => signIn("agy", redraw)));
+      line("Antigravity", [h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked && h("span", { class: "chip" }, ago(G.checked)), refreshButton(redraw, "ico small", "google")], n ? renew("agy") : act("登入…", () => signIn("agy", redraw)));
     } else if (K) line("Antigravity", [chipOf(false, G.installed ? "未登入" : "未安裝")], G.installed && act("登入…", () => signIn("agy", redraw)));
     if (K) {
       const host = (() => { try { return new URL(K.url).host; } catch { return ""; } })();
