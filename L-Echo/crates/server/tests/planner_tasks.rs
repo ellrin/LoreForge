@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use le_server::llm::Llm;
@@ -84,10 +84,15 @@ struct MockCalls {
     lab_from_folder: AtomicUsize,
     lab_inspect_file: AtomicUsize,
     chron_create_project: AtomicUsize,
+    chron_put_milestones: AtomicUsize,
     inspected_paths: Mutex<Vec<String>>,
+    shelf_inspect_paths: Mutex<Vec<String>>,
     moved_rows: Mutex<Vec<Value>>,
     lab_folder_paths: Mutex<Vec<String>>,
+    chron_project_payloads: Mutex<Vec<Value>>,
+    chron_milestone_payloads: Mutex<Vec<Value>>,
     fail_chron: AtomicBool,
+    skip_move_msg: Mutex<Option<String>>,
 }
 
 async fn spawn_mock_ecosystem(moved_dest: String) -> (String, String, String, Arc<MockCalls>) {
@@ -112,7 +117,7 @@ async fn spawn_mock_ecosystem(moved_dest: String) -> (String, String, String, Ar
                         "labels": ["dataset"],
                         "topics": ["GaitAnalysis"],
                         "folders": [
-                            { "name": "GaitAnalysis", "path": "/Users/ellrin/Documents/LoreArchive/Projects/GaitAnalysis", "tags": ["Research", "Gait"] }
+                            { "name": "GaitAnalysis", "path": "/Users/ellrin/Documents/LoreArchive/GaitAnalysis", "tags": ["Research", "Gait"] }
                         ]
                     }))
                 }
@@ -124,17 +129,25 @@ async fn spawn_mock_ecosystem(moved_dest: String) -> (String, String, String, Ar
                 let c = c_ins.clone();
                 async move {
                     c.shelf_inspect.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({
-                        "path": q.get("path").cloned().unwrap_or_default(),
-                        "is_dir": true,
-                        "name": "gait_raw",
-                        "item_count": 2,
-                        "items": [
-                            { "name": "annotations.json", "is_dir": false, "size": 1024, "ext": "json" },
-                            { "name": "secret_notes.txt", "is_dir": false, "size": 512, "ext": "txt" }
-                        ],
-                        "truncated": false
-                    }))
+                    let path = q.get("path").cloned().unwrap_or_default();
+                    c.shelf_inspect_paths.lock().unwrap().push(path.clone());
+                    if !path.starts_with('/') {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路徑必須是絕對路徑" })));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "path": path,
+                            "is_dir": true,
+                            "name": "gait_raw",
+                            "item_count": 2,
+                            "items": [
+                                { "name": "annotations.json", "is_dir": false, "size": 1024, "ext": "json" },
+                                { "name": "secret_notes.txt", "is_dir": false, "size": 512, "ext": "txt" }
+                            ],
+                            "truncated": false
+                        })),
+                    )
                 }
             }),
         )
@@ -147,10 +160,19 @@ async fn spawn_mock_ecosystem(moved_dest: String) -> (String, String, String, Ar
                     c.shelf_move.fetch_add(1, Ordering::SeqCst);
                     c.moved_rows.lock().unwrap().push(b.clone());
                     let from = b["rows"][0]["from"].as_str().unwrap_or("").to_string();
-                    Json(json!({
-                        "moved": [{ "from": from, "to": dest }],
-                        "skipped": []
-                    }))
+                    if !from.starts_with('/') {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "來源路徑必須是絕對路徑" })));
+                    }
+                    if let Some(msg) = c.skip_move_msg.lock().unwrap().clone() {
+                        return (StatusCode::OK, Json(json!({ "moved": [], "skipped": [msg] })));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "moved": [{ "from": from, "to": dest }],
+                            "skipped": []
+                        })),
+                    )
                 }
             }),
         )
@@ -215,27 +237,57 @@ async fn spawn_mock_ecosystem(moved_dest: String) -> (String, String, String, Ar
     let lab_url = format!("http://{}", lab_listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(lab_listener, lab_router).await.unwrap() });
 
-    // ── Mock L-Chron ──
+    // ── Mock L-Chron (enforces real L-Chron CreateBody & Vec<Milestone> contracts) ──
     let c_ch = calls.clone();
-    let chron_router = Router::new().route(
-        "/api/projects",
-        post(move |Json(b): Json<Value>| {
-            let c = c_ch.clone();
-            async move {
-                c.chron_create_project.fetch_add(1, Ordering::SeqCst);
-                if c.fail_chron.load(Ordering::SeqCst) {
-                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "L-Chron 暫時忙碌" })));
+    let c_ch_ms = calls.clone();
+    let chron_router = Router::new()
+        .route(
+            "/api/projects",
+            post(move |Json(b): Json<Value>| {
+                let c = c_ch.clone();
+                async move {
+                    c.chron_create_project.fetch_add(1, Ordering::SeqCst);
+                    c.chron_project_payloads.lock().unwrap().push(b.clone());
+                    if c.fail_chron.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "L-Chron 暫時忙碌" })));
+                    }
+                    let Some(name) = b.pointer("/project/name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 project" })));
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "p_gait_99",
+                            "name": name,
+                            "ids": {}
+                        })),
+                    )
                 }
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "project": { "id": "p_gait_99", "name": b["name"] },
-                        "url": "lore-ch://project/p_gait_99"
-                    })),
-                )
-            }
-        }),
-    );
+            }),
+        )
+        .route(
+            "/api/projects/{pid}",
+            get(move |axum::extract::Path(pid): axum::extract::Path<String>| async move {
+                Json(json!({
+                    "project": { "id": pid, "name": "GaitAnalysis" },
+                    "milestones": []
+                }))
+            }),
+        )
+        .route(
+            "/api/projects/{pid}/milestones",
+            put(move |Json(b): Json<Value>| {
+                let c = c_ch_ms.clone();
+                async move {
+                    c.chron_put_milestones.fetch_add(1, Ordering::SeqCst);
+                    c.chron_milestone_payloads.lock().unwrap().push(b.clone());
+                    if !b.is_array() {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "milestones must be a JSON array" })));
+                    }
+                    (StatusCode::OK, Json(b))
+                }
+            }),
+        );
 
     let chron_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let chron_url = format!("http://{}", chron_listener.local_addr().unwrap());
@@ -540,4 +592,114 @@ async fn cancel_task_prevents_execution() {
 
     let (st, confirm_res) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
     assert_eq!(st, StatusCode::CONFLICT, "{confirm_res}");
+}
+
+#[tokio::test]
+async fn shelf_matched_folder_targets_subpath_expands_tilde_and_parses_string_skipped() {
+    let moved_dest = "/Users/ellrin/Documents/LoreArchive/GaitAnalysis/batch_01".to_string();
+    let (shelf_url, lab_url, chron_url, calls) = spawn_mock_ecosystem(moved_dest.clone()).await;
+
+    let h = Harness::new(Llm::none());
+    h.shared.tasks.set_app_url("ls", shelf_url);
+    h.shared.tasks.set_app_url("lb", lab_url);
+    h.shared.tasks.set_app_url("ch", chron_url);
+
+    // 1. Whole-folder move into matched existing folder `GaitAnalysis` with `~/` tilde path:
+    //    - `~/` is expanded to absolute path (passes L-Shelf `validate_from`)
+    //    - target is `GaitAnalysis/batch_01` (derived from `folder.path` relative to `root`, avoiding 409)
+    let (st, plan_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 ~/Downloads/batch_01 整個資料夾直接搬，這是「GaitAnalysis」專案"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let move_step = &plan_res["task"]["steps"][0];
+    assert_eq!(move_step["args"]["rows"][0]["target"], "GaitAnalysis/batch_01", "{move_step}");
+    let from_sent = move_step["args"]["rows"][0]["from"].as_str().unwrap();
+    assert!(from_sent.starts_with('/') && from_sent.ends_with("/Downloads/batch_01"), "{from_sent}");
+
+    // Verify `skipped: Vec<String>` error propagation from L-Shelf.
+    *calls.skip_move_msg.lock().unwrap() = Some("目標已存在：GaitAnalysis/batch_01".into());
+    let task_id = plan_res["task"]["id"].as_str().unwrap().to_string();
+    let (st, failed) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(failed["task"]["status"], "failed");
+    assert!(
+        failed["task"]["steps"][0]["error"].as_str().unwrap_or("").contains("目標已存在：GaitAnalysis/batch_01"),
+        "{failed}"
+    );
+    *calls.skip_move_msg.lock().unwrap() = None;
+
+    // 2. Redistribute into matched existing folder `GaitAnalysis` with `~/` tilde path:
+    //    - `/api/filing/inspect` receives expanded absolute path
+    //    - individual child files target `GaitAnalysis` directly
+    let (st, red_plan) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 ~/Downloads/gait_raw 裡面的檔案重新分配，這是「GaitAnalysis」專案"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let insp_paths = calls.shelf_inspect_paths.lock().unwrap().clone();
+    assert_eq!(insp_paths.len(), 1);
+    assert!(insp_paths[0].starts_with('/') && insp_paths[0].ends_with("/Downloads/gait_raw"), "{insp_paths:?}");
+    let red_rows = red_plan["task"]["steps"][0]["args"]["rows"].as_array().unwrap();
+    assert_eq!(red_rows.len(), 2);
+    assert_eq!(red_rows[0]["target"], "GaitAnalysis");
+    assert_eq!(red_rows[1]["target"], "GaitAnalysis");
+
+    // 3. Brand-new project folder (no match in L-Shelf) uses `Projects/<seg>`.
+    let (st, new_plan) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 /Users/ellrin/Downloads/brand_new 整個資料夾直接搬，這是「FreshProj」專案"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(new_plan["task"]["steps"][0]["args"]["rows"][0]["target"], "Projects/FreshProj");
+
+    // 4. L-Chron HTTP `PUT /api/projects/{pid}/milestones` sends JSON array `Vec<Milestone>`.
+    let ms_task = h
+        .shared
+        .tasks
+        .create(
+            "新增里程碑".into(),
+            None,
+            vec![le_server::tasks::TaskStep {
+                step_id: "s1".into(),
+                app: "ch".into(),
+                action: "chron.add_milestone".into(),
+                label: "新增里程碑".into(),
+                args: json!({ "project_id": "p_gait_99", "title": "完成前處理", "deadline": "2026-12-31" }),
+                status: le_server::tasks::StepStatus::AwaitingConfirm,
+                result: None,
+                error: None,
+            }],
+        )
+        .unwrap();
+    let (st, ms_done) = h.json("POST", &format!("/api/tasks/{}/confirm", ms_task.id), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ms_done["task"]["status"], "done", "{ms_done}");
+    assert_eq!(calls.chron_put_milestones.load(Ordering::SeqCst), 1);
+    let ms_payloads = calls.chron_milestone_payloads.lock().unwrap();
+    assert!(ms_payloads[0].is_array() && ms_payloads[0][0]["title"] == "完成前處理", "{ms_payloads:?}");
 }

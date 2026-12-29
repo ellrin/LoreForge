@@ -235,6 +235,7 @@ window.LoreEchoFocus = (() => {
     draft,
     escape: () => { if (!F.draft || F.draft.style.display) return false; api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); return true; },
     start: () => { if (!started) { started = true; follow(); } },
+    hasTake: () => !!(F.cur && (F.pickedFn || (typed() && F.typedOn))),
     take,
     refresh: () => paint(),
     talks: (app) => !!F.cur && F.cur.app === app && fns().some((f) => f.kind === "talk"),

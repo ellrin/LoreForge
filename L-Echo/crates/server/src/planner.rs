@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::Shared;
 use crate::chat::Turn;
-use crate::tasks::{StepStatus, TaskRecord, TaskStep};
+use crate::tasks::{StepStatus, TaskRecord, TaskStep, expand_tilde};
 
 pub const TASK_PLAN: &str = "le-plan";
 pub const ASK_SHELF_MODE_AND_PROJECT: &str = "整個資料夾直接搬，還是裡面的檔案要重新分配？這是什麼專案？";
@@ -301,7 +301,7 @@ pub fn parse_intent(messages: &[Turn]) -> ParsedIntent {
     let mentions_shelf = ["l-shelf", "shelf", "書架", "歸檔", "整理資料夾", "搬資料夾", "搬移", "downloads", "下載資料夾", "貼標籤", "加標籤"]
         .iter()
         .any(|k| lower.contains(k));
-    let mentions_move_verb = ["搬", "整理", "歸檔", "歸位", "移到", "移動", "分類", "move", "organize", "file"]
+    let mentions_move_verb = ["搬", "整理", "歸檔", "歸位", "移到", "移動", "分類", "重新分配", "分配", "拆開", "move", "organize", "redistribute", "file"]
         .iter()
         .any(|k| lower.contains(k));
     let mentions_folder = lower.contains("資料夾") || lower.contains("folder") || lower.contains("downloads") || lower.contains("下載");
@@ -356,6 +356,29 @@ fn sanitize_segment(raw: &str) -> String {
     cleaned.trim_matches('_').to_string()
 }
 
+/// Derive a matched L-Shelf folder's relative path under `root` (pure string math, zero FS reads).
+fn rel_folder_under_root(folder: &ShelfFolderMeta, root: &str) -> String {
+    let root_clean = root.trim().trim_end_matches('/');
+    let path_clean = folder.path.trim().trim_end_matches('/');
+    if !root_clean.is_empty()
+        && let Some(rest) = path_clean.strip_prefix(root_clean).and_then(|s| s.strip_prefix('/'))
+    {
+        let parts: Vec<String> = rest.split('/').map(sanitize_segment).filter(|s| !s.is_empty()).collect();
+        if !parts.is_empty() {
+            return parts.join("/");
+        }
+    }
+    sanitize_segment(&folder.name)
+}
+
+/// Extract a sanitized basename from a local folder path string (pure string math, zero FS reads).
+fn path_basename(raw_path: &str) -> Option<String> {
+    let trimmed = raw_path.trim().trim_end_matches('/');
+    let last = trimmed.rsplit('/').next()?;
+    let clean = sanitize_segment(last);
+    (!clean.is_empty() && clean != "." && clean != ".." && clean != "~").then_some(clean)
+}
+
 fn meta_client() -> reqwest::Client {
     reqwest::Client::builder().timeout(METADATA_TIMEOUT).no_proxy().build().unwrap_or_default()
 }
@@ -371,9 +394,10 @@ async fn fetch_shelf_tags(s: &Shared) -> Option<ShelfTagsMeta> {
 
 async fn fetch_shelf_inspect(s: &Shared, path: &str) -> Option<ShelfInspectMeta> {
     let base = s.tasks.resolve_app_url("ls").await.ok()?;
+    let abs_path = expand_tilde(path);
     let resp = meta_client()
         .get(format!("{base}/api/filing/inspect"))
-        .query(&[("path", path)])
+        .query(&[("path", abs_path.as_str())])
         .send()
         .await
         .ok()?;
@@ -455,7 +479,8 @@ fn planner_system_prompt(tags: Option<&ShelfTagsMeta>, inspect: Option<&ShelfIns
          3. 絕不讀取檔案內容；lab.inspect_file 只能在使用者明確點名特定單一檔名時才加入，且 args.authorized=true。\n\
          4. 步驟之間可用 \"$folder_path\"、\"$study_id\"、\"$chron_project_id\" 串接前一步輸出。\n\
          5. 可用動作：ls/shelf.move, ls/shelf.tag, lb/lab.from_folder, lb/lab.inspect_file, ch/chron.create_project, ch/chron.add_milestone。\n\
-         6. 語音別名：shuff=L-Shelf(ls)，排程/專案語境的 chrome=L-Chron(ch)。",
+         6. L-Shelf 搬移規則：整包搬進「已存在」的專案資料夾 <matched_rel> 時，target 必須是 <matched_rel>/<來源資料夾名稱>（否則會 409 衝突）；重新分配個別檔案才用 target=<matched_rel>；全新專案資料夾用 Projects/<專案名>。\n\
+         7. 語音別名：shuff=L-Shelf(ls)，排程/專案語境的 chrome=L-Chron(ch)。",
     );
     if let Some(t) = tags {
         sys.push_str("\n\n【L-Shelf 現有中繼資料（不含檔案內容）】\n");
@@ -549,9 +574,23 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
         let pl = proj.to_lowercase();
         t.folders.iter().find(|f| f.name.to_lowercase().contains(&pl) || pl.contains(&f.name.to_lowercase()))
     });
-    let target_rel = matched_folder
-        .map(|f| format!("Projects/{}", sanitize_segment(&f.name)))
-        .unwrap_or_else(|| format!("Projects/{seg}"));
+    let from_folder_abs = expand_tilde(intent.folder_path.as_deref().unwrap_or("~/Downloads"));
+    let target_rel = match matched_folder {
+        Some(f) => {
+            let root = tags.map(|t| t.root.as_str()).unwrap_or("");
+            let matched_rel = rel_folder_under_root(f, root);
+            if intent.shelf_mode == Some(ShelfMode::Redistribute) {
+                // Individual child files move directly into the existing folder.
+                matched_rel
+            } else {
+                // Whole-folder move into an existing folder must target `<matched_rel>/<src_basename>`
+                // because L-Shelf resolves `dest = root.join(target)` and refuses existing targets (409).
+                let leaf = path_basename(&from_folder_abs).unwrap_or_else(|| "import".into());
+                format!("{matched_rel}/{leaf}")
+            }
+        }
+        None => format!("Projects/{seg}"),
+    };
     let mut suggested_tags = matched_folder.map(|f| f.tags.clone()).unwrap_or_default();
     if suggested_tags.is_empty() {
         if let Some(t) = tags
@@ -565,7 +604,6 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
     }
 
     if intent.shelf_organize {
-        let from_folder = intent.folder_path.clone().unwrap_or_else(|| "~/Downloads".into());
         let rows = if intent.shelf_mode == Some(ShelfMode::Redistribute)
             && let Some(ins) = inspect
             && !ins.items.is_empty()
@@ -578,7 +616,7 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
                 })
                 .collect::<Vec<_>>()
         } else {
-            vec![json!({ "from": from_folder, "target": target_rel })]
+            vec![json!({ "from": from_folder_abs, "target": target_rel })]
         };
 
         steps.push(TaskStep {

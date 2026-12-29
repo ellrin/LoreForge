@@ -523,7 +523,7 @@ async function send(engine, again = false, turn = null) {
   if (fresh && window.LoreEchoCollect?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
   if (fresh && window.LoreEchoPage?.take()) return;
   const rawInput = $("text").value.trim();
-  if (fresh && rawInput && !window.LoreEchoFocus?.take?.() && !window.LoreEchoSel?.active?.() && await window.LoreEchoTasks?.tryPlan?.(rawInput)) return;
+  if (fresh && rawInput && !window.LoreEchoFocus?.hasTake?.() && !window.LoreEchoSel?.active?.() && await window.LoreEchoTasks?.tryPlan?.(rawInput)) return;
   const speak = !!window.LoreVoice?.wantsSpeech();
   const focusCur = window.LoreEchoFocus?.current?.() ?? null;
   const turnMeta = focusCur

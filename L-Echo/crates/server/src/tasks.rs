@@ -25,7 +25,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::NaiveDate;
 use lore_chron::store::Store as ChronStore;
-use lore_chron::types::{Deadline, Milestone, Progress, Project};
+use lore_chron::types::{Deadline, IntakeForm, Milestone, Progress, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -116,6 +116,23 @@ pub fn default_tasks_dir() -> Option<PathBuf> {
             .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?
     };
     Some(base.join("LoreEcho").join("tasks"))
+}
+
+/// Expand a leading `~/` via `$HOME` (pure string prefix replacement; zero filesystem reads).
+pub fn expand_tilde(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        let h = home.to_string_lossy();
+        return format!("{}/{}", h.trim_end_matches('/'), rest);
+    }
+    if trimmed == "~"
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        return home.to_string_lossy().into_owned();
+    }
+    trimmed.to_string()
 }
 
 /// Validate a task id so it can never escape the tasks directory.
@@ -360,7 +377,7 @@ async fn execute_step(s: &Shared, step: &TaskStep, outputs: &mut TaskOutputs) ->
 
 async fn exec_shelf_move(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
     let base = s.tasks.resolve_app_url("ls").await?;
-    let rows = if let Some(arr) = args.get("rows").and_then(Value::as_array) {
+    let mut rows = if let Some(arr) = args.get("rows").and_then(Value::as_array) {
         arr.clone()
     } else if let (Some(from), Some(target)) = (args.get("from").and_then(Value::as_str), args.get("target").and_then(Value::as_str)) {
         let mut row = json!({ "from": from, "target": target });
@@ -373,6 +390,11 @@ async fn exec_shelf_move(s: &Shared, args: &Value, outputs: &mut TaskOutputs) ->
     };
     if rows.is_empty() {
         return Err("shelf.move 沒有要搬移的項目".into());
+    }
+    for row in &mut rows {
+        if let Some(from) = row.get("from").and_then(Value::as_str) {
+            row["from"] = json!(expand_tilde(from));
+        }
     }
 
     let resp = http_client()
@@ -392,7 +414,11 @@ async fn exec_shelf_move(s: &Shared, args: &Value, outputs: &mut TaskOutputs) ->
     if moved.is_some_and(|m| m.is_empty()) && skipped.is_some_and(|sk| !sk.is_empty()) {
         let why = skipped
             .and_then(|sk| sk.first())
-            .and_then(|x| x.get("reason").or_else(|| x.get("error")).and_then(Value::as_str))
+            .and_then(|x| {
+                x.as_str()
+                    .or_else(|| x.get("reason").and_then(Value::as_str))
+                    .or_else(|| x.get("error").and_then(Value::as_str))
+            })
             .unwrap_or("目標位置已有同名項目或無法搬移");
         return Err(format!("L-Shelf 未搬移：{why}"));
     }
@@ -425,8 +451,10 @@ async fn exec_shelf_move(s: &Shared, args: &Value, outputs: &mut TaskOutputs) ->
 
 async fn exec_shelf_tag(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
     let base = s.tasks.resolve_app_url("ls").await?;
-    let path = substitute_str(args.get("path").and_then(Value::as_str), "$folder_path", outputs.folder_path.as_deref())
-        .ok_or_else(|| "shelf.tag 缺少目標路徑".to_string())?;
+    let path = expand_tilde(
+        &substitute_str(args.get("path").and_then(Value::as_str), "$folder_path", outputs.folder_path.as_deref())
+            .ok_or_else(|| "shelf.tag 缺少目標路徑".to_string())?,
+    );
     let tags: Vec<String> = args
         .get("tags")
         .and_then(Value::as_array)
@@ -453,8 +481,10 @@ async fn exec_shelf_tag(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> 
 
 async fn exec_lab_from_folder(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
     let base = s.tasks.resolve_app_url("lb").await?;
-    let folder_path = substitute_str(args.get("folder_path").and_then(Value::as_str), "$folder_path", outputs.folder_path.as_deref())
-        .ok_or_else(|| "lab.from_folder 缺少 folder_path".to_string())?;
+    let folder_path = expand_tilde(
+        &substitute_str(args.get("folder_path").and_then(Value::as_str), "$folder_path", outputs.folder_path.as_deref())
+            .ok_or_else(|| "lab.from_folder 缺少 folder_path".to_string())?,
+    );
 
     let mut payload = args.as_object().cloned().unwrap_or_default();
     payload.insert("folder_path".into(), json!(folder_path));
@@ -581,21 +611,55 @@ async fn exec_chron_create_project(s: &Shared, args: &Value, outputs: &mut TaskO
         })
         .unwrap_or_default();
 
-    // If an explicit HTTP URL is configured for `ch` (e.g. mock HTTP integration tests), call it.
+    // If an explicit HTTP URL is configured for `ch` (e.g. mock HTTP integration tests or L-Chron HTTP),
+    // match L-Chron's real `CreateBody` contract (`POST /api/projects` with `{ project: IntakeForm, draft: Draft }`).
+    let today = chrono::Local::now().date_naive();
     if let Some(base) = s.tasks.configured_app_url("ch") {
         let base = base.trim_end_matches('/');
+        let form = IntakeForm {
+            name: name.clone(),
+            summary: summary.clone(),
+            has_deadline: false,
+            deadline: None,
+            anchors: vec![],
+            description: summary.clone(),
+        };
+        let milestones: Vec<Milestone> = milestones_in
+            .iter()
+            .enumerate()
+            .map(|(i, (title, dl_str))| {
+                let deadline = dl_str
+                    .as_deref()
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    .map(|date| Deadline::Date { date });
+                Milestone {
+                    id: lore_chron::ids::new(lore_chron::ids::MILESTONE),
+                    parent: None,
+                    title: title.clone(),
+                    tags: vec![],
+                    start: None,
+                    created: today,
+                    deadline,
+                    weight: 1.0,
+                    order: i as i64,
+                    done_at: None,
+                    progress: Progress::Manual { pct: 0.0 },
+                }
+            })
+            .collect();
+        let draft = lore_chron::llm::Draft {
+            tags: tags.clone(),
+            anchors: vec![],
+            series: vec![],
+            milestones,
+            sources: vec![],
+            reminders: vec![],
+            new_tags: vec![],
+        };
         let payload = json!({
-            "form": {
-                "name": name,
-                "summary": summary,
-                "description": summary,
-            },
-            "name": name,
-            "summary": summary,
-            "tags": tags,
-            "milestones": milestones_in.iter().map(|(t, d)| json!({ "title": t, "deadline": d })).collect::<Vec<_>>(),
-            "folder_path": outputs.folder_path,
-            "study_id": outputs.study_id,
+            "project": form,
+            "draft": draft,
+            "folders": outputs.folder_path.iter().cloned().collect::<Vec<_>>(),
         });
         let resp = http_client()
             .post(format!("{base}/api/projects"))
@@ -622,7 +686,6 @@ async fn exec_chron_create_project(s: &Shared, args: &Value, outputs: &mut TaskO
 
     // Default: write directly through `lore-chron` under `Store::lock` (works even when L-Chron is closed).
     let home = s.home.clone();
-    let today = chrono::Local::now().date_naive();
     let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let dir = home
             .seed_app(crate::chronctx::APP)
@@ -713,12 +776,43 @@ async fn exec_chron_add_milestone(s: &Shared, args: &Value, outputs: &mut TaskOu
         outputs.chron_project_id.as_deref(),
     );
 
+    let today = chrono::Local::now().date_naive();
     if let Some(base) = s.tasks.configured_app_url("ch") {
         let pid = pid_opt.ok_or_else(|| "chron.add_milestone 缺少 project_id".to_string())?;
         let base = base.trim_end_matches('/');
+        // Fetch existing milestones so PUT /api/projects/{pid}/milestones (which replaces the list)
+        // appends without dropping existing ones.
+        let mut ms: Vec<Milestone> = match http_client().get(format!("{base}/api/projects/{pid}")).send().await {
+            Ok(r) if r.status().is_success() => r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("milestones").cloned())
+                .and_then(|m| serde_json::from_value(m).ok())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let order = ms.iter().map(|m| m.order).max().map_or(0, |o| o + 1);
+        let deadline = deadline_str
+            .as_deref()
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .map(|date| Deadline::Date { date });
+        ms.push(Milestone {
+            id: lore_chron::ids::new(lore_chron::ids::MILESTONE),
+            parent: None,
+            title,
+            tags: vec![],
+            start: None,
+            created: today,
+            deadline,
+            weight: 1.0,
+            order,
+            done_at: None,
+            progress: Progress::Manual { pct: 0.0 },
+        });
         let resp = http_client()
             .put(format!("{base}/api/projects/{pid}/milestones"))
-            .json(&json!({ "milestones": [{ "title": title, "deadline": deadline_str }] }))
+            .json(&ms)
             .send()
             .await
             .map_err(|e| format!("無法連到 L-Chron：{e}"))?;
@@ -733,7 +827,6 @@ async fn exec_chron_add_milestone(s: &Shared, args: &Value, outputs: &mut TaskOu
 
     let pid = pid_opt.ok_or_else(|| "chron.add_milestone 缺少 project_id".to_string())?;
     let home = s.home.clone();
-    let today = chrono::Local::now().date_naive();
     let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let dir = home
             .seed_app(crate::chronctx::APP)
