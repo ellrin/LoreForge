@@ -234,6 +234,7 @@ function showView(v) {
   if (v === "timeline") loadTimeline();
   if (v === "graph") loadGraph();
   if (VIEWS.includes(v)) setHash(v === "graph" && S.graphCenter ? `#/graph/${S.graphCenter}` : v === "hub" && S.hubArg ? `#/hub/${encodeURIComponent(S.hubArg)}` : `#/${v}`);
+  window.LoreShell?.focus?.now?.();
   return true;
 }
 
@@ -536,6 +537,7 @@ async function openEditor(id) {
     $("edMeta").textContent = "";
     renderEdLists(); renderPreview();
     S.ed.snap = edState(); offerDraft(); paintStatus();
+    window.LoreShell?.focus?.now?.();
     $("edTitle").focus();
     return;
   }
@@ -556,6 +558,7 @@ async function openEditor(id) {
     renderEdLists(); renderPreview();
     renderSide(v);
     S.ed.snap = edState(); offerDraft(); paintStatus();
+    window.LoreShell?.focus?.now?.();
   } catch (e) { fail(e); S.ed = null; setView("cards"); }
 }
 
@@ -822,6 +825,7 @@ async function renderReview() {
       h("button", { class: "btn", disabled: dis, onclick: () => answerCard("forgot") }, "忘了 ", h("kbd", {}, "2")),
       S.reveal ? null : h("button", { class: "btn", disabled: dis, onclick: () => { S.reveal = true; renderReview(); } }, "看答案 ", h("kbd", {}, "空白鍵")))),
     h("div", { class: "rv-left" }, h("a", { href: `#/node/${n.id}` }, "開啟卡片")));
+  window.LoreShell?.focus?.now?.();
 }
 
 /** End of a round (or nothing due): what happened, a small cheer, where to go next. */
@@ -895,6 +899,44 @@ function loadGraph() {
   Graph.show(S.graphCenter);
 }
 
+// ── Focus reporting & reverse L-Echo invoke ────────────
+function focusDoc() {
+  if (S.view === "editor" && S.ed) {
+    if (S.ed.pending) {
+      return {
+        doc: `pending:${S.ed.pending.id}`,
+        title: $("edTitle")?.value.trim() || S.ed.pending.title || "",
+        state: { view: "pending", space: S.ed.space ?? "", pending: true },
+      };
+    }
+    if (S.ed.id) {
+      return {
+        doc: S.ed.id,
+        title: $("edTitle")?.value.trim() || S.titles.get(S.ed.id) || "",
+        state: { view: "editor", space: S.ed.space ?? "", kind: $("edKind")?.value ?? "" },
+      };
+    }
+    return { doc: "", title: $("edTitle")?.value.trim() || "", state: { view: "editor", isNew: true } };
+  }
+  if (S.view === "review") {
+    const n = S.due[S.reviewAt];
+    if (n) return { doc: n.id, title: n.title, state: { view: "review", revealed: !!S.reveal } };
+  }
+  if (S.view === "cards" || S.view === "hub") {
+    const cur = typeof Hub !== "undefined" ? Hub.current?.() : null;
+    if (cur) return cur;
+  }
+  return { doc: "", title: "", state: { view: S.view } };
+}
+
+function invokeEcho(fn, prompt) {
+  const cur = focusDoc();
+  const opts = { doc: cur.doc, title: cur.title, state: cur.state };
+  if (fn) opts.function = fn;
+  if (prompt) opts.prompt = prompt;
+  LoreShell.focus.invoke(opts).catch(fail);
+}
+
 // ── The shell: top bar, gear, 對照表, 匯出 ─────────────
 let shell = null;
 function mountShell() {
@@ -904,7 +946,23 @@ function mountShell() {
     home: () => setView("cards"),
     status: { onClick: () => saveCard() },
     primary: [{ id: "actNew", icon: "plus", label: "新增知識卡", run: () => openEditor(null) }],
-    ai: { id: "actDraft", icon: "spark", label: "起草摘要", run: openDraft },
+    ai: {
+      id: "actDraft",
+      icon: "spark",
+      label: "AI",
+      menu: () => {
+        const hasDoc = !!focusDoc().doc;
+        return [
+          ...(hasDoc ? [
+            { icon: "spark", label: "請 L-Echo 討論這張卡", run: () => invokeEcho("ask") },
+            { icon: "link", label: "請 L-Echo 串聯概念", run: () => invokeEcho("links") },
+          ] : []),
+          { icon: "cards", label: "請 L-Echo 擬待審卡", run: () => invokeEcho("card") },
+          "-",
+          { icon: "pen", label: "起草摘要", run: openDraft },
+        ];
+      },
+    },
     notation: openNotation,
     export: [
       { icon: "download", label: "匯出 Markdown", run: exportMarkdown, get disabled() { return !inEditor(); } },
@@ -922,17 +980,20 @@ function mountShell() {
     h("label", { class: "search" }, h("span", { "data-icon": "search" }), h("input", { id: "q", type: "search", placeholder: "搜尋標題、別名、摘要、內文…", autocomplete: "off", "aria-label": "搜尋" })),
     h("span", { class: "chip", id: "memberChip", title: "目前使用者" }));
   paintIcons(shell.slots.lead);
-  // The right column becomes the reading area when a detail is open.
-  // Share only screen rectangles, never the selected text or search.
-  window.LoreShell?.focus?.({ area: () => {
-    const detail = $("hubView")?.querySelector(".h-detail")?.getBoundingClientRect();
-    if (!detail?.width || detail.left < 300) return null;
-    const width = Math.min(320, detail.left);
-    return {
-      clear: { left: width, top: 0, width: innerWidth - width, height: innerHeight },
-      room: { left: 0, top: 52, width, height: innerHeight - 52 },
-    };
-  } });
+  // Report current card/hub focus + refresh pending cards when returning from L-Echo.
+  window.LoreShell?.focus?.({
+    doc: focusDoc,
+    onTurn: () => { refreshPending(); },
+    area: () => {
+      const detail = $("hubView")?.querySelector(".h-detail")?.getBoundingClientRect();
+      if (!detail?.width || detail.left < 300) return null;
+      const width = Math.min(320, detail.left);
+      return {
+        clear: { left: width, top: 0, width: innerWidth - width, height: innerHeight },
+        room: { left: 0, top: 52, width, height: innerHeight - 52 },
+      };
+    },
+  });
 }
 
 /** 起草摘要: the draft dialog for the card being edited (opens a new card first when none is). */
@@ -1264,6 +1325,7 @@ async function openPending(id) {
   $("edBacklinks").replaceChildren(); $("edProgress").replaceChildren();
   renderEdLists(); renderPreview();
   S.ed.snap = edState(); paintStatus();
+  window.LoreShell?.focus?.now?.();
   if (c.duplicates.length) {
     const bar = $("edDupBar");
     bar.replaceChildren(

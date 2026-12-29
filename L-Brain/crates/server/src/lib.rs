@@ -10,6 +10,7 @@ pub mod batch;
 pub mod config;
 pub mod digest;
 pub mod figmake;
+pub mod focus;
 pub mod hub;
 pub mod inbox;
 pub mod llm;
@@ -138,7 +139,7 @@ pub fn router(shared: Shared) -> Router {
         e = e.shared(rt); // 本機 status, 釋放, and this app's share of the idle checks
     }
     let at = At::home(&shared.home);
-    router_with(shared, e, at)
+    router_with(shared, e, at, false)
 }
 
 /// Tests: never the keychain, the `claude` CLI, the network, the OS opener or the process routing.
@@ -150,10 +151,10 @@ pub fn router_isolated(shared: Shared) -> Router {
 pub fn router_isolated_with(shared: Shared, at: At) -> Router {
     let mut e = engines(&shared).isolated();
     e.install_routing = false;
-    router_with(shared, e, at)
+    router_with(shared, e, at, true)
 }
 
-fn router_with(shared: Shared, engines: lore_engines::Engines, at: At) -> Router {
+fn router_with(shared: Shared, engines: lore_engines::Engines, at: At, isolated: bool) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|o, _| allowed_origin(o)))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
@@ -171,7 +172,24 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, at: At) -> Router
     // the shared equation tool (/plot/: a card's 動起來, the live view and simulation scenes); no model task here
     let plot = lore_plot::router(lore_plot::Plot::new(shared.home.clone()));
     let research = lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at)));
-    api::routes().merge(research).merge(notation::routes()).merge(hub::routes(&shared)).merge(readnote::routes()).merge(inbox::routes()).merge(figmake::routes()).with_state(shared).merge(lore_engines::router(engines)).merge(kit).merge(plot).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("kb", "L-Brain"))).fallback_service(web).layer(cors)
+    let mut focus = lore_shell::focus::Focus::new("kb", "L-Brain").with_host(focus::BrainHost::new(shared.clone()));
+    if isolated {
+        focus = focus.with_echo(Arc::new(|| None));
+    }
+    api::routes()
+        .merge(research)
+        .merge(notation::routes())
+        .merge(hub::routes(&shared))
+        .merge(readnote::routes())
+        .merge(inbox::routes())
+        .merge(figmake::routes())
+        .with_state(shared)
+        .merge(lore_engines::router(engines))
+        .merge(kit)
+        .merge(plot)
+        .merge(lore_shell::focus::router(focus))
+        .fallback_service(web)
+        .layer(cors)
 }
 
 /// Bind 127.0.0.1:`port` (0 = any free port), start the reminder scheduler and return the

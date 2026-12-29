@@ -252,8 +252,6 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     // 會前閱讀's progress
     reg!(r, l, get, "/api/jobs/{id}", shared::job);
     reg!(r, l, post, "/api/jobs/{id}/resume", shared::job_resume);
-    // inline Echo companion popover
-    reg!(r, l, post, "/api/echo/chat", shared::echo_chat);
     (r, l)
 }
 
@@ -280,7 +278,7 @@ pub fn router_with(shared: Shared, at: At) -> Router {
         .service(tower_http::services::ServeDir::new(&shared.web).append_index_html_on_directories(true));
     let (api, _) = api_routes();
     let mut focus = lore_shell::focus::Focus::new(llm::APP, "L-Council")
-        .with_host(focus::host(shared.cx.store.clone(), shared.room.clone()));
+        .with_host(focus::host(shared.cx.store.clone(), shared.room.clone(), shared.cache.clone()));
     if shared.isolated {
         focus = focus.with_echo(Arc::new(|| None));
     }

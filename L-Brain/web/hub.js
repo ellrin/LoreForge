@@ -456,7 +456,7 @@ const Hub = (() => {
   const cat = (id) => S.meta?.categories.find((c) => c.id === id);
   const fdef = (id) => S.meta?.formats.find((x) => x.id === id);
   const split = (v) => v.split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean);
-  const close = () => { S.was = S.sel; S.sel = null; detailEl = null; paint(false, true); };
+  const close = () => { S.was = S.sel; S.sel = null; S.selTitle = ""; detailEl = null; paint(false, true); window.LoreShell?.focus?.now?.(); };
   /** The detail: a form where the category can be written, the same things to read where it cannot. */
   function detail(it, d, isNew) {
     const c = cat(it.category), def = fdef(it.format), form = !!(c?.writable && def?.form), meta = !!c && !c.independent;
@@ -547,6 +547,7 @@ const Hub = (() => {
         !isNew && it.fields?.made_from ? el("button", { type: "button", onclick: async () => { try { const r = await api("POST", `/api/hub/make/${enc(it.fields.made_from)}/open`); S.host.toast?.(r.opened ? "已在 L-Slide 打開" : "已存檔，在 Finder 顯示"); } catch (e) { S.host.fail?.(e); } } }, "在 L-Slide 打開") : null,
         !isNew && it.fields?.made_from ? el("button", { type: "button", onclick: () => { const a = el("a", { href: `/api/hub/make/${enc(it.fields.made_from)}/pptx`, download: "" }); document.body.append(a); a.click(); a.remove(); } }, "下載 .pptx") : null,
         canMeta ? (saveBtn = el("button", { type: "button", class: "pri", disabled: !isNew, onclick: save }, isNew ? "新增" : "儲存")) : null,
+        !isNew ? el("button", { type: "button", onclick: () => window.LoreShell?.focus?.invoke?.({ doc: `hub:${it.id}`, title: it.title, state: { view: "hub", family: S.fam?.id ?? "", item: it.id }, function: "ask" }).catch((e) => S.host.fail?.(e)) }, "問 L-Echo") : null,
         !isNew && c?.writable && !builtin ? el("button", { type: "button", class: "quiet", onclick: () => remove(it) }, "移除") : null),
       !isNew && canMeta ? el("details", { class: "h-more" }, el("summary", {}, "請 L-Echo 改"), askEcho(it)) : null);
   }
@@ -561,21 +562,25 @@ const Hub = (() => {
       n.tags?.length ? [el("div", { class: "k" }, "標籤"), el("div", { class: "chips" }, n.tags.map((t) => el("span", { class: "h-tag" }, t)))] : null,
       el("div", { class: "h-foot" }, n.next_check_at ? `下次確認 ${n.next_check_at.slice(0, 10).replaceAll("-", "/")}` : known ? "不需再確認" : "還沒排複習", n.streak ? ` · 連續記得 ${n.streak} 次` : null),
       el("div", { class: "h-acts" }, el("button", { type: "button", class: "pri", onclick: () => { location.hash = `#/node/${n.id}`; } }, "打開"),
+        el("button", { type: "button", onclick: () => window.LoreShell?.focus?.invoke?.({ doc: n.id, title: n.title, state: { view: "cards", space: n.space ?? "" }, function: "ask" }).catch((e) => S.host.fail?.(e)) }, "問 L-Echo"),
         el("button", { type: "button", onclick: () => recall(known ? "unfamiliar" : "mastered") }, known ? "改回學習" : "已熟悉，不用學")));
   }
   async function open(id) {
     const current = routeId;
     S.sel = id;
-    if (isCards()) { const it = S.items.find((x) => x.id === id); if (it) { detailEl = cardDetail(it); paint(); } else close(); return; }
+    if (isCards()) { const it = S.items.find((x) => x.id === id); if (it) { S.selTitle = it.title ?? ""; detailEl = cardDetail(it); paint(); window.LoreShell?.focus?.now?.(); } else close(); return; }
     // a format with a display of its own (window.HubDisplays, e.g. reading.js) is shown by it, not by the form
-    const own = window.HubDisplays?.[S.items.find((x) => x.id === id)?.format];
-    if (own) { detailEl = own(id, { close, fail: S.host.fail, toast: S.host.toast, refresh: () => loadItems().catch(() => {}) }); paint(false, true); return; }
+    const listed = S.items.find((x) => x.id === id);
+    const own = window.HubDisplays?.[listed?.format];
+    if (own) { S.selTitle = listed?.title ?? ""; detailEl = own(id, { close, fail: S.host.fail, toast: S.host.toast, refresh: () => loadItems().catch(() => {}) }); paint(false, true); window.LoreShell?.focus?.now?.(); return; }
     try {
       const d = await api("GET", `/api/hub/items/${enc(id)}`);
       if (current !== routeId || S.sel !== id) return;
+      S.selTitle = d.item?.title ?? "";
       detailEl = detail(d.item, d, false);
       paint(false, true);
-    } catch (e) { if (current === routeId && S.sel === id) { S.sel = null; detailEl = null; S.host.fail?.(e); } }
+      window.LoreShell?.focus?.now?.();
+    } catch (e) { if (current === routeId && S.sel === id) { S.sel = null; S.selTitle = ""; detailEl = null; S.host.fail?.(e); } }
   }
   /** ＋: a blank form for one of the family's categories that can be written by hand. */
   function add(catId) {
@@ -916,17 +921,18 @@ const Hub = (() => {
       if (arg === "proposals") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await proposals(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
       const fam = arg ? S.stats.families.find((f) => f.id === arg) : null;
       if (fam?.app === "kb") S.reg = null; // labels may have changed
-      if (!fam) { S.fam = null; S.sel = null; detailEl = null; nav(); const sources = await api("GET", "/api/hub/sources").catch(() => []); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, cover(sources))); return; }
+      if (!fam) { S.fam = null; S.sel = null; S.selTitle = ""; detailEl = null; nav(); const sources = await api("GET", "/api/hub/sources").catch(() => []); if (route === routeId) { root.replaceChildren(el("div", { class: "hubv" }, cover(sources))); window.LoreShell?.focus?.now?.(); } return; }
       const saved = S.fam?.id !== fam.id ? bookmarks.get(fam.id) : null;
       if (S.fam?.id !== fam.id) {
         S.f = saved?.filters ?? defaults(fam);
-        S.sel = null; S.was = null; detailEl = null; S.allFor = null;
+        S.sel = null; S.selTitle = ""; S.was = null; detailEl = null; S.allFor = null;
       }
       if (fam.app === "kb" && S.pendingQ != null) { S.f.q = S.pendingQ; S.pendingQ = null; }
       S.fam = fam; nav();
       await loadItems();
       if (route !== routeId) return;
       paint();
+      window.LoreShell?.focus?.now?.();
       if (!saved) return;
       if (saved.id && S.items.some((it) => it.id === saved.id)) await open(saved.id);
       if (route !== routeId) return;
@@ -939,8 +945,19 @@ const Hub = (() => {
     }
   }
   /** Another view took the page: no family is the current one. */
-  const leave = () => { remember(); routeId++; listId++; S.fam = null; S.sel = null; detailEl = null; S.allFor = null; S.view = ""; clearTimeout(inboxTimer); nav(); };
+  const leave = () => { remember(); routeId++; listId++; S.fam = null; S.sel = null; S.selTitle = ""; detailEl = null; S.allFor = null; S.view = ""; clearTimeout(inboxTimer); nav(); };
+  /** Current focus snapshot `{ doc, title, state }` for LoreShell.focus. */
+  function current() {
+    if (S.sel && S.sel !== "new" && S.sel !== "draft") {
+      if (isCards()) {
+        const it = S.items.find((x) => x.id === S.sel);
+        if (it) return { doc: it.id, title: it.title ?? S.selTitle ?? "", state: { view: "cards", space: it.node?.space ?? "" } };
+      }
+      return { doc: `hub:${S.sel}`, title: S.selTitle ?? "", state: { view: "hub", family: S.fam?.id ?? "", item: S.sel } };
+    }
+    return { doc: "", title: S.fam?.label ?? "", state: { view: isCards() ? "cards" : (S.view || "hub"), family: S.fam?.id ?? null } };
+  }
   /** The top search box looks through the cards. */
   const query = (q) => { S.pendingQ = q; if (isCards() && S.f && S.f.q !== q) { S.f.q = q; refresh(); } };
-  return { show, leave, query, init: (host) => { S.host = host ?? {}; }, refreshNav: () => loadStats().catch(() => {}) };
+  return { show, leave, query, current, init: (host) => { S.host = host ?? {}; }, refreshNav: () => loadStats().catch(() => {}) };
 })();

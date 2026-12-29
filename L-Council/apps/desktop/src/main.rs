@@ -47,15 +47,31 @@ fn open_link(app: &AppHandle, u: url::Url) {
     navigate(app, addr, &link_page(&u));
 }
 
+/// Started by another Lore app that only needs this server (`open -g -a … --args --background`):
+/// the window stays hidden until a link arrives or the Dock icon is clicked.
+fn is_background<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|a| a.as_ref() == "--background")
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn navigate(app: &AppHandle, addr: SocketAddr, page: &str) {
     if let Ok(target) = url::Url::parse(&format!("http://{addr}{page}"))
         && let Some(w) = app.get_webview_window("main")
     {
         let _ = w.navigate(target);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
     }
+    show_main(app);
 }
 
 /// The extensions the native 「檔案」 filter offers: what a meeting can read.
@@ -183,6 +199,7 @@ fn main() {
             let url = url::Url::parse(&format!("http://{addr}/"))?;
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Council")
+                .visible(!is_background(std::env::args()))
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(920.0, 620.0)
                 .build()?;
@@ -223,6 +240,12 @@ fn main() {
         if let RunEvent::Exit = event {
             // this app's hold on the shared local model goes (the last user stops the server)
             lc_server::llm::Models::quit();
+            return;
+        }
+        // Clicking the Dock icon of a background-started app unhides and focuses the window.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            show_main(app);
             return;
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -392,4 +415,12 @@ mod tests {
 fn isolated_build_discovers_the_permanent_checkout() {
     assert_eq!(discovery_dir(Some("")), discovery_dir(None));
     assert!(discovery_dir(Some("local-build-fixture")).ends_with("local-build-fixture/L-Council"));
+}
+
+#[test]
+fn background_cli_flag_is_detected() {
+    assert!(is_background(["lorecouncil", "--background"]));
+    assert!(is_background(["lorecouncil", "--foo", "--background"]));
+    assert!(!is_background(["lorecouncil"]));
+    assert!(!is_background(["--background"]));
 }

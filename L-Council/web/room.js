@@ -40,15 +40,9 @@
         <div class="line" aria-live="polite"></div>
         <button class="ico small say-on" data-icon="speaker" aria-label="出聲" title="出聲" aria-pressed="true"></button>
         <form class="input"><input id="say" autocomplete="off" aria-label="發言" placeholder="發言"><span id="mic"></span><button class="ico" data-icon="send" aria-label="送出" title="送出 ↵"></button></form>
-      </section>
-      <section class="echo-pop" id="echo-pop" aria-label="echo 對話" hidden>
-        <header><b>echo</b><span class="grow"></span><button class="btn echo-file" type="button" title="直接把本機 PDF／文件傳給全場 KOL（先本機預檢再確認）">傳檔案給全場</button><button class="ico small echo-close" type="button" data-icon="x" aria-label="關閉"></button></header>
-        <div class="echo-log" aria-live="polite"></div>
-        <form class="echo-form"><input class="echo-in" autocomplete="off" aria-label="跟 echo 說" placeholder="存知識庫、開 L-Chron、找檔案…"><span id="echo-mic"></span><button class="ico small" data-icon="send" aria-label="送出"></button></form>
       </section>`;
     const $ = (sel) => stage.querySelector(sel);
     const canvas = $("#holo-bg"), world = $("#world"), scene = $("#scene"), seatsEl = $("#seats"), box = $("#box"), line = $(".line"), input = $("#say"), beamPin = $(".beam-pin");
-    const echoPop = $("#echo-pop"), echoLog = $(".echo-log"), echoForm = $(".echo-form"), echoIn = $(".echo-in");
     let view = { seats: [], speech: { name: "", text: "" }, main: null, second: null, aloud: true };
     let stuck = true;   // the speech follows its end until the author scrolls up
     // the paper on the main screen: built once per version of the paper (`key`), never on a redraw
@@ -73,7 +67,7 @@
       scribe: { key: "Q", code: "KeyQ", tip: "按 Q 打開／關閉會議記錄" },
       search: { key: "W", code: "KeyW", tip: "按 W 請搜尋人員查資料" },
       user:   { key: "O", code: "KeyO", tip: "按 O 用我的語氣與詞彙重講一次" },
-      echo:   { key: "P", code: "KeyP", tip: "按 P 叫 echo 出來（改寫段落／開啟改寫）" },
+      echo:   { key: "P", code: "KeyP", tip: "按 P 呼叫 L-Echo（分享給會議／傳檔案）" },
     };
     let searchMode = false;
     function defaultSearchQuery() {
@@ -98,128 +92,13 @@
         input.select();
       }
     }
-    let echoHistory = [];
-    let echoPendingOpen = null;
-    let echoPendingShare = null;
-    let echoBusy = false;
-
-    function positionEchoPop() {
-      const p = seatPos.get("echo") || [...seatPos.entries()].find(([id]) => id === "echo")?.[1];
-      const W = stage.clientWidth, H = stage.clientHeight;
-      if (!W || !H) return;
-      const popW = Math.min(340, W - 28);
-      const right = p ? Math.max(14, Math.min(W - popW - 14, W - p.x - 42)) : 18;
-      const bottom = p ? Math.max(18, H - p.y + 38) : 96;
-      echoPop.style.width = popW + "px";
-      echoPop.style.right = right + "px";
-      echoPop.style.bottom = bottom + "px";
-    }
-
-    function drawEchoLog() {
-      echoLog.replaceChildren();
-      if (!echoHistory.length) {
-        echoLog.append(el("div", "echo-empty", "直接說或打字：存入 L-Brain 知識庫、開 L-Chron 時程、找檔案…"));
-        return;
-      }
-      for (const m of echoHistory) {
-        const row = el("div", "echo-msg " + m.role);
-        row.append(el("div", "echo-msg-text", m.text));
-        if (m.role === "assistant" && on.shareText) {
-          const shareBtn = el("button", "echo-share-btn", "分享給全場");
-          shareBtn.type = "button";
-          shareBtn.onclick = () => on.shareText("Echo 整理", m.text);
-          row.append(shareBtn);
-        }
-        echoLog.append(row);
-      }
-      if (echoPendingOpen) {
-        const act = el("div", "echo-act");
-        const okBtn = el("button", "btn primary", "好，幫我打開");
-        okBtn.type = "button";
-        okBtn.onclick = () => sendEcho("好");
-        act.append(okBtn);
-        echoLog.append(act);
-      }
-      if (echoPendingShare) {
-        const act = el("div", "echo-act");
-        const s = echoPendingShare;
-        const sendBtn = el("button", "btn primary", "好，傳給全場與會人員");
-        sendBtn.type = "button";
-        sendBtn.onclick = async () => {
-          echoPendingShare = null;
-          drawEchoLog();
-          await on.shareText?.(s.title || "Echo 整理", s.text);
-          echoHistory.push({ role: "assistant", text: "已把這份整理傳給全場與會人員，各位專家的背後靈正在吸收。" });
-          drawEchoLog();
-        };
-        act.append(sendBtn);
-        if (s.kind === "file_or_text") {
-          const fileBtn = el("button", "btn", "選檔傳原文給全場");
-          fileBtn.type = "button";
-          fileBtn.onclick = async () => {
-            echoPendingShare = null;
-            drawEchoLog();
-            await on.shareFile?.();
-          };
-          act.append(fileBtn);
-        }
-        echoLog.append(act);
-      }
-      echoLog.scrollTop = echoLog.scrollHeight;
-    }
-
-    function toggleEchoPop(force) {
-      const show = force != null ? !!force : echoPop.hidden;
-      echoPop.hidden = !show;
-      if (show) {
-        positionEchoPop();
-        drawEchoLog();
-        echoIn.focus();
-      }
-    }
-
-    async function sendEcho(text) {
-      const q = String(text || "").trim();
-      if (!q || echoBusy) return;
-      // Natural confirmation: if Echo just prepared a share for the meeting and the author says "好 / 傳 / 送出", execute it directly!
-      if (echoPendingShare && /^(好|好啊|好的|對|嗯|恩|傳|傳吧|送出|分享|可以|ok)$/i.test(q)) {
-        const s = echoPendingShare;
-        echoPendingShare = null;
-        echoHistory.push({ role: "user", text: q });
-        drawEchoLog();
-        await on.shareText?.(s.title || "Echo 整理", s.text);
-        echoHistory.push({ role: "assistant", text: "已傳給全場與會人員，各位專家的背後靈正在吸收。" });
-        drawEchoLog();
-        return;
-      }
-      echoBusy = true;
-      echoPendingShare = null;
-      echoHistory.push({ role: "user", text: q });
-      const ctxSpeech = String(view.speech?.text || "").trim();
-      const msgs = echoHistory.slice(-8);
-      if (ctxSpeech && echoHistory.length === 1) {
-        msgs[0] = { role: "user", text: `（目前會議剛講到：${ctxSpeech.slice(0, 180)}）\n${q}` };
-      }
-      drawEchoLog();
-      try {
-        const res = await on.echoChat?.({ messages: msgs, ...(echoPendingOpen ? { open: echoPendingOpen } : {}) });
-        echoPendingOpen = res?.open || null;
-        echoPendingShare = res?.share || null;
-        echoHistory.push({ role: "assistant", text: res?.reply || "完成了。" });
-      } catch (e) {
-        echoHistory.push({ role: "err", text: e?.message || "連不上 L-Echo" });
-      }
-      echoBusy = false;
-      drawEchoLog();
-    }
-
     function activateSeat(s) {
       if (s.kind === "search" && !s.hand) {
         setSearchMode(!searchMode);
         return;
       }
       if (s.kind === "echo" && !s.hand) {
-        toggleEchoPop();
+        on.invokeEcho?.();
         return;
       }
       if (searchMode) setSearchMode(false);
@@ -1337,7 +1216,6 @@
     window.addEventListener("keydown", (e) => {
       if (stage.hidden || e.metaKey || e.ctrlKey) return;
       if (e.key === "Escape") {
-        if (!echoPop.hidden) { toggleEchoPop(false); return; }
         if (searchMode) { setSearchMode(false); return; }
       }
       const t = e.target;
@@ -1389,16 +1267,10 @@
         if (searchMode && input.selectionStart === 0 && input.selectionEnd === input.value.length) input.value = "";
       });
       $("#mic").replaceWith(mic);
-      const echoMic = LoreChoices.mic(echoIn, () => {});
-      $("#echo-mic").replaceWith(echoMic);
     } else {
       $("#mic").remove();
-      $("#echo-mic").remove();
     }
-    $(".echo-close").onclick = () => toggleEchoPop(false);
-    $(".echo-file").onclick = () => on.shareFile?.();
-    echoForm.onsubmit = (e) => { e.preventDefault(); const t = echoIn.value.trim(); if (!t) return; echoIn.value = ""; sendEcho(t); };
-    new ResizeObserver(() => { draw(); if (!echoPop.hidden) positionEchoPop(); }).observe(stage);
+    new ResizeObserver(() => { draw(); }).observe(stage);
 
     return {
       /** Draw the room for this view. A change of the speech text alone does not redraw the scene. */

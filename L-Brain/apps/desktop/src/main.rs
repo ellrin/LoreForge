@@ -25,22 +25,43 @@ fn link_hash(u: &url::Url) -> Option<String> {
     ok.then(|| format!("#/{host}/{id}"))
 }
 
+/// Started by another Lore app that only needs this server (`open -g -a … --args --background`):
+/// the window stays hidden until a link arrives or the Dock icon is clicked.
+fn is_background<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|a| a.as_ref() == "--background")
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn open_link(app: &AppHandle, u: url::Url) {
     let st = app.state::<Links>();
     let Some(addr) = *st.addr.lock().unwrap() else {
         st.pending.lock().unwrap().push(u);
         return;
     };
-    let Some(hash) = link_hash(&u) else {
-        eprintln!("not a card link: {u}");
+    if let Some(hash) = link_hash(&u) {
+        if let Ok(target) = url::Url::parse(&format!("http://{addr}/{hash}"))
+            && let Some(w) = app.get_webview_window("main")
+        {
+            let _ = w.navigate(target);
+        }
+        show_main(app);
         return;
-    };
-    let Ok(target) = url::Url::parse(&format!("http://{addr}/{hash}")) else { return };
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.navigate(target);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+    }
+    if u.host_str().is_none_or(str::is_empty) && u.path().trim_matches('/').is_empty() {
+        show_main(app);
+    } else {
+        eprintln!("not a card link: {u}");
     }
 }
 
@@ -97,6 +118,7 @@ fn main() {
             let url = url::Url::parse(&format!("http://{addr}/"))?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Brain")
+                .visible(!is_background(std::env::args()))
                 .inner_size(1360.0, 880.0)
                 .min_inner_size(900.0, 600.0)
                 .build()?;
@@ -115,6 +137,12 @@ fn main() {
             // quitting: this app's hold on the shared local model goes (the last user stops it)
             if let RunEvent::Exit = event {
                 kb_server::llm::quit();
+                return;
+            }
+            // Clicking the Dock icon of a background-started app unhides and focuses the window.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                show_main(app);
                 return;
             }
             #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -142,5 +170,13 @@ mod tests {
         assert_eq!(h("lore-kb://other/x"), None);
         let plist = include_str!("../Info.plist");
         assert!(plist.contains("CFBundleURLTypes") && plist.contains("<string>lore-kb</string>"));
+    }
+
+    #[test]
+    fn background_cli_flag_is_detected() {
+        assert!(is_background(["knowledgebase", "--background"]));
+        assert!(is_background(["knowledgebase", "--foo", "--background"]));
+        assert!(!is_background(["knowledgebase"]));
+        assert!(!is_background(["--background"]));
     }
 }

@@ -128,8 +128,6 @@
       },
       // 繼續 a reading that stopped or failed
       resumeJob: (id) => post(`/api/jobs/${e(id)}/resume`),
-      // inline Echo companion popover
-      echoChat: (body) => post("/api/echo/chat", body),
     };
   }
 

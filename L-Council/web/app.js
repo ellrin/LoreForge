@@ -58,9 +58,8 @@
     },
     say: (text) => run(api.say(S.meeting.id, text)),
     search: (q) => run(api.search(S.meeting.id, q)),
-    echoChat: (body) => api.echoChat({ ...body, ...(S ? { meeting_id: S.meeting.id } : {}) }),
+    invokeEcho: () => invokeEchoFlow(),
     shareFile: () => shareFileFlow(),
-    shareText: (t, text) => shareTextFlow(t, text),
     // the voice may still be reading a speech whose turn is over, so 出聲 alone is a reason to stop
     typing: () => { if (S && (S.turn || aloud)) run(api.interrupt(S.meeting.id)); },
     aloud: (on) => run(api.setAloud(on).then((r) => { aloud = !!(r && r.on); render(); })),
@@ -70,8 +69,8 @@
   const side = el("aside", "drawer"); side.hidden = true; stage.append(side);
   const home = Home.mount(homeEl, api, { open: (id) => go(id) });
 
-  if (window.LoreFocus) LoreFocus.set({
-    doc: () => (S ? { doc: S.meeting.id, title: title(), state: "" } : {}),
+  LoreShell.focus({
+    doc: () => (S ? { doc: S.meeting.id, title: title(), state: { speech: String(LC.speech(S)?.text || "").trim().slice(0, 300) } } : { doc: "", title: "", state: null }),
     area: () => (S ? room.areas() : null),
     acts: { "add-file": () => shareFileFlow() },
   });
@@ -138,17 +137,12 @@
     }
   }
 
-  async function shareTextFlow(shareTitle, text) {
-    if (!S || !String(text || "").trim()) return;
-    const id = S.meeting.id;
+  async function invokeEchoFlow(opts = {}) {
+    if (!S) return;
+    if (put) { put = ""; reading = null; render(); return; }
+    if (MOCK) { LoreShell.toast("示範模式未連接 L-Echo"); return; }
     try {
-      const res = await api.share(id, { title: shareTitle, text, confirm: false });
-      if (res?.needs_confirm) {
-        const agreed = await confirmShareModal(res);
-        if (!agreed) return;
-        await api.share(id, { title: shareTitle, text, confirm: true });
-      }
-      LoreShell.toast("已分享給全場席位，背後靈正在吸收…");
+      await LoreShell.focus.invoke({ function: "share", ...opts });
     } catch (e) { fail(e); }
   }
 
@@ -273,7 +267,7 @@
         goto = v ? { n: reads, file: v.file, index: v.current, tell: false } : { n: reads, file: sec.file, index: 0, tell: true };
       }
       render();
-    window.LoreFocus?.now?.();
+      LoreShell.focus.now();
     });
   }
 
@@ -462,7 +456,7 @@
     shell.home(false); shell.setName(title());
     try { aloud = !!(await api.aloud()).on; } catch { aloud = null; }
     render();
-    window.LoreFocus?.now?.();
+    LoreShell.focus.now();
     // a meeting without a document has no place to report: the 議題 is in view, whole
     if (!talk()) readPaper();
     if (S.meeting.prep) watchPrep(id, S.meeting.prep);
@@ -490,7 +484,7 @@
       link = state === "reconnecting" ? "連線中斷，正在重新連線…" : "";
       later();
     });
-    window.LoreFocus?.now();
+    LoreShell.focus.now();
   }
 
   function leave() {
@@ -535,7 +529,7 @@
     document.documentElement.style.removeProperty("--toast-bottom");   // the room put the shared messages above its box
     shell.home(true); shell.setName("");
     home.show();
-    window.LoreFocus?.now();
+    LoreShell.focus.now();
   }
 
   function go(id, replace) {
@@ -616,12 +610,6 @@
       addContents: (paths) => talk.then((v) => ({ contents: paths.map((p) => v.meeting.contents.find((c) => c.path === p) || { id: "c" + p.length, path: p, title: p.split("/").pop(), kind: "pdf", pages: 0, chars: 0, note: "讀不到文字" }) })),
       content: (id, cid) => talk.then((v) => { const c = v.meeting.contents.find((x) => x.id === cid) || v.meeting.contents[0]; return { content: c, text: Array.from({ length: 30 }, (_, i) => `（${c.title}，第 ${i + 1} 段）行道樹的樹冠覆蓋率與午後路面溫度的關係，量測在十二個街段進行，每個街段沿人行道每十公尺一個點。`).join("\n\n") }; }),
       say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok, setSeatCloud: ok, setSeatPicture: ok, share: ok, references: () => Promise.resolve({ references: [], bibtex: "" }),
-      echoChat: (b) => {
-        const last = (b?.messages || []).slice(-1)[0]?.text || "";
-        if (/時間軸|時程|chron/i.test(last)) return Promise.resolve({ reply: "好的，我幫你整理這段重點並開啟 L-Chron 建立時程，要現在打開 L-Chron 嗎？", open: { app: "L-Chron", ask: "要現在打開 L-Chron 嗎？" } });
-        if (/知識庫|卡|brain/i.test(last)) return Promise.resolve({ reply: "收到！我會上網查證後幫你起草這張知識卡，確認後再存入 L-Brain。" });
-        return Promise.resolve({ reply: `收到「${last.slice(0, 28)}」——可以直接叫我存知識庫、查／開 L-Chron 時程，或幫你找檔案。` });
-      },
       paper: () => Promise.resolve(mockPaper()),
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),
       job: () => Promise.resolve({ state: "done", seq: 1, step: 8, total: 8, stages: [], result: { lines: [] } }), resumeJob: ok,
