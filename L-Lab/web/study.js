@@ -232,7 +232,7 @@ window.LabStudy = (L) => {
     rail?.querySelector(".tree")?.remove();
     if (!rail || !s || state.view === "lobby" || state.railCollapsed) return;
     const w = where(), box = T(`<div class="tree"></div>`);
-    rail.insertBefore(box, $(".rail-foot", rail));
+    rail.insertBefore(box, $(".up-queue", rail) || $(".rail-foot", rail));
     if (!w.set) { box.innerHTML = `<button type="button" class="btn small" data-ws>${ic("folder")}<span>選資料夾</span></button>`; $("[data-ws]", box).onclick = () => L.workspace(s); return; }
     const key = `${w.host}|${w.dir}`;
     if (tree.key !== key) { Object.assign(tree, { key, open: {}, kids: {} }); state.gitStatus = tree.tab === "git" ? await api.ideGitStatus(w.host, w.dir).catch(() => null) : null; }
@@ -240,10 +240,14 @@ window.LabStudy = (L) => {
     if (!box.isConnected) return;
     const rows = (dir, depth) => (tree.kids[dir] || []).map((f) => `<button type="button" class="file-row${f.path === state.openFilePath && state.codeOpen && state.openHost === w.host ? " on" : ""}" style="padding-left:${8 + depth * 14}px" data-p="${esc(f.path)}" data-d="${f.is_dir ? 1 : ""}" title="${esc(f.path)}">${ic(f.is_dir ? "folder" : "file")}<span>${esc(f.name)}</span></button>${f.is_dir && tree.open[f.path] ? rows(f.path, depth + 1) : ""}`).join("");
     const git = state.gitStatus;
-    box.innerHTML = `<div class="tree-top"><button type="button" class="wb-path" data-ws title="${esc(w.dir)}"><span>${esc(w.dir)}</span>${ic("chevron")}</button><button type="button" class="ico tiny" data-re aria-label="重新整理">${ic("refresh")}</button><button type="button" class="ico tiny" data-new aria-label="新增檔案">${ic("plus")}</button></div>
+    box.innerHTML = `<div class="tree-top"><button type="button" class="wb-path" data-ws title="${esc(w.dir)}"><span>${esc(w.dir)}</span>${ic("chevron")}</button><button type="button" class="ico tiny" data-up aria-label="上傳檔案">${ic("upload")}</button><button type="button" class="ico tiny" data-re aria-label="重新整理">${ic("refresh")}</button><button type="button" class="ico tiny" data-new aria-label="新增檔案">${ic("plus")}</button></div>
       <div class="pane-tabs">${[["files", "檔案"], ["git", "版本"], ["data", "變數"]].map(([k, t]) => `<button type="button" class="pane-tab${tree.tab === k ? " on" : ""}" data-tt="${k}">${t}</button>`).join("")}</div>
       <div class="tree-body">${tree.tab === "files" ? (tree.err ? `<div class="muted">${esc(tree.err)}</div>` : rows(w.dir, 0) || `<div class="muted">空的</div>`) : tree.tab === "git" ? L.gitTab() : L.dataTab()}</div>`;
     $("[data-ws]", box).onclick = () => L.workspace(s);
+    $("[data-up]", box).onclick = (e) => LoreShell.menu(e.currentTarget, [
+      { icon: "file", label: "選擇檔案…", run: () => pickAndUpload("files", w.dir) },
+      { icon: "folder", label: "選擇資料夾…", run: () => pickAndUpload("folder", w.dir) },
+    ]);
     $("[data-re]", box).onclick = async () => { tree.kids = {}; if (tree.tab === "git") state.gitStatus = await api.ideGitStatus(w.host, w.dir).catch(() => null); paintTree(); };
     $("[data-new]", box).onclick = () => L.newFile(async () => { tree.kids = {}; });
     box.querySelectorAll("[data-tt]").forEach((b) => (b.onclick = async () => { tree.tab = b.dataset.tt; if (tree.tab === "git") state.gitStatus = await api.ideGitStatus(w.host, w.dir).catch(() => null); paintTree(); }));
@@ -258,6 +262,458 @@ window.LabStudy = (L) => {
     }));
     if (tree.tab === "git") L.wireGit(box, w.dir);
   }
+
+  // ── uploads: drag-and-drop, confirmation dialog, and compact queue ───────
+  const up = { data: { paused_hosts: {}, jobs: [] }, loaded: false, poll: 0, expanded: true, prevRunning: new Set() };
+
+  const fmtBytes = (b) => {
+    if (b == null || !Number.isFinite(b)) return "—";
+    if (b >= 1e12) return `${(b / 1e12).toFixed(1)} TB`;
+    if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB`;
+    if (b >= 1e6) return `${(b / 1e6).toFixed(1)} MB`;
+    if (b >= 1e3) return `${(b / 1e3).toFixed(0)} KB`;
+    return `${b} B`;
+  };
+  const fmtSpeed = (bps) => {
+    if (!bps || bps <= 0) return "";
+    if (bps >= 1e9) return `${(bps / 1e9).toFixed(1)} GB/s`;
+    if (bps >= 1e6) return `${(bps / 1e6).toFixed(1)} MB/s`;
+    if (bps >= 1e3) return `${(bps / 1e3).toFixed(0)} KB/s`;
+    return `${bps} B/s`;
+  };
+  const fmtHHMM = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+  const baseName = (p) => String(p || "").replace(/\/+$/, "").split("/").pop() || String(p || "");
+  const sourceLabel = (paths) => {
+    if (!Array.isArray(paths) || !paths.length) return "未命名項目";
+    const first = baseName(paths[0]);
+    return paths.length > 1 ? `${first} 等 ${paths.length} 項` : first;
+  };
+  const modeChip = (m) => (m === "tar_stream" ? "打包" : "續傳");
+  const modeDesc = (mode, chosen) => {
+    const eff = mode === "auto" ? chosen : mode;
+    if (mode === "auto") return eff === "tar_stream" ? "自動（打包串流）" : "自動（續傳 rsync）";
+    return eff === "tar_stream" ? "打包串流" : "續傳 rsync";
+  };
+  const defaultScheduleInput = () => {
+    const d = new Date(Date.now() + 3600000);
+    d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const hostNameOf = (hid) => state.overview?.hosts?.find((h) => h.id === hid)?.name || hid;
+
+  function shouldPollUploads(data) {
+    const jobs = data?.jobs || [];
+    const paused = data?.paused_hosts || {};
+    return jobs.some((j) => j.status === "running" || ((j.status === "queued" || j.status === "scheduled") && !paused[j.host_id]));
+  }
+
+  function applyUploads(next) {
+    const jobs = Array.isArray(next?.jobs) ? next.jobs : [];
+    const paused = next?.paused_hosts && typeof next.paused_hosts === "object" ? next.paused_hosts : {};
+    const doneNow = jobs.some((j) => up.prevRunning.has(j.id) && j.status === "done" && j.host_id === state.activeHostId);
+    up.prevRunning = new Set(jobs.filter((j) => j.status === "running").map((j) => j.id));
+    up.data = { paused_hosts: paused, jobs };
+    up.loaded = true;
+    paintQueue();
+    scheduleUploadPoll();
+    if (doneNow) { tree.kids = {}; paintTree(); }
+  }
+
+  async function fetchUploads() {
+    try {
+      applyUploads(await api.uploads());
+    } catch {
+      // keep existing queue view; stop polling if server is unreachable
+    }
+  }
+
+  function scheduleUploadPoll() {
+    clearTimeout(up.poll);
+    up.poll = 0;
+    if (!shouldPollUploads(up.data)) return;
+    up.poll = setTimeout(async () => {
+      up.poll = 0;
+      await fetchUploads();
+    }, 2000);
+  }
+
+  function paintQueue() {
+    const rail = $("#rail");
+    rail?.querySelector(".up-queue")?.remove();
+    if (!rail || state.railCollapsed) return;
+    const jobs = up.data.jobs || [];
+    const paused = up.data.paused_hosts || {};
+    const pausedIds = Object.keys(paused);
+    if (!jobs.length && !pausedIds.length) return;
+
+    const foot = $(".rail-foot", rail);
+    const box = T(`<section class="up-queue" aria-label="上傳佇列"></section>`);
+    if (foot) rail.insertBefore(box, foot); else rail.append(box);
+
+    const activeCount = jobs.filter((j) => j.status === "running" || j.status === "queued" || j.status === "scheduled").length;
+    const orderedPaused = pausedIds.sort((a, b) => (a === state.activeHostId ? -1 : b === state.activeHostId ? 1 : 0));
+    const pauseHtml = orderedPaused.map((hid) => {
+      const prefix = hid === state.activeHostId ? "" : `${hostNameOf(hid)} `;
+      return `<div class="up-q-pause" title="${esc(paused[hid] || "")}"><span class="up-q-pmsg">${esc(prefix)}上傳失敗已暫停，避免重複連線</span><button type="button" class="btn small" data-up-resume="${esc(hid)}">繼續佇列</button></div>`;
+    }).join("");
+
+    const running = jobs.filter((j) => j.status === "running");
+    const waiting = jobs.filter((j) => j.status === "queued" || j.status === "scheduled" || j.status === "paused");
+    const finished = jobs.filter((j) => j.status === "failed" || j.status === "done" || j.status === "cancelled").reverse();
+    const ordered = [...running, ...waiting, ...finished];
+
+    const jobRow = (j) => {
+      const pct = Math.max(0, Math.min(100, Math.round(j.progress?.pct || 0)));
+      const sp = fmtSpeed(j.progress?.speed_bps);
+      const chip = modeChip(j.resolved_mode || j.mode);
+      const title = sourceLabel(j.local_paths);
+      const otherHost = j.host_id !== state.activeHostId ? ` · ${hostNameOf(j.host_id)}` : "";
+      let meta = "";
+      let act = "";
+      if (j.status === "running") {
+        meta = `<span class="mono">${pct}%${sp ? ` · ${esc(sp)}` : ""}</span>`;
+        act = `<button type="button" class="up-act" data-up-cancel="${esc(j.id)}">取消</button>`;
+      } else if (j.status === "queued") {
+        meta = `<span>排隊中</span>`;
+        act = `<button type="button" class="up-act" data-up-cancel="${esc(j.id)}">取消</button>`;
+      } else if (j.status === "scheduled") {
+        meta = `<span class="mono">排程 ${esc(fmtHHMM(j.scheduled_at))}</span>`;
+        act = `<button type="button" class="up-act" data-up-cancel="${esc(j.id)}">取消</button>`;
+      } else if (j.status === "paused") {
+        meta = `<span>已暫停</span>`;
+        act = `<button type="button" class="up-act" data-up-cancel="${esc(j.id)}">取消</button>`;
+      } else if (j.status === "done") {
+        meta = `<span class="up-st ok">完成</span>${j.progress?.bytes_total ? `<span class="mono">${esc(fmtBytes(j.progress.bytes_total))}</span>` : ""}`;
+        act = `<button type="button" class="up-act" data-up-del="${esc(j.id)}">清除</button>`;
+      } else if (j.status === "failed") {
+        meta = `<span class="up-st err">失敗</span>`;
+        act = `<button type="button" class="up-act" data-up-del="${esc(j.id)}">清除</button>`;
+      } else {
+        meta = `<span class="up-st">已取消</span>`;
+        act = `<button type="button" class="up-act" data-up-del="${esc(j.id)}">清除</button>`;
+      }
+      return `<div class="up-job${j.status === "running" ? " is-run" : ""}" title="${esc(j.remote_dest)}">
+        <div class="up-j-top"><span class="up-j-name">${esc(title + otherHost)}</span><span class="up-chip">${chip}</span></div>
+        ${j.status === "running" ? `<div class="up-bar"><i class="up-bar-fill" style="width:${pct}%"></i></div>` : ""}
+        <div class="up-j-meta"><span class="up-j-info">${meta}</span>${act}</div>
+        ${j.status === "failed" && j.error ? `<div class="up-j-err" title="${esc(j.error)}">${esc(j.error)}</div>` : ""}
+      </div>`;
+    };
+
+    box.innerHTML = `<button type="button" class="up-q-head" data-up-toggle aria-expanded="${up.expanded}">
+        ${ic("upload")}<span>上傳佇列</span><span class="up-q-cnt mono">${activeCount ? `${activeCount}/${jobs.length}` : jobs.length}</span>${ic(up.expanded ? "chevron" : "chevronUp")}
+      </button>
+      ${pauseHtml}
+      ${up.expanded && ordered.length ? `<div class="up-q-list">${ordered.map(jobRow).join("")}</div>` : ""}`;
+
+    $("[data-up-toggle]", box).onclick = () => { up.expanded = !up.expanded; paintQueue(); };
+    box.querySelectorAll("[data-up-resume]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try { applyUploads(await api.resumeUploads(b.dataset.upResume)); toast("已繼續上傳佇列"); } catch (e) { say(e); b.disabled = false; }
+    }));
+    box.querySelectorAll("[data-up-cancel]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try { await api.cancelUpload(b.dataset.upCancel); await fetchUploads(); } catch (e) { say(e); b.disabled = false; }
+    }));
+    box.querySelectorAll("[data-up-del]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try { await api.deleteUpload(b.dataset.upDel); await fetchUploads(); } catch (e) { say(e); b.disabled = false; }
+    }));
+  }
+
+  async function pickAndUpload(kind, destDir) {
+    try {
+      const res = await api.pickLocalUpload(kind);
+      const paths = Array.isArray(res?.paths) ? res.paths.filter(Boolean) : [];
+      if (!paths.length) return;
+      openUploadDialog(paths, destDir || where().dir || L.workDir());
+    } catch (e) { say(e); }
+  }
+
+  function openUploadDialog(localPaths, initialDest) {
+    const hostId = state.activeHostId;
+    if (!hostId) { toast("請先選擇目標主機", true); return; }
+    const hostName = hostNameOf(hostId);
+    let remoteDest = (initialDest || where().dir || L.workDir() || "~").trim();
+    let mode = "auto";
+    let bwlimit = "";
+    let overwrite = "skip";
+    let schedKind = "now";
+    let pf = null;
+    let pfErr = "";
+    let loading = true;
+    let lastCheckedDest = "";
+    let reqSeq = 0;
+
+    L.form({
+      title: "上傳檔案",
+      build(body, dlg) {
+        dlg.classList.add("up-dlg");
+        body.innerHTML = `
+          <div class="up-summary" id="upSum"></div>
+          <div class="f-row">
+            <label for="upDest">目標路徑</label>
+            <input class="f-in mono" id="upDest" value="${esc(remoteDest)}" placeholder="~/workspace">
+          </div>
+          <div class="f-row">
+            <label>傳輸模式</label>
+            <div class="up-opt-row">
+              <div class="seg" id="upModeSeg" role="group" aria-label="傳輸模式">
+                <button type="button" data-m="auto" aria-pressed="true">自動</button>
+                <button type="button" data-m="tar_stream" aria-pressed="false">打包</button>
+                <button type="button" data-m="rsync" aria-pressed="false">續傳</button>
+              </div>
+              <span class="up-mode-readout" id="upModeTxt">檢查中…</span>
+            </div>
+          </div>
+          <div class="f-grid2">
+            <div class="f-row">
+              <label for="upBw">限速</label>
+              <select class="f-in" id="upBw">
+                <option value="">不限速</option>
+                <option value="5120">5 MB/s</option>
+                <option value="10240">10 MB/s</option>
+                <option value="20480">20 MB/s</option>
+              </select>
+            </div>
+            <div class="f-row">
+              <label>同名處理</label>
+              <div class="seg up-seg-full" id="upOvSeg" role="group" aria-label="同名處理">
+                <button type="button" data-ov="skip" aria-pressed="true">略過同名</button>
+                <button type="button" data-ov="overwrite" aria-pressed="false">覆蓋</button>
+              </div>
+            </div>
+          </div>
+          <div class="f-row">
+            <label>排程</label>
+            <div class="up-opt-row">
+              <div class="seg" id="upSchSeg" role="group" aria-label="排程">
+                <button type="button" data-sc="now" aria-pressed="true">立即</button>
+                <button type="button" data-sc="later" aria-pressed="false">指定時間</button>
+              </div>
+              <input type="datetime-local" class="f-in mono up-when" id="upWhen" value="${esc(defaultScheduleInput())}" hidden>
+            </div>
+          </div>
+          <div class="up-status" id="upStatus"></div>`;
+
+        const sumEl = $("#upSum", body);
+        const destEl = $("#upDest", body);
+        const modeTxtEl = $("#upModeTxt", body);
+        const bwEl = $("#upBw", body);
+        const whenEl = $("#upWhen", body);
+        const statusEl = $("#upStatus", body);
+        const goBtn = () => dlg.querySelector(".dlg-foot .btn.primary");
+
+        const syncPrimary = () => {
+          const btn = goBtn();
+          if (!btn) return;
+          const isLater = schedKind === "later";
+          btn.innerHTML = `${ic(isLater ? "clock" : "upload")}<span>${isLater ? "加入排程" : "開始上傳"}</span>`;
+          btn.disabled = loading || !pf || !pf.fits || !destEl.value.trim();
+        };
+
+        const renderPreflight = () => {
+          const srcName = sourceLabel(localPaths);
+          if (loading) {
+            sumEl.innerHTML = `<div class="up-sum-l"><strong class="up-sum-main">正在檢查檔案與遠端空間…</strong><span class="up-sum-sub mono" title="${esc(localPaths.join("\n"))}">${esc(srcName)}</span></div><span class="pill">${esc(hostName)}</span>`;
+            modeTxtEl.textContent = "檢查中…";
+            statusEl.innerHTML = `<div class="muted">檢查遠端可用空間與同名項目…</div>`;
+            syncPrimary();
+            return;
+          }
+          if (pfErr || !pf) {
+            sumEl.innerHTML = `<div class="up-sum-l"><strong class="up-sum-main">${esc(srcName)}</strong><span class="up-sum-sub">無法完成上傳前檢查</span></div><span class="pill">${esc(hostName)}</span>`;
+            modeTxtEl.textContent = mode === "auto" ? "自動" : modeDesc(mode, mode);
+            statusEl.innerHTML = `<div class="up-alert err"><span>${esc(pfErr || "檢查失敗")}</span><button type="button" class="btn small" id="upRetryPf">重試檢查</button></div>`;
+            const retry = $("#upRetryPf", statusEl);
+            if (retry) retry.onclick = () => runPreflight(destEl.value.trim());
+            syncPrimary();
+            return;
+          }
+          sumEl.innerHTML = `<div class="up-sum-l"><strong class="up-sum-main">${pf.total_files} 個檔案 · ${esc(fmtBytes(pf.total_bytes))}</strong><span class="up-sum-sub mono" title="${esc(localPaths.join("\n"))}">${esc(srcName)}</span></div><span class="pill">${esc(hostName)}</span>`;
+          modeTxtEl.textContent = modeDesc(mode, pf.chosen_mode);
+
+          const lines = [];
+          if (pf.remote_free_bytes != null) {
+            lines.push(`<div class="up-free"><span>遠端可用空間</span><strong class="mono">${esc(fmtBytes(pf.remote_free_bytes))}</strong></div>`);
+          }
+          if (!pf.fits) {
+            lines.push(`<div class="up-alert err">遠端空間不足，無法上傳</div>`);
+          }
+          if (Array.isArray(pf.conflicts) && pf.conflicts.length) {
+            const shown = pf.conflicts.slice(0, 3).join("、");
+            const more = pf.conflicts.length > 3 ? ` 等 ${pf.conflicts.length} 項` : "";
+            lines.push(`<div class="up-alert warn">遠端已有同名項目：${esc(shown)}${more}（將${overwrite === "overwrite" ? "覆蓋" : "略過"}）</div>`);
+          }
+          for (const w of pf.warnings || []) {
+            lines.push(`<div class="up-alert warn">${esc(w)}</div>`);
+          }
+          statusEl.innerHTML = lines.join("") || `<div class="up-free"><span>遠端檢查正常</span><strong class="up-st ok">可上傳</strong></div>`;
+          syncPrimary();
+        };
+
+        const runPreflight = async (dest) => {
+          const d = (dest || "").trim();
+          remoteDest = d;
+          if (!d) { pf = null; pfErr = "請輸入目標路徑"; loading = false; renderPreflight(); return null; }
+          const seq = ++reqSeq;
+          loading = true;
+          pfErr = "";
+          renderPreflight();
+          try {
+            const res = await api.uploadPreflight({
+              host_id: hostId,
+              local_paths: localPaths,
+              remote_dest: d,
+              mode,
+              bwlimit_kbps: bwlimit ? Number(bwlimit) : null,
+              overwrite,
+            });
+            if (seq !== reqSeq || !body.isConnected) return null;
+            pf = res;
+            lastCheckedDest = d;
+            loading = false;
+            renderPreflight();
+            return res;
+          } catch (e) {
+            if (seq !== reqSeq || !body.isConnected) return null;
+            pf = null;
+            pfErr = e.message || String(e);
+            loading = false;
+            renderPreflight();
+            return null;
+          }
+        };
+
+        body._ensurePreflight = async () => {
+          const d = destEl.value.trim();
+          if (d !== lastCheckedDest || !pf) return runPreflight(d);
+          return pf;
+        };
+        body._syncPrimary = syncPrimary;
+
+        destEl.onchange = () => {
+          const d = destEl.value.trim();
+          if (d !== lastCheckedDest) runPreflight(d);
+        };
+        destEl.oninput = () => {
+          remoteDest = destEl.value.trim();
+          syncPrimary();
+        };
+
+        $("#upModeSeg", body).querySelectorAll("button").forEach((b) => (b.onclick = () => {
+          mode = b.dataset.m;
+          $("#upModeSeg", body).querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+          renderPreflight();
+        }));
+
+        bwEl.onchange = () => { bwlimit = bwEl.value; };
+
+        $("#upOvSeg", body).querySelectorAll("button").forEach((b) => (b.onclick = () => {
+          overwrite = b.dataset.ov;
+          $("#upOvSeg", body).querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+          renderPreflight();
+        }));
+
+        $("#upSchSeg", body).querySelectorAll("button").forEach((b) => (b.onclick = () => {
+          schedKind = b.dataset.sc;
+          $("#upSchSeg", body).querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+          whenEl.hidden = schedKind !== "later";
+          if (schedKind === "later" && !whenEl.value) whenEl.value = defaultScheduleInput();
+          syncPrimary();
+        }));
+
+        runPreflight(remoteDest);
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "開始上傳",
+          icon: "upload",
+          primary: true,
+          run: async (_dlg, body) => {
+            const dest = $("#upDest", body).value.trim();
+            if (!dest) { toast("請輸入目標路徑", true); return false; }
+            const checked = await body._ensurePreflight();
+            if (!checked || !checked.fits) { queueMicrotask(() => body._syncPrimary?.()); return false; }
+            let scheduled_at = null;
+            if (schedKind === "later") {
+              const raw = $("#upWhen", body).value;
+              const dt = raw ? new Date(raw) : null;
+              if (!dt || isNaN(dt.getTime())) { toast("請選擇有效的排程時間", true); return false; }
+              scheduled_at = dt.toISOString();
+            }
+            try {
+              await api.enqueueUpload({
+                host_id: hostId,
+                local_paths: localPaths,
+                remote_dest: dest,
+                mode,
+                bwlimit_kbps: bwlimit ? Number(bwlimit) : null,
+                scheduled_at,
+                overwrite,
+              });
+              up.expanded = true;
+              await fetchUploads();
+              toast(scheduled_at ? "已加入上傳排程" : "已開始上傳");
+            } catch (e) {
+              say(e);
+              return false;
+            }
+          },
+        },
+      ],
+    });
+  }
+
+  // Native Tauri Finder drag-and-drop onto the file tree
+  let dragHot = null;
+  let dragPaths = [];
+  const clearDropHot = () => { dragHot?.classList.remove("drop-hot"); dragHot = null; };
+  function resolveDropTarget(x, y) {
+    const treeEl = $(".tree", $("#rail"));
+    if (!treeEl) return null;
+    const hit = Number.isFinite(x) && Number.isFinite(y) ? document.elementFromPoint(x, y) : null;
+    const inTree = hit?.closest?.(".tree");
+    if (!inTree) return null;
+    const folderRow = hit.closest?.('.file-row[data-d="1"]');
+    if (folderRow && inTree.contains(folderRow)) return { el: folderRow, dest: folderRow.dataset.p };
+    return { el: treeEl, dest: where().dir || L.workDir() };
+  }
+  window.addEventListener("lorelab-file-drag", (e) => {
+    const d = e?.detail || {};
+    const phase = d.phase;
+    if (phase === "leave") { clearDropHot(); dragPaths = []; return; }
+    if (!study() || state.view === "lobby" || document.querySelector("dialog[open]")) {
+      clearDropHot();
+      if (phase === "drop") dragPaths = [];
+      return;
+    }
+    if (phase === "enter" || phase === "over") {
+      if (Array.isArray(d.paths) && d.paths.length) dragPaths = d.paths.filter(Boolean);
+      const target = resolveDropTarget(d.x, d.y);
+      if (target?.el !== dragHot) {
+        clearDropHot();
+        dragHot = target?.el || null;
+        dragHot?.classList.add("drop-hot");
+      }
+      return;
+    }
+    if (phase === "drop") {
+      const target = resolveDropTarget(d.x, d.y);
+      const paths = (Array.isArray(d.paths) && d.paths.length ? d.paths : dragPaths).filter(Boolean);
+      clearDropHot();
+      dragPaths = [];
+      if (!paths.length || !target) return;
+      openUploadDialog(paths, target.dest);
+    }
+  });
 
   async function openCode(path) {
     const host = state.activeHostId;
@@ -508,10 +964,12 @@ window.LabStudy = (L) => {
   return {
     agentOf: (h) => dock.pick[h]?.kind || "",
     useAgent(h, kind) { dock.pick[h] = { ...dock.pick[h], kind, model: "", effort: "" }; keep("pick", dock.pick); paintDock(); },
-    openDiff, renderOverview, paintTree, paintCode, paintDock, openCode, saveCode, clisDialog,
+    openDiff, renderOverview, paintTree, paintQueue, paintCode, paintDock, openCode, saveCode, clisDialog,
     around() {
       // another host or study: a file without changes closes; one with changes stays, and saves to where it came from
       if (state.codeOpen && !state.fileDirty && (state.openHost !== state.activeHostId || state.openStudy !== state.activeStudyId)) Object.assign(state, { codeOpen: false, openFilePath: null, diff: "" });
-      paintTree(); paintCode(); loadDock(); paintDock(); syncResults(); },
+      paintTree();
+      if (!up.loaded) fetchUploads(); else paintQueue();
+      paintCode(); loadDock(); paintDock(); syncResults(); },
   };
 };

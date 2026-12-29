@@ -111,6 +111,15 @@ window.LabApi = (() => {
     termClose: (id) => req("DELETE", `/api/terms/${encodeURIComponent(id)}`),
     termSessions: (hid) => req("GET", `/api/terms/sessions?host_id=${encodeURIComponent(hid)}`),
     resultsSync: (sid) => req("POST", `/api/studies/${encodeURIComponent(sid)}/results/sync`),
+    // Uploads
+    uploadPreflight: (body) => req("POST", "/api/uploads/preflight", body),
+    uploads: () => req("GET", "/api/uploads"),
+    enqueueUpload: (body) => req("POST", "/api/uploads", body),
+    cancelUpload: (id) => req("POST", `/api/uploads/${encodeURIComponent(id)}/cancel`),
+    pauseUploads: (hostId) => req("POST", "/api/uploads/pause", hostId ? { host_id: hostId } : {}),
+    resumeUploads: (hostId) => req("POST", "/api/uploads/resume", hostId ? { host_id: hostId } : {}),
+    deleteUpload: (id) => req("DELETE", `/api/uploads/${encodeURIComponent(id)}`),
+    pickLocalUpload: (kind) => req("POST", "/api/uploads/pick", { kind }),
     // Theme
     setTheme: (theme) => req("PUT", "/api/theme", { theme }),
   };
