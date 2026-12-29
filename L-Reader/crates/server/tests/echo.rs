@@ -495,3 +495,72 @@ async fn asking_for_a_note_in_words_is_the_note_function() {
     let anns = e.shared.papers.annotations(&e.sha).unwrap();
     assert!(anns.iter().any(|a| a.kind == "note" && a.note == "文法錯誤" && a.page == 2), "{anns:?}");
 }
+
+#[tokio::test]
+async fn import_folder_reuses_import_bytes_skips_invalid_and_deduplicates() {
+    let e = env(false).await;
+    let app = lr_server::router(e.shared.clone());
+    let inbox = e._dir.path().join("shelf-papers");
+    std::fs::create_dir_all(inbox.join("sub")).unwrap();
+
+    // Write 1 existing PDF (already in library via env()), 1 distinct synthetic PDF, 1 broken PDF, 1 txt
+    let pdf1 = lr_core::synth::demo_paper();
+    let mut pdf2 = lr_core::synth::demo_paper();
+    pdf2.extend_from_slice(b"\n% distinct copy\n");
+    std::fs::write(inbox.join("already.pdf"), &pdf1).unwrap();
+    std::fs::write(inbox.join("sub/second.pdf"), &pdf2).unwrap();
+    std::fs::write(inbox.join("corrupt.pdf"), b"not a real pdf").unwrap();
+    std::fs::write(inbox.join("readme.txt"), b"ignored").unwrap();
+
+    let (st, v) = call(
+        &app,
+        "POST",
+        "/api/papers/import-folder",
+        Some(json!({ "folder": inbox.to_string_lossy() })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["imported"], 2);
+    assert_eq!(v["created"], 1, "one was already in the library, one is newly created");
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 1);
+    assert!(v["url"].as_str().unwrap().starts_with("lore-lr://paper/"));
+
+    // Relative path & empty folder are rejected cleanly
+    let (st, _) = call(&app, "POST", "/api/papers/import-folder", Some(json!({ "folder": "relative/dir" })), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let empty = e._dir.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (st, _) = call(&app, "POST", "/api/papers/import-folder", Some(json!({ "folder": empty.to_string_lossy() })), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn isolated_reverse_invoke_never_launches_echo_and_selection_is_readonly() {
+    let e = env(false).await;
+    let app = lr_server::router(e.shared.clone());
+
+    // Isolated server must NOT launch real L-Echo: /api/lore/invoke returns 503 cleanly
+    let (st, v) = call(
+        &app,
+        "POST",
+        "/api/lore/invoke",
+        Some(json!({
+            "doc": e.sha,
+            "title": title(&e),
+            "state": { "page": 1 },
+            "function": "ask",
+            "prompt": "這篇核心貢獻？"
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+
+    // Verify L-Reader web/app.js preserves readonly: true on all selection hand-offs and uses LoreShell.focus.invoke
+    let app_js = std::fs::read_to_string(lr_server::repo_dir().join("web/app.js")).unwrap();
+    assert!(app_js.contains("LoreShell?.focus?.invoke"), "web/app.js must wire LoreShell.focus.invoke");
+    assert!(app_js.contains("readonly: true"), "PDF selections must remain readonly: true");
+    assert!(!app_js.contains("readonly: false"), "PDF selections must never allow rewrites");
+}

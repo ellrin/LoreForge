@@ -1335,6 +1335,16 @@ function sendToEcho(info) {
   try { return window.LoreSelection?.send(); } finally { echoPinned = null; }
 }
 
+/** Explicitly invoke L-Echo for the open paper/page/paragraph via the frozen LoreShell.focus.invoke
+ *  contract (`POST /api/lore/invoke`); selection hand-offs remain strictly `readonly: true`. */
+async function invokeEcho(fn = "ask", prompt) {
+  if (!S.sha) { toast("先開一篇論文"); return { ok: false }; }
+  const opts = { launch: true };
+  if (fn) opts.function = fn;
+  if (prompt) opts.prompt = prompt;
+  return (await window.LoreShell?.focus?.invoke?.(opts)) ?? { ok: false };
+}
+
 // ── selection actions: the toolbar, the shortcuts and the context menu ────
 /** What can be done with a selection; `key` is its shortcut (digits = highlight colours). */
 /** The highlights and notes the selection lies on (their rectangles overlap, same page). */
@@ -2763,6 +2773,7 @@ function chatPane() {
     h("button", { type: "button", "aria-pressed": S.chatScope !== "para" ? "true" : "false", onclick: () => { S.chatScope = "all"; renderSide(); } }, "全部"),
     h("button", { type: "button", "aria-pressed": S.chatScope === "para" ? "true" : "false", disabled: !cur, title: cur ? `p.${cur.page} ${cur.text.slice(0, 40)}…` : "先在「段落」選一段", onclick: () => { S.chatScope = "para"; renderSide(); } }, cur ? `這段（p.${cur.page}）` : "這段"));
   const head = h("div", { class: "pane-head" }, scope, h("span", { style: "flex:1" }),
+    h("button", { type: "button", class: "btn small", id: "actInvokeEcho", title: "開啟 L-Echo 討論這篇論文", onclick: () => invokeEcho("ask") }, h("span", { "data-icon": "spark" }), "問 Echo"),
     S.chat.length ? h("button", { class: "ico small", "aria-label": "清除全部對話", "data-icon": "trash", onclick: async () => { try { await api(`/api/papers/${S.sha}/chat`, { method: "DELETE" }); S.chat = []; renderSide(); } catch (e) { fail(e); } } }) : null);
   const shown = S.chatScope === "para" && cur ? S.chat.filter((m) => m.paragraph === cur.id) : S.chat;
   const msgs = shown.map((m) => h("div", { class: `msg ${m.role}` },
@@ -3359,4 +3370,4 @@ updateLegend();
 route();
 // For checks and the console.
 window.LRHost = { S, h, api, renderSide, refreshExport, jumpTo, repaint: (page) => S.pages.filter((p) => p.rendered && p.sha === S.sha && p.page === page).forEach(drawHighlights) }; // for notes.js (text boxes)
-window.LR = { S, pageText, pageRich, decorate, focusNoun, setZoom };
+window.LR = { S, pageText, pageRich, decorate, focusNoun, setZoom, invokeEcho };
