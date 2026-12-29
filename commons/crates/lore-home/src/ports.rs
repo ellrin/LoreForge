@@ -7,13 +7,18 @@
 //! `LOREFORGE_CACHE` moves the folder (tests).
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 pub const FILE: &str = "ports.json";
+const LOCK_FILE: &str = ".ports.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const LOCK_STALE_SECS: u64 = 15;
 
 /// `<OS cache dir>/LoreForge` (or `LOREFORGE_CACHE`).
 pub fn cache_dir() -> Option<PathBuf> {
@@ -64,16 +69,79 @@ pub fn live_at(path: &Path) -> BTreeMap<String, u16> {
     read_raw(path).into_iter().filter(|(_, (_, pid))| pid_alive(*pid)).map(|(app, (port, _))| (app, port)).collect()
 }
 
+struct PortsLock(PathBuf);
+
+impl Drop for PortsLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    let stamp = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1).and_then(|t| t.parse::<u64>().ok()))
+        .or_else(|| {
+            std::fs::metadata(path)
+                .ok()?
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs())
+        });
+    match stamp {
+        Some(t) => now_secs().saturating_sub(t) > LOCK_STALE_SECS,
+        None => false,
+    }
+}
+
+fn acquire_lock(path: &Path) -> std::io::Result<PortsLock> {
+    let lock_path = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(LOCK_FILE),
+        _ => PathBuf::from(LOCK_FILE),
+    };
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(mut f) => {
+                let _ = write!(f, "{} {}", std::process::id(), now_secs());
+                return Ok(PortsLock(lock_path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if lock_is_stale(&lock_path) {
+                    let _ = std::fs::remove_file(&lock_path);
+                    continue;
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "ports.json lock timeout"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Record `app` on `port` for process `pid`; entries of dead processes are dropped.
 pub fn register_at(path: &Path, app: &str, port: u16, pid: u32) -> std::io::Result<()> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _lock = acquire_lock(path)?;
     let mut all = read_raw(path);
     all.retain(|a, (_, p)| a != app && pid_alive(*p));
     all.insert(app.to_string(), (port, pid));
     let doc: serde_json::Map<String, Value> = all.into_iter().map(|(a, (port, pid))| (a, json!({ "port": port, "pid": pid }))).collect();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("tmp{pid}"));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{pid}-{seq}"));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&Value::Object(doc))?)?;
     std::fs::rename(&tmp, path)
 }
@@ -123,12 +191,16 @@ fn answers(port: u16) -> bool {
     std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(400)).is_ok()
 }
 
-/// Start the app in the background (macOS `open -g -a`).
+fn os_launch_args(name: &str) -> [&str; 5] {
+    ["-g", "-a", name, "--args", "--background"]
+}
+
+/// Start the app in the background (macOS `open -g -a <name> --args --background`).
 fn os_launch(name: &str) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(format!("{name} 沒有開"));
     }
-    let ok = std::process::Command::new("open").args(["-g", "-a", name]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = std::process::Command::new("open").args(os_launch_args(name)).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
     if ok { Ok(()) } else { Err(format!("找不到 {name} App")) }
 }
 
@@ -232,5 +304,44 @@ mod tests {
         assert_eq!(live_at(&f)["sc"], 60000);
         std::fs::write(&f, "not json").unwrap();
         assert!(live_at(&f).is_empty());
+    }
+
+    #[test]
+    fn os_launch_passes_background_args() {
+        assert_eq!(os_launch_args("L-Echo"), ["-g", "-a", "L-Echo", "--args", "--background"]);
+        assert_eq!(os_launch_args("L-Shelf"), ["-g", "-a", "L-Shelf", "--args", "--background"]);
+    }
+
+    #[test]
+    fn concurrent_register_at_preserves_all_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(FILE);
+        let me = std::process::id();
+        let n = 12usize;
+        std::thread::scope(|s| {
+            for i in 0..n {
+                let f = &f;
+                s.spawn(move || {
+                    register_at(f, &format!("app{i}"), 50000 + i as u16, me).unwrap();
+                });
+            }
+        });
+        let live = live_at(&f);
+        assert_eq!(live.len(), n);
+        for i in 0..n {
+            assert_eq!(live.get(&format!("app{i}")).copied(), Some(50000 + i as u16));
+        }
+        assert!(!d.path().join(LOCK_FILE).exists(), "lock file cleaned up");
+    }
+
+    #[test]
+    fn stale_lock_is_recovered() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(FILE);
+        let lock = d.path().join(LOCK_FILE);
+        std::fs::write(&lock, "99999 1").unwrap();
+        register_at(&f, "le", 7899, std::process::id()).unwrap();
+        assert_eq!(live_at(&f).get("le").copied(), Some(7899));
+        assert!(!lock.exists());
     }
 }

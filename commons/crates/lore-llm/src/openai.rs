@@ -314,7 +314,8 @@ impl LlmProvider for OpenAiCompat {
             input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
             output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
         });
-        Ok(LlmResponse { text: self.polish(text), provider: self.id(), sources: vec![], usage })
+        let text = if req.json_schema.is_some() { text } else { self.polish(text) };
+        Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
     }
 
     async fn stream(&self, req: &LlmRequest, on: OnEvent<'_>) -> Result<LlmResponse, LlmError> {
@@ -326,7 +327,7 @@ impl LlmProvider for OpenAiCompat {
         let mut parser = SseParser::new();
         let mut text = String::new();
         let mut finish = Value::Null;
-        let mut relay = Relay::new(self.cfg.zh_tw);
+        let mut relay = Relay::new(self.cfg.zh_tw && req.json_schema.is_none());
         let mut handle = |data: &str, text: &mut String, relay: &mut Relay| {
             if data == "[DONE]" {
                 return;
@@ -503,6 +504,44 @@ mod tests {
         let mut cfg = OpenAiCompatConfig::llama_server(format!("{base}/v1"), "m");
         cfg.zh_tw = true;
         assert_eq!(OpenAiCompat::new(cfg).complete(&LlmRequest::prompt("s", "u")).await.unwrap(), "{\"reason\": \"引用的資料不足\"}");
+    }
+
+    #[cfg(feature = "zhtw")]
+    #[tokio::test]
+    async fn zh_tw_skips_json_schema_responses() {
+        let raw = r#"{"path":"/Users/a/视频/文件夹","tag":"数据"}"#;
+        let sse = format!(
+            "data: {}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"content": raw}}]})
+        );
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(b): Json<Value>| {
+                let sse = sse.clone();
+                async move {
+                    if b.get("stream") == Some(&json!(true)) {
+                        return axum::response::IntoResponse::into_response(sse);
+                    }
+                    axum::response::IntoResponse::into_response(Json(json!({
+                        "choices": [{"message": {"content": raw}, "finish_reason": "stop"}]
+                    })))
+                }
+            }),
+        );
+        let base = serve(app).await;
+        let mut cfg = OpenAiCompatConfig::llama_server(format!("{base}/v1"), "m");
+        cfg.zh_tw = true;
+        let p = OpenAiCompat::new(cfg);
+        let schema = json!({"type":"object","properties":{"path":{"type":"string"},"tag":{"type":"string"}},"required":["path","tag"]});
+        let req = LlmRequest::prompt("s", "u").json(schema);
+        assert_eq!(p.send(&req).await.unwrap().text, raw);
+        let got = std::sync::Mutex::new(Vec::new());
+        let streamed = p.stream(&req, &|e| got.lock().unwrap().push(e)).await.unwrap();
+        assert_eq!(streamed.text, raw);
+        assert_eq!(got.into_inner().unwrap(), vec![StreamEvent::Text { text: raw.into() }]);
+        // plain text (no json_schema) still converts
+        let plain = p.send(&LlmRequest::prompt("s", "u")).await.unwrap().text;
+        assert!(plain.contains("影片") && plain.contains("資料夾") && plain.contains("資料"), "{plain}");
     }
 }
 

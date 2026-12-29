@@ -303,7 +303,7 @@ impl LlmProvider for Codex {
         };
         let (text, usage) = done.map_err(|f| explain(&f.said))?;
         #[cfg(feature = "zhtw")]
-        let text = if self.zh_tw { crate::zhtw::to_taiwan(&text) } else { text };
+        let text = if self.zh_tw && req.json_schema.is_none() { crate::zhtw::to_taiwan(&text) } else { text };
         Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
     }
 }
@@ -496,5 +496,25 @@ printf '{"a":1}' > result.json"#;
         fs::write(&f, r#"{"models":[{"slug":"m-b","display_name":"B","visibility":"list","priority":2},{"slug":"m-x","visibility":"hide"},{"slug":"m-a","visibility":"list","priority":1}]}"#).unwrap();
         let list: Vec<(String, String)> = models(&f).into_iter().map(|m| (m.id, m.label)).collect();
         assert_eq!(list, [("m-a".into(), "m-a".into()), ("m-b".into(), "B".into())]);
+    }
+
+    #[cfg(feature = "zhtw")]
+    #[tokio::test]
+    async fn zh_tw_skips_json_schema_responses() {
+        let d = tempfile::tempdir().unwrap();
+        let raw = r#"{"path":"/Users/a/视频/文件夹","tag":"数据"}"#;
+        let mode = format!("printf '%s' '{raw}' > result.json");
+        let mut p = Codex::new(fake(d.path(), &mode), None);
+        p.zh_tw = true;
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "tag": { "type": "string" } },
+            "required": ["path", "tag"],
+            "additionalProperties": false
+        });
+        let structured = p.send(&LlmRequest::prompt("s", "u").json(schema)).await.unwrap();
+        assert_eq!(structured.text, raw);
+        let plain = p.send(&LlmRequest::prompt("s", "u")).await.unwrap();
+        assert!(plain.text.contains("影片") && plain.text.contains("資料夾") && plain.text.contains("資料"), "{}", plain.text);
     }
 }

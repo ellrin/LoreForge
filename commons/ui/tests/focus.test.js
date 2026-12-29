@@ -11,11 +11,15 @@ const src = fs.readFileSync(path.join(__dirname, "..", "focus.js"), "utf8");
 function page() {
   const on = { window: {}, document: {} };
   const add = (k) => (t, f) => (on[k][t] ??= []).push(f);
-  const st = { focused: true, t: 1000, visible: "visible", sources: [], beats: [] };
+  const st = { focused: true, t: 1000, visible: "visible", sources: [], beats: [], nextRes: null };
   const document = { addEventListener: add("document"), hasFocus: () => st.focused, get visibilityState() { return st.visible; } };
   const window = { addEventListener: add("window") };
   const posts = [];
-  const fetch = async (url, o) => { posts.push({ url, ...JSON.parse(o.body) }); return { ok: true }; };
+  const fetch = async (url, o) => {
+    posts.push({ url, ...JSON.parse(o.body) });
+    if (st.nextRes) { const r = st.nextRes; st.nextRes = null; return typeof r === "function" ? r() : r; }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
   class EventSource {
     constructor(url) { this.url = url; this.on = {}; st.sources.push(this); }
     addEventListener(t, f) { this.on[t] = f; }
@@ -151,6 +155,33 @@ const flush = () => new Promise((r) => setImmediate(r));
     const p = page();
     p.f.set({ acts: {} }); p.f.start("lp"); p.f.set({ doc: () => null });
     assert.equal(p.st.sources.length, 0);
+  }
+  // invoke_sends_doc_area_and_options
+  {
+    const p = page();
+    p.f.set({
+      doc: () => ({ doc: "paper-1", title: "Title", state: { page: 4 } }),
+      area: () => ({ clear: { left: 0, top: 0, width: 700, height: 500 }, room: { left: 700, top: 0, width: 300, height: 500 } }),
+    });
+    p.st.nextRes = { ok: true, status: 200, json: async () => ({ ok: true, accepted: true }) };
+    const r = await p.f.invoke({ function: "ask", prompt: "解釋這段" });
+    assert.deepEqual({ ...r }, { ok: true, accepted: true });
+    assert.deepEqual(JSON.parse(JSON.stringify(p.posts.at(-1))), {
+      url: "/api/lore/invoke",
+      doc: "paper-1",
+      title: "Title",
+      state: { page: 4 },
+      launch: true,
+      clear: { x: 0, y: 0, w: 700, h: 500 },
+      room: { x: 700, y: 0, w: 300, h: 500 },
+      function: "ask",
+      prompt: "解釋這段",
+    });
+    // launch: false and 503 error response
+    p.st.nextRes = { ok: false, status: 503, json: async () => ({ error: "L-Echo 沒有開" }) };
+    const err = await p.f.invoke({ launch: false, quiet: true });
+    assert.equal(p.posts.at(-1).launch, false);
+    assert.deepEqual({ ...err }, { ok: false, status: 503, error: "L-Echo 沒有開" });
   }
   console.log("focus.test.js: ok");
 })().catch((e) => { console.error(e); process.exit(1); });

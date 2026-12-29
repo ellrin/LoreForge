@@ -186,6 +186,13 @@ fn only_loreforge_and_local_links_open() {
         "lore-kb://node/12",
         "lore-ch://project/p_01J",
         "lore-lc://meeting/m0sample",
+        "lore-crs://district/d1",
+        "lore-lb://study/s1",
+        "lore-ct://",
+        "lore-le://",
+        "lore-le://invoke",
+        "lore-ls://",
+        "lore-ls://search?q=demo",
         "lore-kb://",
         "http://127.0.0.1",
         "http://127.0.0.1/",
@@ -236,12 +243,24 @@ async fn links_go_to_the_opener_only_when_allowed() {
     // 做成簡報 only needs L-Slide's server: started behind, never over the page
     let (st, _) = call(&app, "POST", "/api/links/open", Some(json!({ "url": "lore-sc://", "background": true }))).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(&app, "POST", "/api/links/open", Some(json!({ "url": "lore-le://", "background": true }))).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(&app, "POST", "/api/links/open", Some(json!({ "url": "lore-ls://", "background": true }))).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
     let (st, v) = call(&app, "POST", "/api/links/open", Some(json!({ "url": "https://example.com" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(v["error"].is_string());
     let (st, _) = call(&app, "POST", "/api/links/open", Some(json!({}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(*seen.lock().unwrap(), vec!["lore-lr://paper/abc?page=3".to_string(), "background lore-sc://".to_string()]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            "lore-lr://paper/abc?page=3".to_string(),
+            "background lore-sc://".to_string(),
+            "background lore-le://".to_string(),
+            "background lore-ls://".to_string(),
+        ]
+    );
     shared::uninstall();
 }
 

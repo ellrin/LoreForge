@@ -19,12 +19,13 @@
 //! | method | path | who | what |
 //! |---|---|---|---|
 //! | POST | /api/lore/focus | the app's page | `{doc, title, state, clear?, room?}` (`clear` = the main area L-Echo must not cover, `room` = where it may sit; screen rectangles) → `{ok, echo}` (`echo: false` = L-Echo is not running; never an error) |
+//! | POST | /api/lore/invoke | the app's page | [`InvokeRequest`] (`{doc, title, state, function?, prompt?, clear?, room?, launch?}`, `launch` defaults to `true`) → launches L-Echo when needed and forwards [`InvokeForward`] to L-Echo `POST /api/invoke`; 503 when L-Echo is not reached |
 //! | GET | /api/lore/focus/events | the app's page | server-sent events: `act` = `{function}` (L-Echo asked the page to start a mode) |
 //! | POST | /api/lore/brief | L-Echo | a [`BriefRequest`] → a [`Brief`]; the host's status and `{error}` otherwise |
 //! | POST | /api/lore/turn | L-Echo | a [`TurnDone`] → `{ok}` (the app keeps the turn) |
 //! | POST | /api/lore/act | L-Echo | an [`Act`] → `{ok}`; 409 when no page is listening |
 //!
-//! On L-Echo: `POST /api/focus` takes the [`FocusReport`]. Everything stays on 127.0.0.1.
+//! On L-Echo: `POST /api/focus` takes the [`FocusReport`]; `POST /api/invoke` takes [`InvokeForward`]. Everything stays on 127.0.0.1.
 //!
 //! An app mounts it with one line:
 //! `.merge(lore_shell::focus::router(Focus::new("lr", "L-Reader").with_host(host)))`.
@@ -124,6 +125,88 @@ pub struct FocusReport {
     /// Where L-Echo's window may sit instead (the app's side panel).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<Area>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The app's page asks L-Echo to come up and run a function or prompt (`POST /api/lore/invoke`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvokeRequest {
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub state: Value,
+    /// Optional function id from this app's `Host::functions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    /// Optional prompt or question to send directly to L-Echo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// The app's main area (what he reads or edits): L-Echo's window never covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<Area>,
+    /// Where L-Echo's window may sit instead (the app's side panel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Area>,
+    /// Launch L-Echo in the background when it is not running (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub launch: bool,
+}
+
+/// What L-Echo is handed when an app explicitly invokes it (`POST /api/invoke` on L-Echo).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvokeForward {
+    /// The app's short name (ports.json).
+    pub app: String,
+    /// Where the app's server answers (else ports.json `app`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// The app's name as the author reads it (`L-Reader`).
+    pub name: String,
+    /// The open document (the app's own id); empty = none open.
+    #[serde(default)]
+    pub doc: String,
+    /// Its title as the author reads it.
+    #[serde(default)]
+    pub title: String,
+    /// Where he is in it (the app's own shape); passed back in a [`BriefRequest`].
+    #[serde(default)]
+    pub state: Value,
+    #[serde(default)]
+    pub functions: Vec<Function>,
+    /// Optional function id the app asks L-Echo to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    /// Optional prompt or question for L-Echo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// The app's main area (what he reads or edits): L-Echo's window never covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<Area>,
+    /// Where L-Echo's window may sit instead (the app's side panel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Area>,
+}
+
+impl InvokeForward {
+    /// The focus snapshot carried by this invocation (for L-Echo to update its active app).
+    pub fn to_focus_report(&self) -> FocusReport {
+        FocusReport {
+            app: self.app.clone(),
+            port: self.port,
+            name: self.name.clone(),
+            doc: self.doc.clone(),
+            title: self.title.clone(),
+            state: self.state.clone(),
+            functions: self.functions.clone(),
+            clear: self.clear,
+            room: self.room,
+        }
+    }
 }
 
 /// The selected text a turn is about.
@@ -235,6 +318,8 @@ pub trait Host: Send + Sync + 'static {
 
 /// L-Echo's port when it is running (never launched).
 pub type Echo = Arc<dyn Fn() -> Option<u16> + Send + Sync>;
+/// L-Echo's port for `POST /api/lore/invoke`: `true` = launch when needed (blocking), `false` = only a running one.
+pub type InvokeEcho = Arc<dyn Fn(bool) -> Result<u16, String> + Send + Sync>;
 
 /// The app side.
 #[derive(Clone)]
@@ -243,6 +328,7 @@ pub struct Focus {
     pub(crate) name: String,
     pub(crate) host: Option<Arc<dyn Host>>,
     pub(crate) echo: Echo,
+    pub(crate) invoke_echo: InvokeEcho,
     pub(crate) acts: tokio::sync::broadcast::Sender<Act>,
 }
 
@@ -250,7 +336,14 @@ impl Focus {
     /// `app` = the short name in ports.json, `name` = what the author reads; L-Echo is the real one.
     pub fn new(app: &str, name: &str) -> Focus {
         let echo: Echo = Arc::new(|| crate::findfile::live(crate::findfile::ECHO));
-        Focus { app: app.into(), name: name.into(), host: None, echo, acts: tokio::sync::broadcast::channel(8).0 }
+        let invoke_echo: InvokeEcho = Arc::new(|launch: bool| {
+            if launch {
+                lore_home::ports::ensure(crate::findfile::ECHO, None)
+            } else {
+                crate::findfile::live(crate::findfile::ECHO).ok_or_else(|| "L-Echo 沒有開".to_string())
+            }
+        });
+        Focus { app: app.into(), name: name.into(), host: None, echo, invoke_echo, acts: tokio::sync::broadcast::channel(8).0 }
     }
 
     /// What this app offers.
@@ -259,9 +352,17 @@ impl Focus {
         self
     }
 
-    /// Find L-Echo some other way (tests; `|| None` = isolated).
+    /// Find L-Echo some other way (tests; `|| None` = isolated, never launches L-Echo on invoke either).
     pub fn with_echo(mut self, echo: Echo) -> Focus {
+        let fallback = echo.clone();
         self.echo = echo;
+        self.invoke_echo = Arc::new(move |_launch: bool| fallback().ok_or_else(|| "L-Echo 沒有開".to_string()));
+        self
+    }
+
+    /// Find or launch L-Echo for `POST /api/lore/invoke` some other way (tests).
+    pub fn with_invoke_echo(mut self, invoke_echo: InvokeEcho) -> Focus {
+        self.invoke_echo = invoke_echo;
         self
     }
 }
@@ -294,9 +395,8 @@ fn clip(s: &mut String, max: usize) {
     }
 }
 
-/// The report for a page's `{doc, title, state}`: functions cut to [`MAX_FUNCTIONS`], one `typed`.
-fn report(f: &Focus, port: Option<u16>, b: FocusBody) -> FocusReport {
-    let mut functions = f.host.as_ref().map(|h| h.functions(&b.doc, &b.state)).unwrap_or_default();
+fn functions_for(f: &Focus, doc: &str, state: &Value) -> Vec<Function> {
+    let mut functions = f.host.as_ref().map(|h| h.functions(doc, state)).unwrap_or_default();
     functions.truncate(MAX_FUNCTIONS);
     let mut seen = false;
     for func in &mut functions {
@@ -305,16 +405,41 @@ fn report(f: &Focus, port: Option<u16>, b: FocusBody) -> FocusReport {
         }
         seen |= func.typed;
     }
+    functions
+}
+
+/// The report for a page's `{doc, title, state}`: functions cut to [`MAX_FUNCTIONS`], one `typed`.
+fn report(f: &Focus, port: Option<u16>, b: FocusBody) -> FocusReport {
+    let functions = functions_for(f, &b.doc, &b.state);
     FocusReport { app: f.app.clone(), port, name: f.name.clone(), doc: b.doc, title: b.title, state: b.state, functions, clear: b.clear, room: b.room }
 }
 
-/// The five routes above, for any app state.
+fn invoke_forward(f: &Focus, port: Option<u16>, b: InvokeRequest) -> InvokeForward {
+    let functions = functions_for(f, &b.doc, &b.state);
+    let function = b.function.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let prompt = b.prompt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    InvokeForward {
+        app: f.app.clone(),
+        port,
+        name: f.name.clone(),
+        doc: b.doc,
+        title: b.title,
+        state: b.state,
+        functions,
+        function,
+        prompt,
+        clear: b.clear,
+        room: b.room,
+    }
+}
+
+/// The six routes above, for any app state.
 pub fn router<S: Clone + Send + Sync + 'static>(focus: Focus) -> axum::Router<S> {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use serde_json::json;
-    let (f1, f2, f3, f4, f5) = (focus.clone(), focus.clone(), focus.clone(), focus.clone(), focus);
+    let (f1, f2, f3, f4, f5, f6) = (focus.clone(), focus.clone(), focus.clone(), focus.clone(), focus.clone(), focus);
     axum::Router::new()
         .route(
             "/api/lore/focus",
@@ -331,6 +456,48 @@ pub fn router<S: Clone + Send + Sync + 'static>(focus: Focus) -> axum::Router<S>
                     let r = report(&f, crate::findfile::port_of(&headers), b);
                     let reached = tokio::task::spawn_blocking(move || crate::findfile::post_json(port, "/api/focus", &json!(r)).is_ok()).await.unwrap_or(false);
                     axum::Json(json!({ "ok": true, "echo": reached })).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/lore/invoke",
+            post(move |headers: axum::http::HeaderMap, axum::Json(b): axum::Json<InvokeRequest>| {
+                let f = f6.clone();
+                async move {
+                    if b.doc.chars().count() > 1_000 || b.title.chars().count() > 1_000 {
+                        return crate::findfile::fail(400, "內容太長");
+                    }
+                    if b.state.to_string().len() > 4_000 {
+                        return crate::findfile::fail(400, "狀態太長");
+                    }
+                    if b.function.as_deref().is_some_and(|s| s.chars().count() > 128) {
+                        return crate::findfile::fail(400, "功能名稱太長");
+                    }
+                    if b.prompt.as_deref().is_some_and(|s| s.chars().count() > MAX_BRIEF) {
+                        return crate::findfile::fail(400, "提示太長");
+                    }
+                    let launch = b.launch;
+                    let invoke_echo = f.invoke_echo.clone();
+                    let fwd = invoke_forward(&f, crate::findfile::port_of(&headers), b);
+                    let res = tokio::task::spawn_blocking(move || {
+                        let port = invoke_echo(launch).map_err(|e| (503u16, e))?;
+                        crate::findfile::post_json(port, "/api/invoke", &json!(fwd)).map_err(|(code, e)| {
+                            if code == 0 {
+                                (503u16, if e.is_empty() { "L-Echo 沒有回應".to_string() } else { e })
+                            } else if (400..600).contains(&code) {
+                                (code, e)
+                            } else {
+                                (502u16, e)
+                            }
+                        })
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err((500, e.to_string())));
+                    match res {
+                        Ok(v) if v.is_object() => axum::Json(v).into_response(),
+                        Ok(_) => axum::Json(json!({ "ok": true })).into_response(),
+                        Err((code, msg)) => crate::findfile::fail(code, &msg),
+                    }
                 }
             }),
         )
@@ -476,20 +643,32 @@ mod tests {
         }
     }
 
-    /// A fake L-Echo on a free port; it records what `/api/focus` is handed.
+    /// A fake L-Echo on a free port; it records what `/api/focus` and `/api/invoke` are handed.
     async fn fake_echo(status: u16) -> (u16, Arc<Mutex<Vec<Value>>>) {
         let got: Arc<Mutex<Vec<Value>>> = Arc::default();
-        let g = got.clone();
-        let echo: axum::Router = axum::Router::new().route(
-            "/api/focus",
-            axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
-                let g = g.clone();
-                async move {
-                    g.lock().unwrap().push(v);
-                    (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "ok": true })))
-                }
-            }),
-        );
+        let g1 = got.clone();
+        let g2 = got.clone();
+        let echo: axum::Router = axum::Router::new()
+            .route(
+                "/api/focus",
+                axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
+                    let g = g1.clone();
+                    async move {
+                        g.lock().unwrap().push(v);
+                        (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "ok": true })))
+                    }
+                }),
+            )
+            .route(
+                "/api/invoke",
+                axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
+                    let g = g2.clone();
+                    async move {
+                        g.lock().unwrap().push(v);
+                        (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "ok": true, "accepted": true })))
+                    }
+                }),
+            );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, echo).await.unwrap() });
@@ -680,5 +859,76 @@ mod tests {
         let report = FocusReport { app: "lr".into(), port: Some(port), name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![], clear: None, room: None };
         let r = tokio::task::spawn_blocking(move || send_act(&report, &Act { function: "x".into() })).await.unwrap();
         assert_eq!(r, Err((409, "頁面沒有在聽".to_string())));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invoke_forwards_to_echo_and_returns_response() {
+        let (port, got) = fake_echo(200).await;
+        let (f, _) = focus_with(Fake { functions: vec![func("ask", true), func("review", true)], ..Default::default() }, Some(port));
+        let app: axum::Router = router(f);
+        let (c, v) = call(
+            &app,
+            "/api/lore/invoke",
+            json!({
+                "doc": "paper-1",
+                "title": "My Paper",
+                "state": { "page": 2 },
+                "function": " review ",
+                "prompt": " 幫我檢查摘要 ",
+                "clear": { "x": 0.0, "y": 0.0, "w": 800.0, "h": 600.0 },
+                "room": { "x": 800.0, "y": 0.0, "w": 320.0, "h": 600.0 }
+            }),
+        )
+        .await;
+        assert_eq!((c, v), (200, json!({ "ok": true, "accepted": true })));
+        let fwd: InvokeForward = serde_json::from_value(got.lock().unwrap()[0].clone()).unwrap();
+        assert_eq!((fwd.app.as_str(), fwd.name.as_str(), fwd.port, fwd.doc.as_str(), fwd.title.as_str()), ("lr", "L-Reader", Some(7878), "paper-1", "My Paper"));
+        assert_eq!(fwd.state, json!({ "page": 2 }));
+        assert_eq!(fwd.function.as_deref(), Some("review"));
+        assert_eq!(fwd.prompt.as_deref(), Some("幫我檢查摘要"));
+        assert_eq!(fwd.functions.len(), 2);
+        assert!(fwd.functions[0].typed && !fwd.functions[1].typed, "only first typed kept");
+        let rep = fwd.to_focus_report();
+        assert_eq!((rep.app.as_str(), rep.doc.as_str(), rep.functions.len()), ("lr", "paper-1", 2));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invoke_without_echo_is_503_in_isolated_mode() {
+        // with_echo(|| None) must never launch L-Echo even when launch defaults to true
+        let (f, _) = focus_with(Fake::default(), None);
+        let (c, v) = call(&router::<()>(f), "/api/lore/invoke", json!({ "doc": "d", "prompt": "hi" })).await;
+        assert_eq!((c, v["error"].as_str()), (503, Some("L-Echo 沒有開")));
+        // unreachable port → 503
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (f, _) = focus_with(Fake::default(), Some(dead));
+        let (c, v) = call(&router::<()>(f), "/api/lore/invoke", json!({ "doc": "d" })).await;
+        assert_eq!(c, 503);
+        assert!(v["error"].is_string());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invoke_launch_flag_passed_to_resolver_and_defaults_true() {
+        let (port, _) = fake_echo(200).await;
+        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let s = seen.clone();
+        let f = Focus::new("lr", "L-Reader").with_invoke_echo(Arc::new(move |launch| {
+            s.lock().unwrap().push(launch);
+            Ok(port)
+        }));
+        let app: axum::Router = router(f);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "doc": "d" })).await.0, 200);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "doc": "d", "launch": false })).await.0, 200);
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+    }
+
+    #[tokio::test]
+    async fn invoke_limits() {
+        let (f, _) = focus_with(Fake::default(), None);
+        let app: axum::Router = router(f);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "doc": "字".repeat(1_001) })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "title": "字".repeat(1_001) })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "state": { "x": "a".repeat(4_000) } })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "function": "a".repeat(129) })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/invoke", json!({ "prompt": "字".repeat(MAX_BRIEF + 1) })).await.0, 400);
     }
 }

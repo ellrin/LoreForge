@@ -1376,9 +1376,15 @@
   // mount() starts it for every app but L-Echo itself; an app that never calls focus() only says it is in front.
   // (commons/ui/focus.js does it; opts given before it has loaded are kept)
   let focusOpts = null;
+  let focusReady = null;
   const focus = (o) => { focusOpts = o; window.LoreFocus?.set(o); };
   focus.get = () => focusOpts;
   focus.now = () => window.LoreFocus?.now();
+  focus.invoke = async (o) => {
+    if (!window.LoreFocus && focusReady) await focusReady;
+    if (!window.LoreFocus?.invoke) throw new Error("LoreFocus 尚未載入");
+    return window.LoreFocus.invoke(o);
+  };
   function startFocus(app) {
     const go = () => { if (focusOpts) window.LoreFocus.set(focusOpts); window.LoreFocus.start(app); };
     if (window.LoreFocus) { go(); return; }
@@ -1386,7 +1392,10 @@
     const el = document.createElement("script");
     el.src = "/focus.js";
     el.dataset.loreFocus = "1";
-    el.onload = go;
+    focusReady = new Promise((resolve) => {
+      el.onload = () => { go(); resolve(); };
+      el.onerror = () => resolve();
+    });
     document.head.appendChild(el);
   }
 
@@ -1442,6 +1451,9 @@
     lb: (p) => (p.study ? [`study/${enc(p.study)}${p.exp ? `/exp/${enc(p.exp)}` : ""}`, `/?study=${enc(p.study)}${p.exp ? `&exp=${enc(p.exp)}` : ""}`] : ["", "/"]),
     ch: (p) => (p.project ? [`project/${enc(p.project)}`, `/?p=${enc(p.project)}`] : ["", "/"]),
     lc: (p) => (p.meeting ? [`meeting/${enc(p.meeting)}`, `/?meeting=${enc(p.meeting)}`] : ["", "/"]),
+    le: () => ["", "/"],
+    ls: (p) => (p.path ? [`open?path=${enc(p.path)}`, `/?path=${enc(p.path)}`] : p.q ? [`search?q=${enc(p.q)}`, `/?q=${enc(p.q)}`] : ["", "/"]),
+    ct: () => ["", "/"],
   };
   function url(app, params = {}) {
     const f = FORMS[app];

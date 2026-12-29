@@ -11,6 +11,7 @@
 //     onTurn: () => {…},                    // optional: the window is in front again
 //   });                                     // before or after start, again later: the newest wins
 //   LoreFocus.now();                  // the document or the place in it changed: tell L-Echo now
+//   LoreFocus.invoke({ function?, prompt?, launch? }); // reverse-invoke L-Echo (POST /api/lore/invoke)
 // Reports go out on: start while focused, the window's focus, becoming visible while focused, a press
 // or key (at most one per second unless the payload changed), now(), and a 5 s heartbeat while in
 // front (so an L-Echo opened later learns it). Silent: errors are swallowed, nothing is shown.
@@ -94,6 +95,43 @@ window.LoreFocus = (() => {
     if (started && front()) report();   // not in front: the next focus event reports anyway
   }
 
+  /** Explicitly invoke L-Echo from this app (POST /api/lore/invoke) with current doc/title/state/area
+   *  plus optional { function, prompt, launch } (launch defaults to true). */
+  async function invoke(o = {}) {
+    const req = o && typeof o === "object" ? o : {};
+    const base = payload();
+    const body = {
+      doc: req.doc !== undefined ? req.doc : base.doc,
+      title: req.title !== undefined ? req.title : base.title,
+      state: req.state !== undefined ? req.state : base.state,
+      launch: req.launch ?? true,
+    };
+    const clear = req.clear !== undefined ? req.clear : base.clear;
+    const room = req.room !== undefined ? req.room : base.room;
+    if (clear) body.clear = clear;
+    if (room) body.room = room;
+    if (req.function != null && String(req.function).trim()) body.function = String(req.function).trim();
+    if (req.prompt != null && String(req.prompt).trim()) body.prompt = String(req.prompt).trim();
+    try {
+      const r = await fetch("/api/lore/invoke", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const v = typeof r?.json === "function" ? await r.json().catch(() => ({})) : {};
+      if (!r?.ok) {
+        const error = v?.error ?? `HTTP ${r?.status ?? 0}`;
+        if (!req.quiet) window.LoreShell?.toast?.(error, { err: true });
+        return { ok: false, status: r?.status ?? 0, error };
+      }
+      return v && typeof v === "object" ? { ok: true, ...v } : { ok: true };
+    } catch (e) {
+      const error = String(e?.message || e || "無法連線");
+      if (!req.quiet) window.LoreShell?.toast?.(error, { err: true });
+      return { ok: false, status: 0, error };
+    }
+  }
+
   function start(app) {
     if (app === "le" || started) return;
     started = true;
@@ -117,5 +155,5 @@ window.LoreFocus = (() => {
     if (front()) report();
   }
 
-  return { start, set, get, now };
+  return { start, set, get, now, invoke };
 })();

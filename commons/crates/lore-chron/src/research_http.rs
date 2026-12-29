@@ -49,6 +49,7 @@ impl From<Error> for Fail {
         let code = match &e {
             Error::NotFound(_) => StatusCode::NOT_FOUND,
             Error::Invalid(_) => StatusCode::BAD_REQUEST,
+            Error::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Fail(code, e.to_string())
@@ -275,5 +276,20 @@ mod tests {
         let app: Router = router(At::dir(d.path()));
         let (st, v) = call(&app, "GET", "/api/research/..%2F..", Value::Null).await;
         assert_eq!((st, v["error"].is_string()), (StatusCode::BAD_REQUEST, true), "{v}");
+    }
+
+    #[tokio::test]
+    async fn lock_timeout_maps_to_service_unavailable() {
+        let fail = Fail::from(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "資料夾正被另一個程式寫入，請稍後再試",
+        )));
+        assert_eq!(fail.0, StatusCode::SERVICE_UNAVAILABLE);
+        let res = fail.into_response();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["error"], "資料夾正被另一個程式寫入，請稍後再試");
+        let other = Fail::from(Error::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")));
+        assert_eq!(other.0, StatusCode::INTERNAL_SERVER_ERROR);
     }
 }
