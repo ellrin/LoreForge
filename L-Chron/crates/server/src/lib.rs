@@ -19,6 +19,7 @@ use lore_chron::lore::{LocalLore, LoreRead};
 use lore_chron::store::Store;
 
 pub mod api;
+pub mod echo;
 pub mod llm;
 pub mod rounds;
 pub mod reminders;
@@ -314,7 +315,8 @@ pub fn router(shared: Shared) -> Router {
         .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache")))
         .service(tower_http::services::ServeDir::new(&shared.web).append_index_html_on_directories(true));
     let (api, _) = api_routes();
-    let mut focus = lore_shell::focus::Focus::new("ch", "L-Chron");
+    let mut focus = lore_shell::focus::Focus::new("ch", "L-Chron")
+        .with_host(echo::ChronEchoHost::new(shared.clone()));
     if shared.isolated {
         focus = focus.with_echo(Arc::new(|| None));
     }

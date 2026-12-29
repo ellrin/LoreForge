@@ -955,7 +955,23 @@
   const first = S.projects[0] && S.projects[0].project.id;
   LoreShell.focus({
     area: () => ({ clear: $(".ov-left"), room: $(".ov-right") }),
-    doc: () => ({ doc: S.pid || "", title: "", state: { view: S.view } }),
+    doc: () => {
+      const cur = S.pid ? S.projects.find((x) => x.project.id === S.pid)?.project : null;
+      const selected = !S.pid ? ($(".ov-destination")?.value || ChronOverview.view.selected || "") : "";
+      const state = { view: S.view };
+      if (selected) state.selected = selected;
+      return {
+        doc: S.pid || "",
+        title: cur ? cur.name : (S.view === "overview" ? "進度總覽" : ""),
+        state,
+      };
+    },
+    onTurn: () => {
+      if (ChronApi.isDemo()) return;
+      if (document.querySelector("dialog[open]") || $("#projMenu:not([hidden])")) return;
+      if ($("#qin")?.value || $("#qprev")?.children.length) return;
+      reloadProjects();
+    },
   });
   if (qs.has("p") || qs.has("view")) await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
   else await select(null, "overview");
