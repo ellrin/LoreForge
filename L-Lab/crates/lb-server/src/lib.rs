@@ -29,7 +29,9 @@ mod research;
 mod results;
 mod sources;
 pub mod term;
+pub mod uploads;
 use sources::{EchoDraftState, LabEchoHost};
+pub use uploads::PICK_LOCAL_DIALOG;
 
 pub const APP_ID: &str = "lb";
 pub const SERVICE: &str = "LoreLab";
@@ -58,6 +60,7 @@ pub struct AppState {
     pub terminals: Mutex<BTreeMap<String, TerminalEntry>>,
     pub echo_draft: Mutex<EchoDraftState>,
     pub terms: term::Terms,
+    pub uploads: uploads::UploadQueue,
 }
 
 pub type Shared = Arc<AppState>;
@@ -112,6 +115,7 @@ pub fn live_state(
     local_dir: PathBuf,
     web: PathBuf,
 ) -> Result<Shared, lb_core::StoreError> {
+    let uploads = uploads::UploadQueue::open(local_dir.clone());
     let store = LabStore::open(data_dir, local_dir)?;
     let _ = store.ensure_local_mac_host();
     let chron_dir = home
@@ -132,6 +136,7 @@ pub fn live_state(
         terminals: Mutex::new(BTreeMap::new()),
         echo_draft: Mutex::new(EchoDraftState::default()),
         terms: Default::default(),
+        uploads,
     }))
 }
 
@@ -142,6 +147,7 @@ pub fn mock_state(
     web: PathBuf,
     chron_dir: Option<PathBuf>,
 ) -> Result<Shared, lb_core::StoreError> {
+    let uploads = uploads::UploadQueue::open(local_dir.clone());
     let store = LabStore::open(data_dir, local_dir)?;
     seed_demo_store(&store)?;
     let mut terms = BTreeMap::new();
@@ -173,6 +179,7 @@ pub fn mock_state(
         terminals: Mutex::new(terms),
         echo_draft: Mutex::new(EchoDraftState::default()),
         terms: Default::default(),
+        uploads,
     }))
 }
 
@@ -287,11 +294,12 @@ pub fn router(shared: Shared) -> Router {
         engines.install_routing = false;
     }
 
+    uploads::ensure_ticker(shared.clone());
     let at = shared.chron_dir.as_ref().map_or_else(lore_chron::research_http::At::none, lore_chron::research_http::At::dir);
     shell_files(api)
         .merge(lore_chron::research_http::router(at.clone()))
         .merge(research::routes().layer(axum::Extension(at)))
-        .merge(chat::routes().merge(clis::routes()).merge(term::routes()).layer(axum::middleware::from_fn(cors::own_page)))
+        .merge(chat::routes().merge(clis::routes()).merge(term::routes()).merge(uploads::routes()).layer(axum::middleware::from_fn(cors::own_page)))
         .merge(council::routes())
         .merge(results::routes())
         .merge(theme)

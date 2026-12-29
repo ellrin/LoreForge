@@ -4,7 +4,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, DragDropEvent, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 
 #[derive(Default)]
 struct Links {
@@ -104,6 +106,17 @@ fn main() {
                 lb_server::live_state(Some(home), data, local, web)?
             };
 
+            let dlg = app.handle().clone();
+            let _ = lb_server::PICK_LOCAL_DIALOG.set(std::sync::Arc::new(move |kind: &str| {
+                use tauri_plugin_dialog::DialogExt;
+                let d = dlg.dialog().file();
+                let picked: Vec<tauri_plugin_dialog::FilePath> = match kind {
+                    "folder" => d.blocking_pick_folders().unwrap_or_default(),
+                    _ => d.blocking_pick_files().unwrap_or_default(),
+                };
+                picked.into_iter().filter_map(|p| p.into_path().ok()).collect()
+            }));
+
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -124,11 +137,53 @@ fn main() {
             let addr = rx.recv()??;
 
             let url = url::Url::parse(&format!("http://{addr}/"))?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Lab")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(920.0, 620.0)
                 .build()?;
+
+            // Forward native OS file drag-and-drop to the WebView as lightweight DOM CustomEvents
+            // carrying exact filesystem paths (zero browser FileReader memory overhead).
+            let drag_handle = app.handle().clone();
+            window.on_window_event(move |event| {
+                let WindowEvent::DragDrop(ev) = event else {
+                    return;
+                };
+                let Some(w) = drag_handle.get_webview_window("main") else {
+                    return;
+                };
+                let scale = w.scale_factor().unwrap_or(1.0).max(0.5);
+                let script = match ev {
+                    DragDropEvent::Enter { paths, position } => {
+                        lb_server::uploads::drag_event_script(
+                            "enter",
+                            paths,
+                            position.x / scale,
+                            position.y / scale,
+                        )
+                    }
+                    DragDropEvent::Over { position } => lb_server::uploads::drag_event_script(
+                        "over",
+                        &[],
+                        position.x / scale,
+                        position.y / scale,
+                    ),
+                    DragDropEvent::Leave => {
+                        lb_server::uploads::drag_event_script("leave", &[], 0.0, 0.0)
+                    }
+                    DragDropEvent::Drop { paths, position } => {
+                        lb_server::uploads::drag_event_script(
+                            "drop",
+                            paths,
+                            position.x / scale,
+                            position.y / scale,
+                        )
+                    }
+                    _ => return,
+                };
+                let _ = w.eval(&script);
+            });
 
             *app.state::<Links>().addr.lock().unwrap() = Some(addr);
             let pending: Vec<url::Url> =
