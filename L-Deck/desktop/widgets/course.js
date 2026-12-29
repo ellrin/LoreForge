@@ -1,6 +1,6 @@
 // L-Course：今天這一步（點了直接到那裡）、幾個概念要複習、最多一篇新論文。
-// 資料來自 L-Course 的 /api/world；沒開時只留一顆開啟鍵。
-import { h, injectCSS } from '../core/util.js';
+// 資料來自 L-Course 的 /api/world（透過 `lorePorts` 動態找 port，預設 dev 退回 7910）；沒開時只留一顆開啟鍵。
+import { h, injectCSS, lorePortResolver } from '../core/util.js';
 
 injectCSS('course', `
 :where(.lcrs) { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 0; overflow: hidden; }
@@ -16,13 +16,15 @@ export default {
   tag: 'CRS',
   defaultSize: { w: 360, h: 170 },
   minSize: { w: 220, h: 110 },
-  defaultConfig: { baseUrl: 'http://127.0.0.1:7910', pollSec: 60 },
+  defaultConfig: { pollSec: 60 },
 
   mount(body, ctx) {
     const cfg = ctx.config;
-    const baseUrl = cfg.baseUrl || 'http://127.0.0.1:7910';
+    const ports = lorePortResolver(ctx, 'crs', 7910, cfg.baseUrl);
     const root = h('div.lcrs');
     body.append(root);
+
+    let offline = false;
 
     const go = (link) => () => ctx.call('open', link).catch(() => {});
 
@@ -39,11 +41,30 @@ export default {
       ctx.refreshHits?.();
     }
 
+    async function fetchWorld(url) {
+      const res = await fetch(`${url}/api/world`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('bad status');
+      return (await res.json()).summary;
+    }
+
     async function load() {
+      const url = await ports.resolve(offline);
       try {
-        const res = await fetch(`${baseUrl}/api/world`, { cache: 'no-store' });
-        render(res.ok ? (await res.json()).summary : null);
+        const summary = await fetchWorld(url);
+        offline = false;
+        render(summary);
       } catch {
+        const next = await ports.resolve(true);
+        if (next !== url) {
+          try {
+            const summary = await fetchWorld(next);
+            offline = false;
+            render(summary);
+            return;
+          } catch { /* fall through */ }
+        }
+        ports.invalidate();
+        offline = true;
         render(null);
       }
     }

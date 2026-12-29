@@ -525,6 +525,41 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             .sorted()
     }
 
+    // MARK: LoreForge 動態 port 探索（~/Library/Caches/LoreForge/ports.json）
+
+    private static func readLorePorts() -> [String: Int] {
+        let envCache = ProcessInfo.processInfo.environment["LOREFORGE_CACHE"]
+        let cacheDir: URL
+        if let envCache, !envCache.isEmpty {
+            cacheDir = URL(fileURLWithPath: envCache, isDirectory: true)
+        } else {
+            cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("LoreForge", isDirectory: true)
+        }
+        let url = cacheDir.appendingPathComponent("ports.json")
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        var live: [String: Int] = [:]
+        for (app, value) in raw {
+            guard let entry = value as? [String: Any],
+                  let portNum = entry["port"] as? NSNumber, CFGetTypeID(portNum) != CFBooleanGetTypeID(),
+                  let pidNum = entry["pid"] as? NSNumber, CFGetTypeID(pidNum) != CFBooleanGetTypeID() else {
+                continue
+            }
+            let port = portNum.intValue
+            let pid = pidNum.intValue
+            guard portNum.doubleValue == Double(port), port > 0, port <= 65535,
+                  pidNum.doubleValue == Double(pid), pid > 0, pid <= Int(pid_t.max),
+                  kill(pid_t(pid), 0) == 0 else {
+                continue
+            }
+            live[app] = port
+        }
+        return live
+    }
+
     // MARK: JS → Swift
 
     func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage,
@@ -730,6 +765,9 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 let combined = await Task.detached { ResearchCLI.loadCombined(cwd: KnowledgeCards.loreForgeRoot(from: deckRoot)) }.value
                 replyHandler(combined ?? NSNull(), nil)
             }
+
+        case "lorePorts":
+            replyHandler(Self.readLorePorts(), nil)
 
         case "log":
             DeckLog.write(String(describing: p ?? ""))
