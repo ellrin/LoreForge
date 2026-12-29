@@ -893,6 +893,53 @@ pub(crate) async fn record_picked(s: &Shared, name: &str, path: &Path, home: &Pa
     Ok(if skipped.is_empty() { names.join("、") } else { format!("{}（略過 {} 個）", names.join("、"), skipped.len()) })
 }
 
+/// Collect readable record files from `path`: a single file, top-level files of a folder,
+/// or (when top-level has no files) one level of non-hidden subfolders, capped at 32 files.
+fn record_files_for_dispatch(p: &Path) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
+    let (ok, skipped) = record_files_at(p)?;
+    if !ok.is_empty() || !p.is_dir() {
+        return Ok((ok, skipped));
+    }
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(p)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|x| x.is_dir() && !x.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')))
+        .collect();
+    subdirs.sort();
+    let mut all_ok = Vec::new();
+    let mut all_skipped = skipped;
+    for dir in subdirs {
+        let (sub_ok, sub_skip) = record_files_at(&dir)?;
+        all_skipped.extend(sub_skip);
+        for item in sub_ok {
+            if all_ok.len() >= 32 {
+                all_skipped.push(format!("{}：超過單次匯入上限（32 個檔案）", item.0));
+                continue;
+            }
+            all_ok.push(item);
+        }
+    }
+    Ok((all_ok, all_skipped))
+}
+
+/// Echo→Paper dispatch (`POST /api/papers/from-folder`): ingest record files from `path`
+/// into paper `name`'s draft records reusing `store_records`. Returns `(added_files, skipped)`.
+pub(crate) async fn ingest_folder_records(s: &Shared, name: &str, path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let c = ctx(s, name).await.map_err(|_| "找不到這篇論文".to_string())?;
+    let (files, skipped) = record_files_for_dispatch(path)?;
+    if files.is_empty() {
+        return Ok((Vec::new(), skipped));
+    }
+    let names: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+    let r = store_records(&c, files).await;
+    if !r.status().is_success() {
+        let b = axum::body::to_bytes(r.into_body(), 64 * 1024).await.unwrap_or_default();
+        return Err(String::from_utf8_lossy(&b).trim().to_string());
+    }
+    Ok((names, skipped))
+}
+
 async fn delete_record(State(s): State<Shared>, AxPath((name, file)): AxPath<(String, String)>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if !paper::safe_name(&file) {

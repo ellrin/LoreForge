@@ -1,4 +1,5 @@
-//! What L-Slide offers through L-Echo while it is in front (`lore_shell::focus`):
+//! What L-Slide offers through L-Echo while it is in front (`lore_shell::focus`) and
+//! Echo→Slide folder dispatch (`POST /api/decks/from-folder`):
 //!
 //! - `page` (`Kind::Mode`): 改這頁 — hands the current slide over to L-Echo's visual page-edit mode.
 //! - `notes` (`Kind::Talk`, `draft = true`): 寫講者備註 — reads the current slide's text & tables,
@@ -6,15 +7,30 @@
 //! - `cards` (`Kind::Talk`): 拆成重點 — reads the current slide's content and distills it into
 //!   structured key takeaways / study card concepts in chat.
 //!
+//! Dispatch route (Echo `Shelf -> Slide`, reusing native primitives with zero rewrite):
+//! - `POST /api/decks/from-folder`:
+//!   - `.pptx` file (or folder containing `.pptx`) → reuses `ws.open_path` (default `mode: "open"`)
+//!     or `ws.import_pptx` (`mode: "import"`).
+//!   - LaTeX paper folder (`todeck::source::is_paper`) → reuses `todeck::new_job` (`POST /api/todeck/jobs`).
+//!   - `mode: "create"` → reuses `ws.new_deck` (`POST /api/decks`).
+//!
 //! The page reports `{doc: deck name, title, state: {slide: uid, n}}` (`LoreShell.focus`).
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use lore_canvas::{Kind as ObjKind, Op, Slide};
 use lore_shell::focus::{Brief, BriefRequest, Function, Fut, Host, Kind, Needs, Refusal, TurnDone};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::Shared;
+use crate::todeck::{MakeBody, Source};
 
 const NOTES_RULES: &str = "你正在協助作者撰寫投影片的講者備註（Speaker Notes）。\
 根據這頁投影片的文字與結構，寫出自然好唸的口語講稿重點（台灣繁體中文，專有名詞保留英文），\
@@ -22,6 +38,11 @@ const NOTES_RULES: &str = "你正在協助作者撰寫投影片的講者備註�
 
 const CARDS_RULES: &str = "你正在協助作者把這頁投影片拆解成清晰的知識重點（方便記憶或做成知識卡）。\
 用台灣繁體中文（術語保留英文），挑出這頁最值得記住的 2 到 4 個核心概念，每個概念用一句精準定義加上一句關鍵直覺說明。";
+
+/// Echo→Slide dispatch routes.
+pub(crate) fn routes() -> Router<Shared> {
+    Router::new().route("/api/decks/from-folder", post(deck_from_folder))
+}
 
 /// L-Slide as a [`Host`]: `page` (Mode), `notes` (Talk + draft), `cards` (Talk).
 pub struct SlideHost {
@@ -199,6 +220,248 @@ impl Host for SlideHost {
     }
 }
 
+// ── Echo → Slide dispatch: POST /api/decks/from-folder ───────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct DeckFromFolderReq {
+    /// Local folder or `.pptx` file path (supports `~/...`).
+    #[serde(alias = "folder", alias = "path")]
+    pub folder_path: String,
+    /// Optional deck name override (for import or create).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional style id override.
+    #[serde(default)]
+    pub style: Option<String>,
+    /// `"open"` (default for `.pptx`: bound in-place), `"import"` (copy `.pptx` into workspace),
+    /// or `"create"` (create a new blank deck from style).
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// For LaTeX paper folders (`todeck`): `"review"` (default) or `"direct"`.
+    #[serde(default)]
+    pub todeck_mode: Option<String>,
+    #[serde(default)]
+    pub length: Option<String>,
+    #[serde(default)]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// Optional L-Chron project id (`research` param for todeck job).
+    #[serde(default)]
+    pub research: Option<String>,
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn deck_url(name: &str) -> String {
+    format!("lore-sc://deck/{}", percent_encode(name))
+}
+
+fn job_url(id: &str) -> String {
+    format!("lore-sc://job/{}", percent_encode(id))
+}
+
+fn expand_local_path(raw: &str) -> Result<PathBuf, (StatusCode, String)> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if trimmed.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "缺少 folder_path".into()));
+    }
+    let home = || {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+    };
+    let path = if trimmed == "~" {
+        home().ok_or((StatusCode::BAD_REQUEST, "找不到家目錄".into()))?
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home()
+            .ok_or((StatusCode::BAD_REQUEST, "找不到家目錄".into()))?
+            .join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if !path.exists() {
+        return Err((StatusCode::BAD_REQUEST, format!("找不到路徑：{}", path.display())));
+    }
+    path.canonicalize()
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("無法讀取路徑：{e}")))
+}
+
+fn is_pptx(p: &Path) -> bool {
+    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pptx"))
+}
+
+/// First `.pptx` file in a folder (sorted deterministically, skipping hidden & `~$` lock files).
+fn first_pptx_in(dir: &Path) -> Option<PathBuf> {
+    let mut hits: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            is_pptx(p)
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.') || n.starts_with("~$"))
+        })
+        .collect();
+    hits.sort();
+    hits.into_iter().next()
+}
+
+fn err_resp(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolderReq>) -> Response {
+    let path = match expand_local_path(&req.folder_path) {
+        Ok(p) => p,
+        Err((code, msg)) => return err_resp(code, msg),
+    };
+
+    let mode = req.mode.as_deref().map(str::trim).unwrap_or("");
+
+    // Case 1: `.pptx` file directly OR folder containing `.pptx` (unless it's a LaTeX paper folder).
+    let pptx_path = if is_pptx(&path) {
+        Some(path.clone())
+    } else if path.is_dir() && !crate::todeck::source::is_paper(&path) {
+        first_pptx_in(&path)
+    } else {
+        None
+    };
+
+    if let Some(pptx) = pptx_path {
+        if mode.eq_ignore_ascii_case("import") {
+            let bytes = match std::fs::read(&pptx) {
+                Ok(b) => b,
+                Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("無法讀取 {}：{e}", pptx.display())),
+            };
+            let name = req
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .or_else(|| pptx.file_stem().map(|n| n.to_string_lossy().to_string()))
+                .unwrap_or_else(|| "imported".into());
+            let style = req
+                .style
+                .clone()
+                .filter(|x| !x.trim().is_empty())
+                .or_else(|| s.ws.style_ids().into_iter().next());
+            return match s.ws.import_pptx(&name, &bytes, style.as_deref()) {
+                Ok(deck_name) => Json(json!({
+                    "action": "imported_pptx",
+                    "name": deck_name,
+                    "source_path": pptx,
+                    "url": deck_url(&deck_name),
+                }))
+                .into_response(),
+                Err(e) => crate::ApiError::from(e).into_response(),
+            };
+        }
+
+        let ws = s.ws.clone();
+        let target = pptx.clone();
+        let opened = tokio::task::spawn_blocking(move || ws.open_path(&target)).await;
+        return match opened {
+            Ok(Ok(deck_name)) => Json(json!({
+                "action": "opened_pptx",
+                "name": deck_name,
+                "source_path": pptx,
+                "url": deck_url(&deck_name),
+            }))
+            .into_response(),
+            Ok(Err(e)) => crate::ApiError::from(e).into_response(),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+    }
+
+    // Case 2: LaTeX paper folder -> start native `todeck` job (`POST /api/todeck/jobs`).
+    if crate::todeck::source::is_paper(&path) {
+        let direct = req.todeck_mode.as_deref() == Some("direct");
+        let body = MakeBody {
+            source: Source {
+                kind: "pc".into(),
+                path: Some(path.to_string_lossy().to_string()),
+                sha: None,
+                bundle: None,
+            },
+            length: req.length,
+            lang: req.lang,
+            notes: req.notes,
+            audience: req.audience,
+            style: req.style,
+            engine: None,
+            presenter: None,
+            supervisor: None,
+            mode: Some(if direct { "direct".into() } else { "review".into() }),
+            direct: Some(direct),
+            research: req.research,
+        };
+        return match crate::todeck::new_job(&s, &body, direct) {
+            Ok(job) => {
+                let mut v = crate::todeck::view_with_id(&s, &job);
+                v["action"] = json!("todeck_job");
+                v["source_path"] = json!(path);
+                v["url"] = json!(job_url(&job.id));
+                (StatusCode::CREATED, Json(v)).into_response()
+            }
+            Err(r) => r,
+        };
+    }
+
+    // Case 3: Explicit blank deck creation from style (`POST /api/decks` equivalent).
+    if mode.eq_ignore_ascii_case("create") {
+        let name = req
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "deck".into());
+        let style = match req
+            .style
+            .as_deref()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .or_else(|| s.ws.style_ids().into_iter().next())
+        {
+            Some(st) => st,
+            None => return err_resp(StatusCode::BAD_REQUEST, "沒有底版"),
+        };
+        return match s.ws.new_deck(&name, &style) {
+            Ok(deck_name) => Json(json!({
+                "action": "created_deck",
+                "name": deck_name,
+                "source_path": path,
+                "url": deck_url(&deck_name),
+            }))
+            .into_response(),
+            Err(e) => crate::ApiError::from(e).into_response(),
+        };
+    }
+
+    err_resp(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "資料夾裡找不到 .pptx 簡報檔或 LaTeX 論文（main.tex）；若要建立空白簡報請傳 mode=\"create\"",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +478,24 @@ mod tests {
         assert!(functions_for("talk", &json!({"slide": ""})).is_empty());
         assert!(functions_for("talk", &json!({})).is_empty());
         assert!(functions_for("talk", &Value::Null).is_empty());
+    }
+
+    #[test]
+    fn first_pptx_in_skips_hidden_and_office_temp_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("~$temp.pptx"), b"lock").unwrap();
+        std::fs::write(d.path().join(".hidden.pptx"), b"hid").unwrap();
+        std::fs::write(d.path().join("b.pptx"), b"b").unwrap();
+        std::fs::write(d.path().join("a.pptx"), b"a").unwrap();
+        assert_eq!(first_pptx_in(d.path()).unwrap().file_name().unwrap(), "a.pptx");
+    }
+
+    #[test]
+    fn deep_link_urls_percent_encode_and_use_job_host() {
+        assert_eq!(deck_url("週報 01"), "lore-sc://deck/%E9%80%B1%E5%A0%B1%2001");
+        assert_eq!(job_url("abc-123"), "lore-sc://job/abc-123");
+        let a: DeckFromFolderReq = serde_json::from_value(json!({ "folder": "/tmp/x" })).unwrap();
+        let b: DeckFromFolderReq = serde_json::from_value(json!({ "path": "/tmp/y" })).unwrap();
+        assert_eq!((a.folder_path.as_str(), b.folder_path.as_str()), ("/tmp/x", "/tmp/y"));
     }
 }

@@ -3121,6 +3121,19 @@ async function saveNow() {
   api(deckApi("/save"), { body: {} }).then(() => { toast("已儲存"); window.SCResearch?.reportProgress?.(); }).catch((e) => toast(e.message, true));
 }
 
+/** Reverse-invoke independent L-Echo with current deck/slide context (`LoreShell.focus.invoke`). */
+async function invokeEcho(fn, prompt) {
+  const invoke = window.LoreShell?.focus?.invoke ?? window.LoreFocus?.invoke;
+  if (typeof invoke !== "function") { toast("L-Echo 介面尚未就緒", true); return null; }
+  const r = await invoke({
+    ...(fn ? { function: fn } : {}),
+    ...(prompt ? { prompt } : {}),
+    launch: true,
+  });
+  if (r?.ok) toast("已交給 L-Echo");
+  return r;
+}
+
 let shell, fontChip;
 /** The top bar, gear, drawers, ⌘F / ⌘S / ⌘, — the shared Lore shell (commons/ui/shell.js). */
 function mountShell() {
@@ -3141,7 +3154,14 @@ function mountShell() {
       { id: "insPaper", icon: "news", label: "論文", pressed: false, run: () => rdToggle() },
     ],
     // 流程圖: the shared lore-flow editor (figflow.js), the same as the toolbar button
-    ai: { icon: "spark", label: "AI", menu: [{ icon: "check", label: "排版用字", run: () => openPolish() }, { icon: "graph", label: "流程圖", run: () => window.SCFlow?.create() }] },
+    ai: { icon: "spark", label: "AI", menu: [
+      { icon: "check", label: "排版用字", run: () => openPolish() },
+      { icon: "graph", label: "流程圖", run: () => window.SCFlow?.create() },
+      "-",
+      { icon: "spark", label: "喚起 L-Echo", run: () => invokeEcho() },
+      { icon: "file", label: "Echo 寫講者備註", run: () => invokeEcho("notes"), get disabled() { return !S.deck || !S.cur; } },
+      { icon: "layers", label: "Echo 拆成重點", run: () => invokeEcho("cards"), get disabled() { return !S.deck || !S.cur; } },
+    ] },
     notation: openNotation,
     export: exportItems(),
     undo: { undo, redo },
@@ -3294,6 +3314,7 @@ function wire() {
   // L-Echo offers 改這頁 (Mode) / 寫講者備註 (Talk+draft) / 拆成重點 (Talk) while this app is in front
   window.LoreShell?.focus?.({
     doc: () => ({ doc: S.deck ? S.name ?? "" : "", title: S.deck ? S.name ?? "" : "", state: { slide: S.deck ? S.cur ?? "" : "", n: S.deck && S.cur ? slideNo(S.cur) : 0 } }),
+    area: () => ({ clear: $("#viewport"), room: $("#side") }),
     acts: {
       page: () => { if (S.deck && S.cur) handPages([S.cur]); },
     },
