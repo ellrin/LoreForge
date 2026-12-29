@@ -55,6 +55,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/frontier/preview", post(preview))
         .route("/api/frontier/add", post(add))
         .route("/api/frontier/pdf", post(pdf).layer(DefaultBodyLimit::max(PDF_MAX)))
+        .route("/api/courses/from-folder", post(from_folder))
         .route("/api/frontier/merge", post(merge_story))
         .route("/api/frontier/refresh", post(refresh))
         .route("/api/frontier/{id}/open", post(open))
@@ -540,13 +541,16 @@ struct PdfQ {
     name: String,
 }
 
-/// `POST /api/frontier/pdf?name=`: a dropped file → the same small card as a link.
-async fn pdf(State(st): State<AppState>, Query(q): Query<PdfQ>, headers: HeaderMap, body: Bytes) -> R {
-    if headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/pdf") || !body.starts_with(b"%PDF") {
+/// Save raw PDF bytes into `cache_dir/papers`, read first page text, and build a [`Paper`].
+async fn ingest_pdf_bytes(st: &AppState, body: Vec<u8>, name: &str) -> Result<Paper, Fail> {
+    if !body.starts_with(b"%PDF") {
         return Err(bad("只收 PDF 檔"));
     }
-    let dir = pdf_dir(&st);
-    let (path, sha) = tokio::task::spawn_blocking(move || lore_research::save_pdf(&body, &dir, PDF_MAX as u64)).await.map_err(|e| bad(e.to_string()))?.map_err(|e| bad(format!("存不下這個 PDF：{e}")))?;
+    let dir = pdf_dir(st);
+    let (path, sha) = tokio::task::spawn_blocking(move || lore_research::save_pdf(&body, &dir, PDF_MAX as u64))
+        .await
+        .map_err(|e| bad(e.to_string()))?
+        .map_err(|e| bad(format!("存不下這個 PDF：{e}")))?;
     let read = tokio::task::spawn_blocking({
         let path = path.clone();
         move || lore_catalog::fulltext::read(&path, "pdf", std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0))
@@ -554,15 +558,251 @@ async fn pdf(State(st): State<AppState>, Query(q): Query<PdfQ>, headers: HeaderM
     .await
     .unwrap_or_default();
     let first: String = read.parts.first().map(|p| p.text.chars().take(3000).collect()).unwrap_or_default();
-    let stem = q.name.trim().trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
+    let stem = name.trim().trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
     let found = match lore_research::find_doi(&first).or_else(|| lore_research::find_arxiv(&first)).or_else(|| lore_research::find_arxiv(&stem)) {
         Some(r) => st.research.resolve(&r).await.ok().flatten(),
         None => None,
     };
-    let mut p = found.map(paper_of).unwrap_or_else(|| Paper { title: if stem.is_empty() { "未命名論文".into() } else { stem }, abstract_text: Some(first.chars().take(1500).collect()), preprint: true, ..Default::default() });
+    let mut p = found.map(paper_of).unwrap_or_else(|| Paper {
+        title: if stem.is_empty() { "未命名論文".into() } else { stem },
+        abstract_text: Some(first.chars().take(1500).collect()),
+        preprint: true,
+        ..Default::default()
+    });
     p.sha = Some(sha);
     p.id = id_of(&p);
+    Ok(p)
+}
+
+/// `POST /api/frontier/pdf?name=`: a dropped file → the same small card as a link.
+async fn pdf(State(st): State<AppState>, Query(q): Query<PdfQ>, headers: HeaderMap, body: Bytes) -> R {
+    if headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/pdf") || !body.starts_with(b"%PDF") {
+        return Err(bad("只收 PDF 檔"));
+    }
+    let p = ingest_pdf_bytes(&st, body.to_vec(), &q.name).await?;
     Ok(Json(json!({ "kind": "paper", "place": place_view(&st, &p), "paper": p })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct FromFolderBody {
+    /// Local folder path containing downloaded PDF papers (`~/` expanded via `$HOME`).
+    #[serde(alias = "folder_path", alias = "path")]
+    folder: String,
+    /// Optional topic label (defaults to folder basename).
+    #[serde(alias = "title")]
+    topic: Option<String>,
+    /// Optional target district id (when known, places stations there; otherwise auto-placed).
+    #[serde(alias = "district_id")]
+    district_id: Option<String>,
+    /// `full` (default: one station per paper) or `quick` (one combined story station when >1 PDFs).
+    mode: String,
+    /// Maximum PDFs to import (default 20, clamped to 1..=50).
+    #[serde(alias = "max_files")]
+    max_files: Option<usize>,
+    /// Recurse into subdirectories up to depth 2 (default true).
+    recursive: Option<bool>,
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    if trimmed == "~"
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        return PathBuf::from(home);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn collect_pdfs(root: &std::path::Path, recursive: bool, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut entries: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with('.'))
+        })
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            if recursive && depth < 2 {
+                collect_pdfs(&p, recursive, depth + 1, out);
+            }
+        } else if p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            out.push(p);
+        }
+    }
+}
+
+/// `POST /api/courses/from-folder`: ingest a local folder of PDFs into L-Course stations
+/// (reuses `ingest_pdf_bytes` + `shelve` + `with_shelf` — works for Echo `Shelf -> Course`
+/// dispatch as well as standalone callers).
+async fn from_folder(State(st): State<AppState>, Json(b): Json<FromFolderBody>) -> R {
+    let raw = b.folder.trim();
+    if raw.is_empty() {
+        return Err(bad("需要資料夾路徑（folder）"));
+    }
+    let expanded = expand_tilde(raw);
+    if !expanded.is_absolute() {
+        return Err(bad("資料夾路徑必須是絕對路徑"));
+    }
+    if !expanded.is_dir() {
+        return Err(bad(format!("找不到資料夾：{}", expanded.display())));
+    }
+    let canonical = expanded.canonicalize().unwrap_or(expanded);
+    let recursive = b.recursive.unwrap_or(true);
+    let max_files = b.max_files.unwrap_or(20).clamp(1, 50);
+
+    let scan_dir = canonical.clone();
+    let pdf_paths = tokio::task::spawn_blocking(move || {
+        let mut found = Vec::new();
+        collect_pdfs(&scan_dir, recursive, 0, &mut found);
+        found.truncate(max_files);
+        found
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?;
+
+    if pdf_paths.is_empty() {
+        return Err(bad("這個資料夾裡找不到 PDF 檔"));
+    }
+
+    let folder_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("自選資料夾")
+        .to_string();
+    let topic = b
+        .topic
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| folder_name.clone());
+
+    let mut papers: Vec<Paper> = Vec::new();
+    let mut seen_sha: BTreeSet<String> = BTreeSet::new();
+    let mut skipped: Vec<Value> = Vec::new();
+
+    for path in pdf_paths {
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "paper.pdf".into());
+        let read_path = path.clone();
+        let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(e)) => {
+                skipped.push(json!({ "file": file_name, "error": e.to_string() }));
+                continue;
+            }
+            Err(e) => {
+                skipped.push(json!({ "file": file_name, "error": e.to_string() }));
+                continue;
+            }
+        };
+        if bytes.len() > PDF_MAX {
+            skipped.push(json!({ "file": file_name, "error": "檔案超過上限" }));
+            continue;
+        }
+        match ingest_pdf_bytes(&st, bytes, &file_name).await {
+            Ok(p) => {
+                if let Some(sha) = &p.sha
+                    && !seen_sha.insert(sha.clone())
+                {
+                    skipped.push(json!({ "file": file_name, "error": "重複的 PDF" }));
+                    continue;
+                }
+                papers.push(p);
+            }
+            Err(f) => {
+                skipped.push(json!({ "file": file_name, "error": f.1 }));
+            }
+        }
+    }
+
+    if papers.is_empty() {
+        return Err(bad("資料夾裡的 PDF 都讀不出來"));
+    }
+
+    let imported_count = papers.len();
+    let all = courses::all(&st);
+    let known: BTreeSet<String> = all.iter().map(|c| c.id.clone()).chain([LAB.to_string()]).collect();
+    let district = b.district_id.clone().filter(|d| known.contains(d));
+    let quick = b.mode.trim() == "quick" && papers.len() > 1;
+    let topic_opt = Some(topic.clone());
+
+    let mine = |mut p: Paper, state: At| {
+        let at = frontier::place(&p, &all);
+        p.district_id = district.clone().unwrap_or(at.district_id);
+        p.road_to = at.road_to.filter(|r| *r != p.district_id && known.contains(r));
+        (p.manual, p.topic, p.state, p.added_on) = (true, topic_opt.clone(), state, Some(today()));
+        p
+    };
+
+    let ids = with_shelf(&st, |s| {
+        let ids: Vec<String> = papers
+            .into_iter()
+            .map(|p| shelve(s, mine(p, if quick { At::Library } else { At::Waiting })))
+            .collect();
+        if !quick {
+            return ids;
+        }
+        let story = Paper {
+            id: format!(
+                "topic-{}",
+                id_of(&Paper { title: topic.clone(), ..Default::default() }).trim_start_matches("paper-")
+            ),
+            title: format!("{topic} 怎麼長出來的"),
+            covers: ids,
+            ..Default::default()
+        };
+        vec![shelve(s, Paper { district_id: district.clone().unwrap_or_else(|| LAB.into()), ..mine(story, At::Waiting) })]
+    })
+    .await?;
+
+    let (bg, list) = (st.clone(), ids.clone());
+    tokio::spawn(async move {
+        for id in list {
+            let _ = prepare(&bg, &id).await;
+            if let Some(p) = shelf(&bg).papers.into_iter().find(|p| p.id == id) {
+                into_reader(&bg, &p, false).await.ok();
+            }
+        }
+    });
+
+    let s = shelf(&st);
+    let at = s
+        .papers
+        .iter()
+        .find(|p| ids.contains(&p.id))
+        .map(|p| p.district_id.clone())
+        .unwrap_or_else(|| LAB.into());
+    let place_title = all
+        .iter()
+        .find(|c| c.id == at)
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| "自選論文".into());
+    Ok(Json(json!({
+        "ok": true,
+        "folder": canonical.to_string_lossy(),
+        "topic": topic,
+        "place": { "title": place_title, "districtId": at },
+        "imported": imported_count,
+        "skipped": skipped,
+        "stations": s.papers.iter().filter(|p| ids.contains(&p.id)).map(|p| view(p, false)).collect::<Vec<_>>(),
+        "ripe": frontier::ripe_topics(&s),
+        "url": format!("lore-crs://district/{at}"),
+    })))
 }
 
 /// The PDF into L-Reader's library, so its pages can be opened. Quietly skipped when L-Reader is
@@ -869,4 +1109,93 @@ pub fn start(st: &AppState) {
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    fn mini_pdf(tag: &str) -> Vec<u8> {
+        format!("%PDF-1.4\n% {tag}\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n").into_bytes()
+    }
+
+    async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+        let req = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn courses_from_folder_ingests_pdfs_skips_bad_and_supports_modes() {
+        let dir = TempDir::new().unwrap();
+        let inbox = dir.path().join("world-models");
+        std::fs::create_dir_all(inbox.join("sub")).unwrap();
+        std::fs::write(inbox.join("paper-a.pdf"), mini_pdf("alpha")).unwrap();
+        std::fs::write(inbox.join("sub/paper-b.pdf"), mini_pdf("beta")).unwrap();
+        std::fs::write(inbox.join("dup-a.pdf"), mini_pdf("alpha")).unwrap();
+        std::fs::write(inbox.join("not-a-pdf.pdf"), b"plain text").unwrap();
+        std::fs::write(inbox.join("notes.txt"), b"ignored").unwrap();
+
+        let state = AppState::new(
+            dir.path().join("store"),
+            dir.path().join("packs"),
+            dir.path().join("cache/logs"),
+            "ellrin".into(),
+            false,
+        );
+        let app = crate::build_router(state);
+
+        // Full mode: one station per unique valid PDF, skipping corrupt & duplicate
+        let (st, v) = post_json(
+            &app,
+            "/api/courses/from-folder",
+            json!({
+                "folder": inbox.to_string_lossy(),
+                "districtId": "k8s-campaign",
+                "mode": "full"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["imported"], 2);
+        assert_eq!(v["topic"], "world-models");
+        assert_eq!(v["place"]["districtId"], "k8s-campaign");
+        assert_eq!(v["url"], "lore-crs://district/k8s-campaign");
+        assert_eq!(v["stations"].as_array().unwrap().len(), 2);
+        assert_eq!(v["skipped"].as_array().unwrap().len(), 2);
+
+        // Quick mode: wraps multiple PDFs into one combined story station
+        let (st, v2) = post_json(
+            &app,
+            "/api/courses/from-folder",
+            json!({
+                "folder_path": inbox.to_string_lossy(),
+                "title": "World Models Survey",
+                "mode": "quick"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v2}");
+        assert_eq!(v2["imported"], 2);
+        assert_eq!(v2["stations"].as_array().unwrap().len(), 1);
+        assert!(v2["stations"][0]["id"].as_str().unwrap().starts_with("topic-"));
+
+        // Invalid / relative / empty folder -> 400
+        let (bad_rel, _) = post_json(&app, "/api/courses/from-folder", json!({ "folder": "relative/path" })).await;
+        assert_eq!(bad_rel, StatusCode::BAD_REQUEST);
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let (bad_empty, _) = post_json(&app, "/api/courses/from-folder", json!({ "folder": empty.to_string_lossy() })).await;
+        assert_eq!(bad_empty, StatusCode::BAD_REQUEST);
+    }
 }

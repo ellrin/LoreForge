@@ -33,6 +33,28 @@ fn page_of(u: &url::Url) -> String {
     }
 }
 
+fn is_background_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|a| a.as_ref() == "--background")
+}
+
+/// Started by another Lore app that only needs this server (`open -g -a … --args --background`):
+/// the window stays hidden until a `lore-crs://` link arrives or the Dock icon is clicked.
+fn started_behind() -> bool {
+    is_background_args(std::env::args().skip(1))
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn open_link(app: &AppHandle, u: url::Url) {
     let st = app.state::<Links>();
     let Some(addr) = *st.addr.lock().unwrap() else {
@@ -146,6 +168,7 @@ fn main() {
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(1024.0, 680.0)
                 .transparent(false)
+                .visible(!started_behind())
                 .build()?;
 
             *app.state::<Links>().addr.lock().unwrap() = Some(addr);
@@ -159,17 +182,37 @@ fn main() {
         .expect("error building L-Course desktop app")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
-            if let RunEvent::Opened { urls } = event {
-                for u in urls {
-                    open_link(app, u);
+            match event {
+                RunEvent::Opened { urls } => {
+                    for u in urls.into_iter().filter(|u| u.scheme() == "lore-crs") {
+                        open_link(app, u);
+                    }
                 }
+                RunEvent::Reopen { has_visible_windows, .. } => {
+                    if !has_visible_windows {
+                        show_main_window(app);
+                    } else if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.set_focus();
+                    }
+                }
+                _ => {}
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::page_of;
+    use super::{is_background_args, page_of};
+
+    #[test]
+    fn background_flag_is_detected() {
+        assert!(is_background_args(["--background"]));
+        assert!(is_background_args(["--other", "--background"]));
+        assert!(!is_background_args(["--other"]));
+        assert!(!is_background_args(Vec::<&str>::new()));
+    }
 
     #[test]
     fn links_open_the_right_page() {

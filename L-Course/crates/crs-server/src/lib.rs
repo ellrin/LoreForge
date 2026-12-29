@@ -186,7 +186,7 @@ pub fn build_router_with_assets(
         engines.install_routing = false;
     }
     // without this L-Echo went on showing the app he had left when he walked into class
-    let mut focus = lore_shell::focus::Focus::new("crs", "L-Course").with_host(focus::host());
+    let mut focus = lore_shell::focus::Focus::new("crs", "L-Course").with_host(focus::host(state.store.clone()));
     if state.lore.home.is_none() {
         focus = focus.with_echo(Arc::new(|| None));
     }
@@ -985,34 +985,34 @@ async fn post_lecture_ask(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LectureNoteKeyPoint {
-    id: String,
-    heading: String,
-    summary: String,
+pub(crate) struct LectureNoteKeyPoint {
+    pub id: String,
+    pub heading: String,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LectureNoteQa {
-    question: String,
-    answer: String,
+pub(crate) struct LectureNoteQa {
+    pub question: String,
+    pub answer: String,
     #[serde(default)]
-    concept: String,
+    pub concept: String,
     #[serde(default)]
-    asked_at: String,
+    pub asked_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LectureAutoNotes {
-    schema: String,
-    course_id: String,
-    course_title: String,
-    lecturer: String,
-    lore_ref: String,
-    updated_at: String,
-    key_points: Vec<LectureNoteKeyPoint>,
-    qa_history: Vec<LectureNoteQa>,
+pub(crate) struct LectureAutoNotes {
+    pub schema: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub lecturer: String,
+    pub lore_ref: String,
+    pub updated_at: String,
+    pub key_points: Vec<LectureNoteKeyPoint>,
+    pub qa_history: Vec<LectureNoteQa>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1125,30 +1125,38 @@ fn synthesize_adaptive_questions(notes: &LectureAutoNotes) -> Vec<Value> {
     out
 }
 
-async fn post_lecture_notes_record(
-    State(st): State<AppState>,
-    Json(input): Json<RecordLectureNoteInput>,
-) -> Json<Value> {
-    let slug = sanitize_note_slug(&input.course_id);
+pub(crate) fn record_lecture_note_in_store(
+    store: &CourseStore,
+    course_id: &str,
+    course_title: &str,
+    lecturer: &str,
+    key_point: Option<LectureNoteKeyPoint>,
+    qa: Option<LectureNoteQa>,
+) -> Result<(LectureAutoNotes, String), String> {
+    let slug = sanitize_note_slug(course_id);
     let json_rel = format!("lecture-notes/{slug}.json");
     let md_rel = format!("lecture-notes/{slug}.md");
     let now = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
 
-    let mut notes = st.store.read_json::<LectureAutoNotes>(&json_rel).unwrap_or(LectureAutoNotes {
+    let mut notes = store.read_json::<LectureAutoNotes>(&json_rel).unwrap_or(LectureAutoNotes {
         schema: "lore.course.lecture_notes/1".into(),
-        course_id: input.course_id.clone(),
-        course_title: input.course_title.clone(),
-        lecturer: input.lecturer.clone(),
+        course_id: course_id.to_string(),
+        course_title: course_title.to_string(),
+        lecturer: lecturer.to_string(),
         lore_ref: format!("lore-crs://lecture/{slug}"),
         updated_at: now.clone(),
         key_points: Vec::new(),
         qa_history: Vec::new(),
     });
-    notes.course_title = input.course_title;
-    notes.lecturer = input.lecturer;
+    if !course_title.trim().is_empty() {
+        notes.course_title = course_title.to_string();
+    }
+    if !lecturer.trim().is_empty() {
+        notes.lecturer = lecturer.to_string();
+    }
     notes.updated_at = now.clone();
 
-    if let Some(kp) = input.key_point {
+    if let Some(kp) = key_point {
         if let Some(existing) = notes.key_points.iter_mut().find(|x| x.id == kp.id) {
             existing.heading = kp.heading;
             existing.summary = kp.summary;
@@ -1156,7 +1164,7 @@ async fn post_lecture_notes_record(
             notes.key_points.push(kp);
         }
     }
-    if let Some(mut qa) = input.qa {
+    if let Some(mut qa) = qa {
         if qa.asked_at.is_empty() {
             qa.asked_at = now;
         }
@@ -1166,11 +1174,46 @@ async fn post_lecture_notes_record(
         }
     }
 
-    let _ = st.store.write_json(&json_rel, &notes);
+    store.write_json(&json_rel, &notes).map_err(|e| format!("筆記沒有存下來：{e}"))?;
     let md_body = render_lore_notes_markdown(&notes);
-    if let Ok(md_path) = crs_core::storage::safe_join(st.store.root(), &md_rel) {
+    if let Ok(md_path) = crs_core::storage::safe_join(store.root(), &md_rel) {
         let _ = crs_core::storage::write_atomic(&md_path, md_body.as_bytes());
     }
+    Ok((notes, md_rel))
+}
+
+async fn post_lecture_notes_record(
+    State(st): State<AppState>,
+    Json(input): Json<RecordLectureNoteInput>,
+) -> Json<Value> {
+    let slug = sanitize_note_slug(&input.course_id);
+    let md_rel = format!("lecture-notes/{slug}.md");
+    let (notes, md_rel) = match record_lecture_note_in_store(
+        &st.store,
+        &input.course_id,
+        &input.course_title,
+        &input.lecturer,
+        input.key_point,
+        input.qa,
+    ) {
+        Ok(v) => v,
+        Err(_) => {
+            let now = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+            (
+                LectureAutoNotes {
+                    schema: "lore.course.lecture_notes/1".into(),
+                    course_id: input.course_id,
+                    course_title: input.course_title,
+                    lecturer: input.lecturer,
+                    lore_ref: format!("lore-crs://lecture/{slug}"),
+                    updated_at: now,
+                    key_points: Vec::new(),
+                    qa_history: Vec::new(),
+                },
+                md_rel,
+            )
+        }
+    };
     let adaptive = synthesize_adaptive_questions(&notes);
     Json(json!({
         "ok": true,

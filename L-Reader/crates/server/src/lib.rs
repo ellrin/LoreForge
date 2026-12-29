@@ -264,6 +264,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/info", get(info))
         .route("/api/papers", get(list_papers))
         .route("/api/papers/import", post(import).layer(DefaultBodyLimit::max(400 * 1024 * 1024)))
+        .route("/api/papers/import-folder", post(import_folder))
         .route("/api/papers/{sha}", get(paper).put(rename))
         .route("/api/papers/{sha}/view", put(set_view))
         .route("/api/view", get(view_get).put(view_put))
@@ -548,6 +549,151 @@ async fn import(State(s): State<Shared>, Query(q): Query<ImportQ>, headers: Head
         (body.to_vec(), q.name.unwrap_or_default(), None)
     };
     if title.is_empty() { import_bytes(&s, &bytes, &name, from) } else { import_titled(&s, &bytes, &name, from, &title) }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ImportFolderBody {
+    /// Local folder path containing PDFs (`~/` expanded via `$HOME`).
+    #[serde(alias = "folder_path", alias = "path")]
+    folder: String,
+    /// Maximum PDFs to import (default 30, clamped to 1..=100).
+    max_files: Option<usize>,
+    /// Recurse into subdirectories up to depth 2 (default true).
+    recursive: Option<bool>,
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    if trimmed == "~"
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        return PathBuf::from(home);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn collect_folder_pdfs(root: &std::path::Path, recursive: bool, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut entries: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with('.'))
+        })
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            if recursive && depth < 2 {
+                collect_folder_pdfs(&p, recursive, depth + 1, out);
+            }
+        } else if p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            out.push(p);
+        }
+    }
+}
+
+/// `POST /api/papers/import-folder`: batch-import a local folder of PDFs reusing [`import_bytes`]
+/// (works for Echo `Shelf -> Reader` dispatch as well as standalone callers).
+async fn import_folder(State(s): State<Shared>, Json(b): Json<ImportFolderBody>) -> R {
+    let _ = lib(&s)?;
+    let raw = b.folder.trim();
+    if raw.is_empty() {
+        return Err(bad("需要資料夾路徑（folder）"));
+    }
+    let expanded = expand_tilde(raw);
+    if !expanded.is_absolute() {
+        return Err(bad("資料夾路徑必須是絕對路徑"));
+    }
+    if !expanded.is_dir() {
+        return Err(bad(format!("找不到資料夾：{}", expanded.display())));
+    }
+    let canonical = expanded.canonicalize().unwrap_or(expanded);
+    let recursive = b.recursive.unwrap_or(true);
+    let max_files = b.max_files.unwrap_or(30).clamp(1, 100);
+
+    let scan_dir = canonical.clone();
+    let paths = tokio::task::spawn_blocking(move || {
+        let mut found = Vec::new();
+        collect_folder_pdfs(&scan_dir, recursive, 0, &mut found);
+        found.truncate(max_files);
+        found
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?;
+
+    if paths.is_empty() {
+        return Err(bad("這個資料夾裡找不到 PDF 檔"));
+    }
+
+    let mut papers: Vec<Value> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut created: usize = 0;
+
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "paper.pdf".into());
+        let read_path = path.clone();
+        let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(e)) => {
+                skipped.push(json!({ "file": name, "path": path, "error": e.to_string() }));
+                continue;
+            }
+            Err(e) => {
+                skipped.push(json!({ "file": name, "path": path, "error": e.to_string() }));
+                continue;
+            }
+        };
+        if bytes.len() > 400 * 1024 * 1024 {
+            skipped.push(json!({ "file": name, "path": path, "error": "檔案超過上限" }));
+            continue;
+        }
+        match import_bytes(&s, &bytes, &name, Some(path.clone())) {
+            Ok(Json(v)) => {
+                if v["new"] == true {
+                    created += 1;
+                }
+                papers.push(v);
+            }
+            Err(ApiError(_, err_val)) => {
+                let msg = err_val["error"].as_str().unwrap_or("匯入失敗").to_string();
+                skipped.push(json!({ "file": name, "path": path, "error": msg }));
+            }
+        }
+    }
+
+    if papers.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "資料夾裡的 PDF 都無法匯入", "skipped": skipped }),
+        ));
+    }
+
+    let url = papers
+        .first()
+        .and_then(|v| v["paper"]["sha256"].as_str())
+        .map(|sha| format!("lore-lr://paper/{sha}"))
+        .unwrap_or_else(|| "lore-lr://".into());
+
+    Ok(Json(json!({
+        "ok": true,
+        "folder": canonical.to_string_lossy(),
+        "imported": papers.len(),
+        "created": created,
+        "papers": papers,
+        "skipped": skipped,
+        "url": url,
+    })))
 }
 
 /// [`import_bytes`]; a new paper gets the title its finder knows. A PDF's own /Title is often a file
