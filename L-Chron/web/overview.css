@@ -401,11 +401,20 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 108px;
-  padding-left: 14px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--ice) 42%, transparent);
+  background: color-mix(in srgb, var(--ice) 10%, transparent);
   color: var(--ice);
-  font: 600 14.5px var(--mono);
-  border-left: 1px solid var(--line);
+  font: 600 13.5px/1 var(--mono);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.ov-echo:hover:not(:disabled) {
+  border-color: var(--ice);
+  background: color-mix(in srgb, var(--ice) 18%, transparent);
 }
 
 /* ── 7-Row Monday-Aligned 12-Week Heatmap ── */
@@ -593,13 +602,15 @@
   .ov-body { display: flex; flex-direction: column; max-height: none; flex: none; gap: 14px; }
   .ov-right { min-height: 440px; }
   .ov-city { flex: auto; height: 320px; }
-  .ov-echo { min-width: 82px; padding-left: 10px; }
+  .ov-echo { padding: 0 10px; }
   .ov-controls { gap: 8px; }
   .ov-rows .ov-item { min-height: 52px; }
 }
 
 @media (max-width: 720px) {
-  .ov-echo, .ov-date { display: none; }
+  .ov-date { display: none; }
+  .ov-echo { width: 34px; padding: 0; }
+  .ov-echo span { display: none; }
   .ov-main { padding: 10px 12px 14px; gap: 10px; }
   .ov-left, .ov-right { padding: 12px 14px; }
   .ov-item { grid-template-columns: minmax(0, 1fr) 88px 82px 66px; gap: 6px; }

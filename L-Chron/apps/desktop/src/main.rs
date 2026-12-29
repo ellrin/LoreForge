@@ -43,20 +43,36 @@ fn link_query(u: &url::Url) -> Option<String> {
     })
 }
 
+fn is_background<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|a| a.as_ref() == "--background")
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn open_link(app: &AppHandle, u: url::Url) {
     let st = app.state::<Links>();
     let Some(addr) = *st.addr.lock().unwrap() else {
         st.pending.lock().unwrap().push(u);
         return;
     };
-    let Some(q) = link_query(&u) else { return };
-    let Ok(target) = url::Url::parse(&format!("http://{addr}/{q}")) else { return };
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.navigate(target);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+    if let Some(q) = link_query(&u) {
+        if let Ok(target) = url::Url::parse(&format!("http://{addr}/{q}")) {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.navigate(target);
+            }
+        }
     }
+    show_main(app);
 }
 
 // A local build may come from a disposable worktree. In that case the
@@ -131,11 +147,13 @@ fn main() {
             });
             let addr = rx.recv()??;
 
+            let background = is_background(std::env::args());
             let url = url::Url::parse(&format!("http://{addr}/"))?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Chron")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(920.0, 620.0)
+                .visible(!background)
                 .build()?;
 
             *app.state::<Links>().addr.lock().unwrap() = Some(addr);
@@ -149,19 +167,19 @@ fn main() {
         .manage(Links::default())
         .build(tauri::generate_context!())
         .expect("error while building L-Chron")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                ch_server::llm::Models::quit();
-                return;
-            }
+        .run(|app, event| match event {
+            RunEvent::Exit => ch_server::llm::Models::quit(),
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => show_main(app),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
-            if let RunEvent::Opened { urls } = event {
+            RunEvent::Opened { urls } => {
                 for u in urls.into_iter().filter(|u| u.scheme() == "lore-ch") {
                     open_link(app, u);
                 }
             }
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-            let _ = (app, event);
+            _ => {
+                let _ = app;
+            }
         });
 }
 
@@ -175,6 +193,15 @@ mod tests {
         assert!(app_dir(None).join("web/index.html").is_file());
         let local = std::env::temp_dir().join("chron-checkout");
         assert_eq!(app_dir(local.to_str()), local.join("L-Chron"));
+    }
+
+    #[test]
+    fn background_flag_detected_in_cli_args() {
+        assert!(!is_background(["lorechron"]));
+        assert!(!is_background(["--background"]));
+        assert!(is_background(["lorechron", "--background"]));
+        assert!(is_background(["lorechron", "--other", "--background"]));
+        assert!(!is_background(["lorechron", "--background=false"]));
     }
 
     #[test]

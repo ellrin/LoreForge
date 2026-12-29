@@ -147,11 +147,32 @@ window.ChronOverview = (function () {
       </div><div class="ov-rows"></div><div class="ov-pages"></div><div class="ov-companion"></div></div>
       <section class="ov-right"></section></div>
       <div class="ov-bottom"><select class="ov-destination" aria-label="記錄到專案">${rows.map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select>
-      <div class="ov-echo">${iconHtml("spark")}　Echo</div></div>`;
+      <button type="button" class="ov-echo" data-echo title="喚起 L-Echo 討論進度或草擬里程碑" aria-label="喚起 L-Echo">${iconHtml("spark")}<span>Echo</span></button></div>`;
     const right = get(".ov-right"), controls=get(".ov-controls select");
     const dest = get(".ov-destination");
+    const echoBtn = get("[data-echo]");
     const bar = quick({ get pid() { return dest.value; }, sname: id=>id });
-    get(".ov-bottom").insertBefore(bar, get(".ov-echo"));
+    get(".ov-bottom").insertBefore(bar, echoBtn);
+    dest.onchange = () => { LoreShell.focus.now(); };
+    if (echoBtn) echoBtn.onclick = async () => {
+      if (ChronApi.isDemo()) { LoreShell.toast("示範模式無法喚起 L-Echo"); return; }
+      const input = get("#qin");
+      const text = input?.value.trim() || "";
+      const pid = dest.value || active?.id || "";
+      const row = rows.find(r => r.id === pid);
+      echoBtn.disabled = true;
+      try {
+        await LoreShell.focus.invoke({
+          doc: pid,
+          title: row ? row.name : "進度總覽",
+          state: { view: "overview", ...(pid ? { selected: pid } : {}) },
+          prompt: text || undefined,
+          launch: true,
+        });
+      } finally {
+        if (echoBtn.isConnected) echoBtn.disabled = false;
+      }
+    };
     if (!get("input[type=search]")) view.search = "";
     controls.value = view.sort;
     controls.onchange = () => { view.sort=controls.value; view.page=0; draw(); };
