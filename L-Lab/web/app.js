@@ -504,6 +504,7 @@
           ${study ? `<button type="button" class="ico tiny vhead-rename" id="vhRenameStudy" aria-label="重新命名研究" title="重新命名研究">${ic("pen")}</button>` : ""}
         </div>
         ${study ? `<button type="button" class="meta-btn vh-host" id="vhHost" title="切換主機">${hostChip()}</button>` : ""}
+        ${study ? `<button type="button" class="meta-btn" id="vhEcho" title="交給 L-Echo 討論此研究">${ic("spark")}<span>Echo</span></button>` : ""}
         <nav class="vtabs" aria-label="檢視切換">
           ${tabs
             .map(
@@ -546,6 +547,21 @@
     });
     const vh = $("#vhHost", main);
     if (vh) vh.onclick = hostMenu;
+    const ve = $("#vhEcho", main);
+    if (ve) {
+      ve.onclick = async () => {
+        const st = state.studyDetail?.bundle?.study;
+        if (!st) return;
+        const r = await window.LoreShell?.focus?.invoke?.({
+          doc: st.id,
+          title: st.name,
+          state: { view: state.view, host: state.activeHostId },
+          function: "discuss",
+          launch: true,
+        });
+        if (r?.ok) toast("已交給 L-Echo");
+      };
+    }
     const rn = $("#vhRenameStudy", main);
     if (rn) {
       rn.onclick = () => {
@@ -3628,14 +3644,19 @@
             };
           }
 
-          // Echo handlers (strictly ONE Echo action button!)
+          // Echo handlers (strictly ONE Echo action button via frozen LoreShell.focus.invoke!)
           const openEcho = async () => {
-            try {
-              const r = await api.openSiblingApp("le");
-              toast(r.message || "已開啟 L-Echo");
-              window.LoreShell?.focus?.now?.();
+            const r = await window.LoreShell?.focus?.invoke?.({
+              doc: "new-study",
+              title: "建立新研究",
+              state: { mode: "new_study" },
+              function: "discuss",
+              launch: true,
+            });
+            if (r?.ok) {
+              toast("已交給 L-Echo");
               setTimeout(async () => { await loadEcho(); if (mode === "echo") renderDialogBody(); }, 900);
-            } catch (e) { toast(e.message, true); }
+            }
           };
           const openEchoBtn = $("#nsOpenEcho", body);
           if (openEchoBtn) openEchoBtn.onclick = openEcho;
@@ -3655,10 +3676,18 @@
               const topic = $("#nsEchoTopic", body)?.value.trim() || "";
               try {
                 echoData = await api.setEchoDraft({ topic, reset: false });
-                await api.openSiblingApp("le").catch(() => {});
-                window.LoreShell?.focus?.now?.();
-                toast("已交給 L-Echo");
-                setTimeout(async () => { await loadEcho(); if (mode === "echo") renderDialogBody(); }, 900);
+                const r = await window.LoreShell?.focus?.invoke?.({
+                  doc: "new-study",
+                  title: "建立新研究",
+                  state: { mode: "new_study", topic },
+                  function: "discuss",
+                  prompt: topic || undefined,
+                  launch: true,
+                });
+                if (r?.ok) {
+                  toast("已交給 L-Echo");
+                  setTimeout(async () => { await loadEcho(); if (mode === "echo") renderDialogBody(); }, 900);
+                }
               } catch (e) { toast(e.message, true); }
             };
           }

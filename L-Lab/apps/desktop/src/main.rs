@@ -44,6 +44,14 @@ fn link_query(u: &url::Url) -> Option<String> {
     Some(format!("?study={sid}"))
 }
 
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn open_link(app: &AppHandle, u: url::Url) {
     let st = app.state::<Links>();
     let Some(addr) = *st.addr.lock().unwrap() else {
@@ -80,10 +88,11 @@ fn main() {
                 .unwrap_or_else(|| repo_app.join("web"));
 
             let home = lore_home::Home::discover(&repo_app);
-            let mock_mode = std::env::var("LORELAB_MOCK")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                || std::env::args().any(|a| a == "--mock" || a == "--demo");
-            let shared = if mock_mode {
+            let launch = lb_server::parse_launch_flags(
+                std::env::args().skip(1),
+                std::env::var("LORELAB_MOCK").ok().as_deref(),
+            );
+            let shared = if launch.mock {
                 let tmp = std::env::temp_dir().join(format!("lorelab-mock-{}", std::process::id()));
                 lb_server::mock_state(
                     Some(home),
@@ -141,6 +150,7 @@ fn main() {
                 .title("L-Lab")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(920.0, 620.0)
+                .visible(!launch.background)
                 .build()?;
 
             // Forward native OS file drag-and-drop to the WebView as lightweight DOM CustomEvents
@@ -208,8 +218,37 @@ fn main() {
                 for u in urls.into_iter().filter(|u| u.scheme() == "lore-lb") {
                     open_link(app, u);
                 }
+                return;
             }
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if !has_visible_windows {
+                    show_main_window(app);
+                } else if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_focus();
+                }
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
             let _ = (app, event);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_flag_and_link_query_work() {
+        let flags = lb_server::parse_launch_flags(["--background"], None);
+        assert!(flags.background);
+        assert!(!flags.mock);
+
+        let u = url::Url::parse("lore-lb://study/study_123").unwrap();
+        assert_eq!(link_query(&u).as_deref(), Some("?study=study_123"));
+    }
 }
