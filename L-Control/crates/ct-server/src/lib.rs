@@ -9,6 +9,7 @@
 //! - `/theme.js`, `/api/theme`: the shared colours.
 
 pub mod backup;
+pub mod focus;
 pub mod steps;
 
 use axum::extract::{Path, State};
@@ -69,7 +70,11 @@ pub fn router(s: Shared) -> Router {
     for (path, mime, body) in lore_shell::FILES {
         r = r.route(path, get(move || async move { text(mime, *body) }));
     }
-    r.merge(lore_engines::router(e)).with_state(s).fallback_service(web)
+    let mut fx = lore_shell::focus::Focus::new(APP_ID, "L-Control").with_host(focus::ControlHost::new(s.clone()));
+    if s.isolated {
+        fx = fx.with_echo(Arc::new(|| None));
+    }
+    r.merge(lore_engines::router(e)).merge(lore_shell::focus::router(fx)).with_state(s).fallback_service(web)
 }
 
 pub async fn bind(s: Shared, port: u16) -> std::io::Result<(std::net::SocketAddr, impl Future<Output = std::io::Result<()>>)> {
@@ -238,7 +243,7 @@ mod tests {
     async fn the_pages_routes_answer() {
         let d = tempfile::tempdir().unwrap();
         let r = router(Arc::new(App { home: Home::at(d.path()), web: d.path().into(), isolated: true, gh: Default::default() }));
-        for u in ["/theme.css", "/theme.js", "/prefs.css", "/shell.js", "/base.css", "/icons.js", "/api/apps", "/api/backup", "/api/echo", "/api/theme"] {
+        for u in ["/theme.css", "/theme.js", "/prefs.css", "/shell.js", "/focus.js", "/base.css", "/icons.js", "/api/apps", "/api/backup", "/api/echo", "/api/theme"] {
             assert_eq!(ask(&r, "GET", u, None).await.0, StatusCode::OK, "{u}");
         }
         assert_eq!(ask(&r, "GET", "/api/echo", None).await.1["running"], false);
@@ -246,5 +251,76 @@ mod tests {
         assert_eq!(ask(&r, "PUT", "/api/theme", Some(json!({ "theme": "nope" }))).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(ask(&r, "POST", "/api/apps/le/open", None).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(ask(&r, "POST", "/api/apps/nope/open", None).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn focus_and_control_host_are_isolated_and_read_only() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Home::at(d.path());
+        let engine_file = d.path().join("private/shared/engine.toml");
+        std::fs::create_dir_all(engine_file.parent().unwrap()).unwrap();
+        let initial_engine = "[engine]\nmodel = \"qwen3.5-9b-q8\"\n\n[tiers]\nfast = \"agy:m-fast\"\nstrong = \"claude:opus\"\n\n[overrides]\ncrs-lesson = \"local\"\n";
+        std::fs::write(&engine_file, initial_engine).unwrap();
+        home.set_theme("mint").unwrap();
+
+        // Create a local-only private folder (no remote) so backup snapshot sees real folder state.
+        let kb_dir = d.path().join("private/KnowledgeBase");
+        std::fs::create_dir_all(&kb_dir).unwrap();
+
+        let r = router(Arc::new(App { home: home.clone(), web: d.path().into(), isolated: true, gh: Default::default() }));
+
+        // Isolated focus report never probes real L-Echo.
+        let (c, v) = ask(&r, "POST", "/api/lore/focus", Some(json!({ "doc": "apps/pc", "title": "L-Paper 設定", "state": { "page": "apps", "app": "pc" } }))).await;
+        assert_eq!((c, v), (StatusCode::OK, json!({ "ok": true, "echo": false })));
+
+        // Isolated invoke never launches real L-Echo.
+        let (c, _) = ask(&r, "POST", "/api/lore/invoke", Some(json!({ "doc": "backup", "title": "備份", "state": { "page": "backup" }, "launch": true }))).await;
+        assert_eq!(c, StatusCode::SERVICE_UNAVAILABLE);
+
+        // Brief for models explains tiers, overrides, and focused app steps without mutating anything.
+        let (c, v) = ask(&r, "POST", "/api/lore/brief", Some(json!({
+            "function": "models",
+            "doc": "apps/crs",
+            "state": { "page": "apps", "app": "crs" },
+            "question": "為什麼課程生成用本機模型？"
+        }))).await;
+        assert_eq!(c, StatusCode::OK);
+        let brief: lore_shell::focus::Brief = serde_json::from_value(v).unwrap();
+        assert!(!brief.draft, "ControlHost must remain read-only");
+        assert!(brief.context.contains("agy:m-fast"));
+        assert!(brief.context.contains("claude:opus"));
+        assert!(brief.context.contains("qwen3.5-9b-q8"));
+        assert!(brief.context.contains("L-Course"));
+        assert!(brief.context.contains("指定：local"));
+        assert_eq!(brief.message, "為什麼課程生成用本機模型？");
+
+        // Brief for backup reports local folder state cleanly.
+        let (c, v) = ask(&r, "POST", "/api/lore/brief", Some(json!({
+            "function": "backup",
+            "doc": "backup",
+            "state": { "page": "backup" }
+        }))).await;
+        assert_eq!(c, StatusCode::OK);
+        let brief: lore_shell::focus::Brief = serde_json::from_value(v).unwrap();
+        assert!(!brief.draft);
+        assert!(brief.context.contains("知識卡（KnowledgeBase）"));
+        assert!(brief.context.contains("只在這台電腦"));
+        assert!(brief.context.contains("L-Echo"));
+
+        // Unknown function returns 404.
+        let (c, _) = ask(&r, "POST", "/api/lore/brief", Some(json!({ "function": "mutate-all" }))).await;
+        assert_eq!(c, StatusCode::NOT_FOUND);
+
+        // Turn callback succeeds as a no-op and never mutates engine.toml or theme.
+        let (c, v) = ask(&r, "POST", "/api/lore/turn", Some(json!({
+            "function": "explain",
+            "doc": "apps",
+            "question": "目前主題是什麼？",
+            "answer": "目前是 mint。",
+            "engine": "test"
+        }))).await;
+        assert_eq!((c, v), (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(std::fs::read_to_string(&engine_file).unwrap(), initial_engine, "ControlHost must never modify engine.toml");
+        assert_eq!(home.theme(), Some("mint"), "ControlHost must never modify theme");
     }
 }
