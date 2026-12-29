@@ -196,6 +196,17 @@
   }
 
   // ── Shared LoreShell Mounting (48px, L/LAB, SINGLE 連線 tab in Gear!) ──
+  async function invokeEcho() {
+    const st = state.studyDetail?.bundle?.study;
+    const r = await window.LoreShell?.focus?.invoke?.(
+      st
+        ? { doc: st.id, title: st.name, state: { view: state.view, host: state.activeHostId }, function: "discuss", launch: true }
+        : { doc: "new-study", title: "研究室", state: { view: state.view }, function: "discuss", launch: true },
+    );
+    if (r?.ok) toast("已交給 L-Echo");
+    return r;
+  }
+
   function mountShell() {
     shell = LoreShell.mount({
       app: "lb",
@@ -206,6 +217,7 @@
         state.editingNotes = false;
         renderAll();
       },
+      ai: { id: "actEcho", icon: "spark", label: "喚起 L-Echo", run: invokeEcho },
       drawers: { left: "#rail", leftLabel: "研究", leftIcon: "panelLeft" },
       save: () => { page.saveCode(); },
       settingsTabs: [{ id: "connect", label: "連線", build: buildConnectTab }],
@@ -504,7 +516,6 @@
           ${study ? `<button type="button" class="ico tiny vhead-rename" id="vhRenameStudy" aria-label="重新命名研究" title="重新命名研究">${ic("pen")}</button>` : ""}
         </div>
         ${study ? `<button type="button" class="meta-btn vh-host" id="vhHost" title="切換主機">${hostChip()}</button>` : ""}
-        ${study ? `<button type="button" class="meta-btn" id="vhEcho" title="交給 L-Echo 討論此研究">${ic("spark")}<span>Echo</span></button>` : ""}
         <nav class="vtabs" aria-label="檢視切換">
           ${tabs
             .map(
@@ -547,21 +558,6 @@
     });
     const vh = $("#vhHost", main);
     if (vh) vh.onclick = hostMenu;
-    const ve = $("#vhEcho", main);
-    if (ve) {
-      ve.onclick = async () => {
-        const st = state.studyDetail?.bundle?.study;
-        if (!st) return;
-        const r = await window.LoreShell?.focus?.invoke?.({
-          doc: st.id,
-          title: st.name,
-          state: { view: state.view, host: state.activeHostId },
-          function: "discuss",
-          launch: true,
-        });
-        if (r?.ok) toast("已交給 L-Echo");
-      };
-    }
     const rn = $("#vhRenameStudy", main);
     if (rn) {
       rn.onclick = () => {
@@ -3264,6 +3260,7 @@
       typeof initialMode === "string" && ["manual", "echo", "council", "import"].includes(initialMode)
         ? initialMode
         : "manual";
+    let manualSub = initialMode === "folder" ? "folder" : "blank"; // blank | folder
     let importSub = "doc"; // doc | chron
     let councilList = [];
     let councilLoaded = false;
@@ -3273,9 +3270,10 @@
     let selectedChronId = null;
     let echoData = { echo_running: false, topic: "", turns: [], draft_markdown: null };
 
-    // Clean, isolated per-mode state (NO host/folder fields here — set workspace after connecting!)
+    // Clean, isolated per-mode state
     const form = {
       manual: { name: "" },
+      folder: { path: "", name: "", datasetName: "" },
       echo: { name: "", summary: "", markdown: "", experiments: [] },
       council: { name: "", summary: "", markdown: "", experiments: [] },
       doc: { name: "", summary: "", markdown: "", experiments: [] },
@@ -3288,8 +3286,14 @@
       let notesMd = "";
       let exps = [];
       let chronId = null;
+      let folderPath = "";
+      let datasetName = "";
 
-      if (mode === "manual") {
+      if (mode === "manual" && manualSub === "folder") {
+        folderPath = form.folder.path.trim();
+        name = form.folder.name.trim();
+        datasetName = form.folder.datasetName.trim();
+      } else if (mode === "manual") {
         name = form.manual.name.trim();
       } else if (mode === "echo") {
         name = (form.echo.name || "").trim();
@@ -3321,7 +3325,7 @@
         notesMd = parsed.markdown;
         exps = form.doc.experiments.length ? [...form.doc.experiments] : parsed.experiments;
       }
-      return { name, summary, notesMd, exps, chronId };
+      return { name, summary, notesMd, exps, chronId, folderPath, datasetName };
     };
 
     state.focusNewStudy = true;
@@ -3390,8 +3394,28 @@
         };
 
         const doCreate = async () => {
-          const { name, summary, notesMd, exps, chronId } = resolveStudyPayload();
+          const { name, summary, notesMd, exps, chronId, folderPath, datasetName } = resolveStudyPayload();
           const go = dlg.querySelector("#nsCreate");
+          const fromFolder = mode === "manual" && manualSub === "folder";
+          if (fromFolder) {
+            if (!folderPath || go?.disabled) return false;
+            if (go) go.disabled = true;
+            const res = await api.createStudyFromFolder({
+              folder_path: folderPath,
+              name: name || undefined,
+              dataset_name: datasetName || undefined,
+            }).catch((e) => { if (go) { go.disabled = false; go.textContent = "建立研究"; } toast(e.message, true); return null; });
+            if (!res?.study?.study) return false;
+            const bundle = res.study;
+            state.activeStudyId = bundle.study.id;
+            state.activeExpId = bundle.experiments?.[0]?.id || "";
+            state.view = "overview";
+            state.editingNotes = false;
+            await loadAll();
+            toast(`已從資料夾建立「${bundle.study.name}」`);
+            dlg.close();
+            return;
+          }
           if (!name || go?.disabled) return false;
           if (go) go.disabled = true;            // a second click made a second study
           const started = mode === "council" && selectedCouncilId;
@@ -3420,7 +3444,10 @@
         const syncFooter = () => {
           const foot = dlg.querySelector(".dlg-foot");
           if (!foot) return;
-          const ready = Boolean(resolveStudyPayload().name);
+          const payload = resolveStudyPayload();
+          const ready = mode === "manual" && manualSub === "folder"
+            ? Boolean(payload.folderPath)
+            : Boolean(payload.name);
           foot.innerHTML = `<span class="grow"></span>
             <button type="button" class="btn" id="nsCancel">取消</button>
             <button type="button" class="btn primary" id="nsCreate"${ready ? "" : " disabled"}>建立研究</button>`;
@@ -3578,10 +3605,33 @@
           } else {
             panelHtml = `
               <div class="ns-panel">
-                <div class="f-row" style="margin-bottom:0;">
-                  <label>研究名稱</label>
-                  <input class="f-in" id="nsDraftName" value="${esc(form.manual.name)}" placeholder="輸入研究名稱">
+                <div class="ns-bar">
+                  <div class="seg" id="nsManualSeg">
+                    <button type="button" data-msub="blank" aria-pressed="${manualSub === "blank"}">空白研究</button>
+                    <button type="button" data-msub="folder" aria-pressed="${manualSub === "folder"}">本機資料夾</button>
+                  </div>
                 </div>
+                ${
+                  manualSub === "folder"
+                    ? `<div class="f-row" style="margin-bottom:0;">
+                         <label>本機資料夾路徑</label>
+                         <input class="f-in mono" id="nsFolderPath" value="${esc(form.folder.path)}" placeholder="例如：~/Data/my-study" spellcheck="false" autocomplete="off">
+                       </div>
+                       <div class="f-grid2">
+                         <div class="f-row" style="margin-bottom:0;">
+                           <label>研究名稱（選填）</label>
+                           <input class="f-in" id="nsDraftName" value="${esc(form.folder.name)}" placeholder="留空使用資料夾名稱">
+                         </div>
+                         <div class="f-row" style="margin-bottom:0;">
+                           <label>資料集名稱（選填）</label>
+                           <input class="f-in" id="nsFolderDsName" value="${esc(form.folder.datasetName)}" placeholder="留空使用資料夾名稱">
+                         </div>
+                       </div>`
+                    : `<div class="f-row" style="margin-bottom:0;">
+                         <label>研究名稱</label>
+                         <input class="f-in" id="nsDraftName" value="${esc(form.manual.name)}" placeholder="輸入研究名稱">
+                       </div>`
+                }
               </div>`;
           }
 
@@ -3608,10 +3658,52 @@
             };
           });
 
+          body.querySelectorAll("#nsManualSeg [data-msub]").forEach((b) => {
+            b.onclick = () => {
+              manualSub = b.dataset.msub;
+              renderDialogBody();
+            };
+          });
+
+          const canSubmit = () => {
+            const payload = resolveStudyPayload();
+            return mode === "manual" && manualSub === "folder"
+              ? Boolean(payload.folderPath)
+              : Boolean(payload.name);
+          };
+
+          const folderIn = $("#nsFolderPath", body);
+          if (folderIn) {
+            folderIn.oninput = () => {
+              form.folder.path = folderIn.value;
+              syncFooter();
+            };
+            folderIn.onkeydown = (ev) => {
+              if (ev.key === "Enter" && canSubmit()) {
+                ev.preventDefault();
+                doCreate();
+              }
+            };
+          }
+
+          const folderDsIn = $("#nsFolderDsName", body);
+          if (folderDsIn) {
+            folderDsIn.oninput = () => {
+              form.folder.datasetName = folderDsIn.value;
+            };
+            folderDsIn.onkeydown = (ev) => {
+              if (ev.key === "Enter" && canSubmit()) {
+                ev.preventDefault();
+                doCreate();
+              }
+            };
+          }
+
           const nameIn = $("#nsDraftName", body);
           if (nameIn) {
             nameIn.oninput = () => {
-              if (mode === "manual") form.manual.name = nameIn.value;
+              if (mode === "manual" && manualSub === "folder") form.folder.name = nameIn.value;
+              else if (mode === "manual") form.manual.name = nameIn.value;
               else if (mode === "echo") form.echo.name = nameIn.value;
               else if (mode === "council") form.council.name = nameIn.value;
               else if (mode === "import" && importSub === "doc") form.doc.name = nameIn.value;
@@ -3619,7 +3711,7 @@
               syncFooter();
             };
             nameIn.onkeydown = (ev) => {
-              if (ev.key === "Enter" && resolveStudyPayload().name) {
+              if (ev.key === "Enter" && canSubmit()) {
                 ev.preventDefault();
                 doCreate();
               }

@@ -669,13 +669,14 @@ table.plan .src { color: var(--faint); font-size: 11px; }
 }
 .writebar-dock .writebar.capsule { position: static; margin: 0 auto; max-width: 100%; }
 .writebar.capsule { position: sticky; top: 10px; z-index: 5; max-width: 100%; margin: 10px auto 14px; }
-/* top bar secondary accent button for 討論草稿 */
+/* top bar secondary accent button for AI menu */
 .top .pc-draft-btn {
   height: 30px; padding: 0 10px; border: 1px solid var(--accent-text);
   background: transparent; color: var(--accent-text); font: 600 12.5px var(--sans); gap: 5px;
 }
 .top .pc-draft-btn:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); }
 .top .pc-draft-btn svg.i { width: 15px; height: 15px; }
+.top .pc-draft-btn svg.i.caret { width: 12px; height: 12px; opacity: 0.85; }
 /* jump positioning & flash highlight */
 #paper > *, #paper .tex-figure, #paper .tex-table, #paper h2 { scroll-margin-top: 76px; }
 @keyframes pc-jump-flash {
