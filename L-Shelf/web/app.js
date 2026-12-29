@@ -1054,6 +1054,8 @@
       if ((S.hover ?? S.focus) !== id || request !== cardRequest) return;
       $("cDesc").textContent = d.description ?? "";
       const paths = it.sensitive ? [] : d.paths ?? [];
+      it._paths = paths;
+      paintUses(it);
       if (paths.length) {
         const parts = paths[0].split("/").filter(Boolean);
         const label = parts.length > 1 ? parts.slice(-3, -1).join(" / ") : "/";
@@ -1209,7 +1211,23 @@
       box.lastChild.replaceWith(inp); inp.focus();
     };
     const add = h("button", { type: "button", class: "ico tiny", "aria-label": "加用途", onclick: (e) => LoreShell.menu(e.currentTarget, [...rest.map((u) => ({ label: useLabel(u), run: () => putUses(it, [...mine, u]) })), ...(rest.length ? ["-"] : []), { icon: "plus", label: "新增類別…", run: addNew }]) }, icon("plus"));
-    box.replaceChildren(...chips, add);
+    const tagBtn = !S.demo && !it.sensitive && it._paths?.length && window.LoreFiling?.openTagForm
+      ? h("button", {
+          type: "button",
+          class: "ico tiny",
+          "aria-label": "套用 Finder 標籤",
+          title: "套用 Finder 標籤",
+          onclick: () => window.LoreFiling.openTagForm({
+            paths: it._paths,
+            name: it.name,
+            onApplied: async () => {
+              S.detail.delete(it.id);
+              await updateCard(it.id);
+            },
+          }),
+        }, icon("tag"))
+      : null;
+    box.replaceChildren(...[...chips, add, tagBtn].filter(Boolean));
   }
   async function putUses(it, use) {
     try {
@@ -1553,6 +1571,14 @@
   const shell = LoreShell.mount({
     app: "ls", brand: "L/SHELF", host: "#top",
     home: () => zoomTo(S.zoomT < 0.5 ? 1 : 0),
+    ai: {
+      icon: "spark",
+      label: "Echo",
+      run: () => {
+        if (S.demo || CFG.demo) { LoreShell.toast("示範模式無法連線 L-Echo"); return; }
+        window.LoreShell?.focus?.invoke?.({ function: "discuss" });
+      },
+    },
     general: buildGeneral,
     keys: [{ label: "搜尋", keys: "/" }, { label: "檔案歸位", keys: "G" }, { label: "往該方向移動", keys: "← ↑ → ↓" }, { label: "放大／縮小", keys: "+ −" }, { label: "開啟", keys: "↵" }, { label: "收起", keys: "Esc" }],
   });
@@ -1595,17 +1621,6 @@
     },
   });
   syncEchoSeat();
-  // compact "問 Echo" reverse-invoke button in the top bar right slot
-  const echoBtn = h("button", {
-    type: "button",
-    class: "filing-trig echo-trig",
-    "aria-label": "問 Echo",
-    onclick: () => {
-      if (S.demo || CFG.demo) { LoreShell.toast("示範模式無法連線 L-Echo"); return; }
-      window.LoreShell?.focus?.invoke?.({ function: "discuss" });
-    },
-  }, icon("spark"), h("span", {}, "問 Echo"));
-  shell.slots.right.append(echoBtn);
   // ── filing confirmation drawer (in-app 歸位 button) ──
   const filingCtl = window.LoreFiling?.mount({
     slot: shell.slots.right,

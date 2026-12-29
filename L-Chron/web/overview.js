@@ -125,7 +125,7 @@ window.ChronOverview = (function () {
       </div></div>`;
   }
 
-  function show(host, cards, open, quick, refresh, onCreate) {
+  function show(host, cards, open, actions, refresh) {
     const rows = list(cards);
     const studies = rows.filter(r=>r.isStudy).length;
     let city = null;
@@ -140,46 +140,20 @@ window.ChronOverview = (function () {
         <select class="ov-sort" aria-label="排列方式"><option value="order">專案順序</option><option value="focus">近期活躍</option><option value="due">期限優先</option></select>
         <time class="ov-date">${iconHtml("calendar")}<span>${(cards[0]?.overview?.through || ChronApi.today()).replaceAll("-", ".")}</span></time>
         ${ChronApi.isDemo() ? "" : `<button type="button" class="hud-btn" data-sync-git title="整理已綁定的 Git 進度">${iconHtml("layers")}<span>整理</span></button>`}
-        <button type="button" class="hud-btn hud-primary" data-create title="新增專案 (N)">${iconHtml("plus")}<span>新增</span></button>
+        <button type="button" class="hud-btn hud-primary" data-create aria-haspopup="menu" aria-expanded="false" title="新增">${iconHtml("plus")}<span>新增</span><span class="btn-caret" aria-hidden="true">${iconHtml("chevron")}</span></button>
       </div></header>
       <div class="ov-body"><div class="ov-left"><div class="ov-item ov-heading">
         <span>專案與學習</span><span>進度</span><span>近 7 日</span><span>期限</span>
       </div><div class="ov-rows"></div><div class="ov-pages"></div><div class="ov-companion"></div></div>
-      <section class="ov-right"></section></div>
-      <div class="ov-bottom"><select class="ov-destination" aria-label="記錄到專案">${rows.map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select>
-      <button type="button" class="ov-echo" data-echo title="喚起 L-Echo 討論進度或草擬里程碑" aria-label="喚起 L-Echo">${iconHtml("spark")}<span>Echo</span></button></div>`;
+      <section class="ov-right"></section></div>`;
     const right = get(".ov-right"), controls=get(".ov-controls select");
-    const dest = get(".ov-destination");
-    const echoBtn = get("[data-echo]");
-    const bar = quick({ get pid() { return dest.value; }, sname: id=>id });
-    get(".ov-bottom").insertBefore(bar, echoBtn);
-    dest.onchange = () => { LoreShell.focus.now(); };
-    if (echoBtn) echoBtn.onclick = async () => {
-      if (ChronApi.isDemo()) { LoreShell.toast("示範模式無法喚起 L-Echo"); return; }
-      const input = get("#qin");
-      const text = input?.value.trim() || "";
-      const pid = dest.value || active?.id || "";
-      const row = rows.find(r => r.id === pid);
-      echoBtn.disabled = true;
-      try {
-        await LoreShell.focus.invoke({
-          doc: pid,
-          title: row ? row.name : "進度總覽",
-          state: { view: "overview", ...(pid ? { selected: pid } : {}) },
-          prompt: text || undefined,
-          launch: true,
-        });
-      } finally {
-        if (echoBtn.isConnected) echoBtn.disabled = false;
-      }
-    };
     if (!get("input[type=search]")) view.search = "";
     controls.value = view.sort;
     controls.onchange = () => { view.sort=controls.value; view.page=0; draw(); };
     const search = get("input[type=search]");
     if (search) search.oninput = () => { view.search=search.value; view.page=0; draw(); };
     const createBtn = get("[data-create]");
-    if (createBtn && onCreate) createBtn.onclick = onCreate;
+    if (createBtn && actions?.onAddMenu) createBtn.onclick = () => actions.onAddMenu(createBtn, active?.id || view.selected || rows[0]?.id);
     const syncBtn = get("[data-sync-git]");
     if (syncBtn) syncBtn.onclick = async () => {
       syncBtn.disabled = true;
@@ -215,10 +189,8 @@ window.ChronOverview = (function () {
       get(".ov-rows").innerHTML = current.map(rowHtml).join("") || '<p>沒有符合的專案</p>';
       get(".ov-pages").innerHTML = pages>1 ? `<button data-page="-1" ${view.page?"":"disabled"}>← 上一頁</button>　${view.page+1} / ${pages}　<button data-page="1" ${view.page+1===pages?"disabled":""}>下一頁 →</button>` : "";
       active = current.find(r=>r.id===view.selected) || current.find(r=>r===leader) || current[0];
-      if (active && !get("#qin").value && !get("#qprev").children.length) dest.value=active.id;
       detail();
     }
-    // Preview never changes the destination of an in-progress quick note.
     function preview(row) {
       const r = row ?? active, box = get(".ov-focus");
       if (!r || !box || view.trend) return;
@@ -267,8 +239,8 @@ window.ChronOverview = (function () {
       if (b.hasAttribute("data-switch")) { view.trend=!view.trend; detail(); }
       if (b.hasAttribute("data-trend")) {
         active=r;
-        if (!get("#qin").value && !get("#qprev").children.length) dest.value=r.id;
         view.trend=true;
+        LoreShell.focus.now();
         detail();
       }
       if (b.hasAttribute("data-motion")) {

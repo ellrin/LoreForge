@@ -1,6 +1,6 @@
 // L-Chron page: sidebar-less spatial HUD, ambient telemetry stage, overview + breadcrumb project
-// views (dashboard from layout spec, timeline, milestones, feed, sources, settings), one-sentence
-// command input, and the creation flow. Data only through ChronApi (demo data only with `?demo`).
+// views (dashboard from layout spec, timeline, milestones, feed, sources, settings), manual
+// entry & milestone forms, and the creation flow. Data only through ChronApi (demo data only with `?demo`).
 (async function () {
   const { esc } = ChronBlocks.util;
   const ic = (n) => icon(n).outerHTML;
@@ -95,11 +95,34 @@
     el.append(bindSec);
   }
 
+  let echoBusy = false;
+  async function invokeEcho() {
+    if (ChronApi.isDemo()) { LoreShell.toast("示範模式無法喚起 L-Echo"); return; }
+    if (echoBusy) return;
+    echoBusy = true;
+    try {
+      const cur = S.pid ? S.projects.find((x) => x.project.id === S.pid)?.project : null;
+      const selId = S.pid || ChronOverview.view.selected || S.projects[0]?.project.id || "";
+      const selProj = selId ? S.projects.find((x) => x.project.id === selId)?.project : null;
+      await LoreShell.focus.invoke({
+        doc: selId,
+        title: cur ? cur.name : (selProj ? selProj.name : "進度總覽"),
+        state: S.pid ? { view: S.view } : { view: "overview", ...(selId ? { selected: selId } : {}) },
+        launch: true,
+      });
+    } catch (e) {
+      LoreShell.toast(e.message, { err: true });
+    } finally {
+      echoBusy = false;
+    }
+  }
+
   LoreShell.mount({
     app: "ch", brand: "L/CHRON", host: "#top",
     home: () => home(),
+    ai: { icon: "spark", label: "Echo", run: invokeEcho },
     general: buildGeneral,
-    keys: [{ label: "記一筆", keys: "/" }, { label: "新增專案", keys: "N" }],
+    keys: [{ label: "手動記一筆", keys: "/" }, { label: "新增專案", keys: "N" }],
   });
 
   // ── ambient telemetry backdrop (L-Shelf lback DNA: static, repainted only on resize / theme) ──
@@ -257,7 +280,7 @@
     main.classList.toggle("ov-main", overview);
     main.scrollTop = 0;
     if (overview) {
-      closeOverview = ChronOverview.show(main, S.projects, select, quickBar, reloadProjects, openCreate);
+      closeOverview = ChronOverview.show(main, S.projects, select, { onAddMenu: openAddMenu }, reloadProjects);
       LoreShell.focus.now();
       return;
     }
@@ -357,6 +380,7 @@
           <nav class="vtabs" aria-label="檢視切換">${tabsHtml}</nav>
           ${ChronApi.isDemo() ? "" : `<button type="button" class="hud-btn" id="syncGitBtn" title="整理這個專案的 Git 進度">${ic("layers")}<span>整理</span></button>`}
           ${S.view === "dashboard" ? `<button type="button" class="hud-btn" id="relayout">${ic("layout")}<span>換版面</span></button>` : ""}
+          <button type="button" class="hud-btn hud-primary" id="projAddBtn" aria-haspopup="menu" aria-expanded="false" title="新增">${ic("plus")}<span>新增</span><span class="btn-caret" aria-hidden="true">${ic("chevron")}</span></button>
         </div>
       </header>`;
 
@@ -465,7 +489,8 @@
       syncBtn.disabled = false;
       syncBtn.innerHTML = `${ic("layers")}<span>整理</span>`;
     };
-    v.append(quickBar(ctx));
+    const projAddBtn = v.querySelector("#projAddBtn");
+    if (projAddBtn) projAddBtn.onclick = () => openAddMenu(projAddBtn, pid);
     if (S.settings && S.settings.schedule === "missing") {
       const h = document.createElement("div");
       h.className = "sched-hint";
@@ -545,64 +570,200 @@
     }
   }
 
-  // ── one sentence → preview (+ up to 3 Brain cards) → confirm ──
-  function quickBar(ctx) {
-    const wrap = document.createElement("div");
-    wrap.className = "quick-wrap";
-    wrap.innerHTML = `<div class="quick">${ic("pen")}<input id="qin" placeholder="記一筆或新增里程碑…"><span class="kbd">/</span><span id="qmic"></span><button class="qsend" id="qgo" aria-label="送出">${ic("send")}</button></div><div id="qprev"></div>`;
-    const input = wrap.querySelector("#qin");
-    if (window.LoreChoices && LoreChoices.mic) { const m = LoreChoices.mic(input, () => go()); if (m) wrap.querySelector("#qmic").append(m); }
-    async function go() {
-      const text = input.value.trim(), send = wrap.querySelector("#qgo"), box = wrap.querySelector("#qprev");
-      if (!text || send.disabled) return;
-      // the reading takes seconds: say so, take no second press, and let him stop it
-      let stopped = false, pv;
-      send.disabled = input.readOnly = true;
-      const over = () => { send.disabled = input.readOnly = false; };
-      box.innerHTML = `<div class="preview-card" role="status"><span class="what">整理中…</span><button class="ghost" id="qstop">取消</button></div>`;
-      box.querySelector("#qstop").onclick = () => { stopped = true; box.innerHTML = ""; over(); input.focus(); };
-      try { pv = await ChronApi.quick(text, ctx.pid); } catch (e) { if (!stopped) { box.innerHTML = ""; over(); LoreShell.toast(e.message, { err: true }); } return; }
-      if (stopped) return;
-      box.innerHTML = ""; over();
-      const destination = S.projects.find(item => item.project.id === pv.project);
-      if (!destination) { LoreShell.toast("請重新選取專案", { err: true }); return; }
-      const a = pv.action;
-      const vals = (v) => Object.entries(v || {}).map(([k, n]) => `${esc(ctx.sname(k))} ${Array.isArray(n) ? esc(n.join("、")) : "+" + n}`).join("・");
-      const what = a.do === "milestone" ? `新里程碑 <b>${esc(a.milestone.title)}</b>${a.milestone.deadline ? "" : "（無期限）"}`
-        : a.do === "values" ? `數值 <b>${vals(a.values)}</b>`
-        : `紀錄 <b>${esc(a.entry.text)}</b>${Object.keys(a.entry.values || {}).length ? "・" + vals(a.entry.values) : ""}`;
-      const day = a.do === "values" ? a.date : a.entry ? a.entry.date : "";
-      const prev = wrap.querySelector("#qprev");
-      prev.innerHTML = `<div class="preview-card"><span class="what"><span class="lab rg0">${esc(destination.project.name)}</span> <span style="font:500 11px var(--mono);color:var(--faint)">${esc(day)}</span><br>${what}<span class="sugg" id="qsug"></span></span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
-      const used = new Set();
-      if (a.do === "entry") {
-        ChronApi.suggest(a.entry.text, a.entry.tags || []).then((cards) => {
-          const box = prev.querySelector("#qsug");
-          if (!box) return;
-          for (const c of (cards || []).slice(0, 3)) {
-            const chip = document.createElement("button");
-            chip.className = "chip sug"; chip.title = c.url;
-            chip.textContent = c.title;
-            chip.onclick = () => {
-              a.entry.refs = a.entry.refs || [];
-              if (used.has(c.url)) { used.delete(c.url); a.entry.refs = a.entry.refs.filter((u) => u !== c.url); chip.classList.remove("on"); }
-              else { used.add(c.url); a.entry.refs.push(c.url); chip.classList.add("on"); }
-            };
-            box.append(chip);
-          }
-        }).catch(() => { /* suggestions are optional */ });
-      }
-      prev.querySelector("#qno").onclick = () => (prev.innerHTML = "");
-      prev.querySelector("#qok").onclick = async () => {
-        try { await ChronApi.commit(pv); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
-        if (used.size) ChronApi.suggestUsed([...used]).catch(() => {});
-        prev.innerHTML = ""; input.value = ""; LoreShell.toast("記下了");
-        reloadProjects();
-      };
+  // ── folded manual add menu & Zero-AI modal forms ──
+  function openAddMenu(anchor, defaultPid) {
+    closeView?.();
+    const targetPid = defaultPid || S.pid || ChronOverview.view.selected || S.projects[0]?.project.id || "";
+    const items = [];
+    if (S.projects.length) {
+      items.push(
+        { icon: "pen", label: "手動記一筆", kbd: "/", run: () => openAddEntry(targetPid) },
+        { icon: "target", label: "手動新增里程碑", run: () => openAddMilestone(targetPid) },
+        "-",
+      );
     }
-    wrap.querySelector("#qgo").onclick = go;
-    input.onkeydown = (e) => { if (e.key === "Enter") go(); };
-    return wrap;
+    items.push({ icon: "plus", label: "新增專案", kbd: "N", run: () => openCreate() });
+    LoreShell.menu(anchor, items);
+  }
+
+  async function openAddEntry(defaultPid) {
+    closeView?.();
+    if (!S.projects.length) { LoreShell.toast("請先建立專案"); return; }
+    const initPid = (defaultPid && S.projects.some((x) => x.project.id === defaultPid))
+      ? defaultPid
+      : S.projects[0].project.id;
+    const projOpts = S.projects.map(({ project: p }) =>
+      `<option value="${esc(p.id)}"${p.id === initPid ? " selected" : ""}>${esc(p.name)}</option>`
+    ).join("");
+
+    let curSeries = [];
+    await LoreShell.form({
+      title: "手動記一筆",
+      build: (body) => {
+        body.innerHTML = `<div class="ch-form-grid">
+          <label class="field"><span>專案</span><select class="set-input" id="me-pid">${projOpts}</select></label>
+          <label class="field"><span>日期</span><input class="set-input" type="date" id="me-date" value="${esc(ChronApi.today())}"></label>
+          <label class="field full"><span>內容</span><textarea class="set-input" id="me-text" rows="3" placeholder="做了什麼、進度或想法…"></textarea></label>
+          <label class="field full" id="me-ms-wrap" hidden><span>關聯里程碑（選填）</span><select class="set-input" id="me-ms"></select></label>
+          <label class="field" id="me-sid-wrap" hidden><span>數值項目（選填）</span><select class="set-input" id="me-sid"></select></label>
+          <label class="field" id="me-val-wrap" hidden><span>數值</span><input class="set-input" id="me-val" placeholder="輸入數值"></label>
+        </div>`;
+
+        const pidSel = body.querySelector("#me-pid");
+        const msWrap = body.querySelector("#me-ms-wrap");
+        const msSel = body.querySelector("#me-ms");
+        const sidWrap = body.querySelector("#me-sid-wrap");
+        const sidSel = body.querySelector("#me-sid");
+        const valWrap = body.querySelector("#me-val-wrap");
+        const valInp = body.querySelector("#me-val");
+
+        const syncValInput = () => {
+          const s = curSeries.find((x) => x.id === sidSel.value);
+          valWrap.hidden = !s;
+          if (!s) { valInp.value = ""; return; }
+          if (s.kind === "set") {
+            valInp.type = "text";
+            valInp.removeAttribute("step");
+            valInp.placeholder = "多個以逗號分隔";
+          } else {
+            valInp.type = "number";
+            valInp.step = "any";
+            valInp.placeholder = s.unit ? `數值（${s.unit}）` : "輸入數值";
+          }
+        };
+
+        let loadSeq = 0;
+        const loadProjectMeta = async (pid) => {
+          const seq = ++loadSeq;
+          const detail = await ChronApi.project(pid).catch(() => null);
+          if (seq !== loadSeq || !body.isConnected) return;
+          const ms = detail?.milestones || [];
+          msWrap.hidden = !ms.length;
+          msSel.innerHTML = `<option value="">不指定</option>` + ms.map((m) => `<option value="${esc(m.id)}">${esc(m.title)}</option>`).join("");
+          curSeries = detail?.series || [];
+          sidWrap.hidden = !curSeries.length;
+          sidSel.innerHTML = `<option value="">不記錄數值</option>` + curSeries.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.unit ? `（${esc(s.unit)}）` : ""}</option>`).join("");
+          syncValInput();
+        };
+
+        pidSel.onchange = () => loadProjectMeta(pidSel.value);
+        sidSel.onchange = syncValInput;
+        loadProjectMeta(initPid);
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "儲存",
+          primary: true,
+          run: async (dlg, body) => {
+            const targetPid = body.querySelector("#me-pid").value;
+            const date = body.querySelector("#me-date").value;
+            const text = body.querySelector("#me-text").value.trim();
+            const msId = body.querySelector("#me-ms")?.value || "";
+            const sid = body.querySelector("#me-sid")?.value || "";
+            const rawVal = body.querySelector("#me-val")?.value.trim() || "";
+            const values = {};
+            if (sid && rawVal) {
+              const s = curSeries.find((x) => x.id === sid);
+              if (s?.kind === "set") {
+                const names = rawVal.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean);
+                if (names.length) values[sid] = names;
+              } else {
+                const num = Number(rawVal);
+                if (!Number.isFinite(num)) { LoreShell.toast("數值格式不正確", { err: true }); return false; }
+                values[sid] = num;
+              }
+            }
+            if (!date) { LoreShell.toast("請選擇日期", { err: true }); return false; }
+            if (!text && !Object.keys(values).length) { LoreShell.toast("請輸入內容或數值", { err: true }); body.querySelector("#me-text").focus(); return false; }
+            if (ChronApi.isDemo()) { LoreShell.toast("示範模式無法寫入紀錄"); return true; }
+            try {
+              await ChronApi.addEntry(targetPid, {
+                id: "",
+                date,
+                text,
+                tags: [],
+                refs: [],
+                milestone: msId || null,
+                values,
+                origin: "manual",
+              });
+              LoreShell.toast("已記下一筆");
+              reloadProjects();
+              return true;
+            } catch (e) {
+              LoreShell.toast(e.message, { err: true });
+              return false;
+            }
+          },
+        },
+      ],
+    });
+  }
+
+  async function openAddMilestone(defaultPid) {
+    closeView?.();
+    if (!S.projects.length) { LoreShell.toast("請先建立專案"); return; }
+    const initPid = (defaultPid && S.projects.some((x) => x.project.id === defaultPid))
+      ? defaultPid
+      : S.projects[0].project.id;
+    const projOpts = S.projects.map(({ project: p }) =>
+      `<option value="${esc(p.id)}"${p.id === initPid ? " selected" : ""}>${esc(p.name)}</option>`
+    ).join("");
+
+    await LoreShell.form({
+      title: "手動新增里程碑",
+      build: (body) => {
+        body.innerHTML = `<div class="ch-form-grid">
+          <label class="field full"><span>專案</span><select class="set-input" id="mm-pid">${projOpts}</select></label>
+          <label class="field full"><span>標題</span><input class="set-input" id="mm-title" placeholder="例如：完成初稿、通過檢定"></label>
+          <label class="field"><span>期限（選填）</span><input class="set-input" type="date" id="mm-due"></label>
+          <label class="field"><span>目前進度（%）</span><input class="set-input" type="number" id="mm-pct" min="0" max="100" value="0"></label>
+        </div>`;
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "新增",
+          primary: true,
+          run: async (dlg, body) => {
+            const targetPid = body.querySelector("#mm-pid").value;
+            const title = body.querySelector("#mm-title").value.trim();
+            const due = body.querySelector("#mm-due").value;
+            const pct = Math.max(0, Math.min(100, Number(body.querySelector("#mm-pct").value) || 0));
+            if (!title) { LoreShell.toast("請輸入里程碑標題", { err: true }); body.querySelector("#mm-title").focus(); return false; }
+            if (ChronApi.isDemo()) { LoreShell.toast("示範模式無法新增里程碑"); return true; }
+            try {
+              const detail = await ChronApi.project(targetPid);
+              const existing = detail?.milestones || [];
+              const nextOrder = existing
+                .filter((m) => !m.parent)
+                .reduce((mx, m) => Math.max(mx, m.order || 0), -1) + 1;
+              const next = {
+                id: "",
+                parent: null,
+                title,
+                tags: [],
+                start: null,
+                created: ChronApi.today(),
+                deadline: due ? { kind: "date", date: due } : null,
+                weight: 1.0,
+                order: nextOrder,
+                done_at: null,
+                progress: { kind: "manual", pct },
+              };
+              await ChronApi.putMilestones(targetPid, [...existing, next]);
+              LoreShell.toast("已新增里程碑");
+              reloadProjects();
+              return true;
+            } catch (e) {
+              LoreShell.toast(e.message, { err: true });
+              return false;
+            }
+          },
+        },
+      ],
+    });
   }
 
   // ── creation: starters + form + native file/folder picker → 直接建立 or model flow ──
@@ -957,7 +1118,7 @@
     area: () => ({ clear: $(".ov-left"), room: $(".ov-right") }),
     doc: () => {
       const cur = S.pid ? S.projects.find((x) => x.project.id === S.pid)?.project : null;
-      const selected = !S.pid ? ($(".ov-destination")?.value || ChronOverview.view.selected || "") : "";
+      const selected = !S.pid ? (ChronOverview.view.selected || S.projects[0]?.project.id || "") : "";
       const state = { view: S.view };
       if (selected) state.selected = selected;
       return {
@@ -969,7 +1130,6 @@
     onTurn: () => {
       if (ChronApi.isDemo()) return;
       if (document.querySelector("dialog[open]") || $("#projMenu:not([hidden])")) return;
-      if ($("#qin")?.value || $("#qprev")?.children.length) return;
       reloadProjects();
     },
   });
@@ -990,7 +1150,6 @@
   const silentRefresh = () => {
     if (ChronApi.isDemo()) return;
     if (document.hidden || document.querySelector("dialog[open]") || $("#projMenu:not([hidden])")) return;
-    if ($("#qin")?.value || $("#qprev")?.children.length) return;
     const now = Date.now();
     if (now - lastAutoRefresh < 5000) return;
     lastAutoRefresh = now;
@@ -1004,7 +1163,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea, select") || document.querySelector("dialog[open]")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "/") { e.preventDefault(); const i = $("#qin"); if (i) i.focus(); }
+    if (e.key === "/" && S.projects.length) { e.preventDefault(); openAddEntry(S.pid || ChronOverview.view.selected); }
     if (e.key === "n" || e.key === "N") { e.preventDefault(); openCreate(); }
   });
 })();

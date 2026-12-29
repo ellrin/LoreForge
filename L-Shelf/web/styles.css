@@ -277,7 +277,6 @@ body { background: var(--bg); }
   font: 600 12.5px var(--sans); cursor: pointer;
 }
 .filing-trig:hover { border-color: var(--accent-2-text); color: var(--accent-2-text); }
-.echo-trig:hover { border-color: var(--accent-text); color: var(--accent-text); }
 .filing-trig.has-items { border-color: color-mix(in srgb, var(--accent) 65%, var(--line-strong)); }
 .filing-trig svg.i { width: 14px; height: 14px; }
 .filing-badge {
@@ -432,6 +431,15 @@ body { background: var(--bg); }
 .fp-in-rename:focus { border-color: var(--accent); }
 .fp-in-tag { display: inline-flex; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: 500 12px var(--sans); }
 .fp-in-dismiss { cursor: pointer; font-size: 12.5px; justify-self: end; }
+
+/* compact Finder tag modal */
+.fp-tag-target { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 12px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); font: 500 13px var(--mono); color: var(--text); overflow: hidden; }
+.fp-tag-target svg.i { width: 15px; height: 15px; color: var(--accent-2-text); flex: none; }
+.fp-tag-target span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-tag-picks { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.fp-tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fp-tag-chips .chip { cursor: pointer; }
+.fp-tag-chips .chip.on { color: var(--accent-text); border-color: var(--accent-text); background: var(--accent-soft); }
 
 .file-locations summary, .file-locations button, .folder-scope {
   color: var(--accent-2-text); cursor: pointer; font: inherit; text-align: left;

@@ -15,8 +15,7 @@
 }
 .ov-main * { box-sizing: border-box; }
 .ov-main > .vhead,
-.ov-main > .ov-body,
-.ov-main > .ov-bottom {
+.ov-main > .ov-body {
   width: 100%;
   max-width: 1440px;
   margin-inline: auto;
@@ -92,9 +91,7 @@
   color: var(--muted);
   white-space: nowrap;
 }
-.ov-date svg,
-.ov-echo svg { width: 16px; height: 16px; flex: none; }
-.ov-date svg { color: var(--accent-2-text); }
+.ov-date svg { width: 16px; height: 16px; flex: none; color: var(--accent-2-text); }
 
 /* ── Dual-Panel Frosted Main Stage (Tier 1 Panels) ── */
 .ov-body {
@@ -342,81 +339,6 @@
   background: color-mix(in srgb, var(--tone) 14%, transparent);
 }
 
-/* ── Bottom Frosted Quick-Capture Capsule Dock (Tier 1) ── */
-.ov-bottom {
-  --panel-accent: var(--accent-2-text);
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 58px;
-  padding: 6px 14px;
-  border-radius: var(--r-lg);
-  border: 1px solid var(--line);
-  border-top: 1.5px solid color-mix(in srgb, var(--panel-accent) 62%, transparent);
-  background: color-mix(in srgb, var(--panel) 84%, transparent);
-  -webkit-backdrop-filter: blur(15px);
-  backdrop-filter: blur(15px);
-  box-shadow: 0 10px 32px color-mix(in srgb, var(--bg) 56%, transparent);
-  color: var(--muted);
-}
-:root[data-mode="light"] .ov-bottom {
-  background: color-mix(in srgb, var(--panel) 93%, transparent);
-  box-shadow: 0 6px 22px color-mix(in srgb, var(--text) 8%, transparent);
-}
-.ov-bottom .quick-wrap { flex: 1; min-width: 0; flex-direction: column-reverse; }
-.ov-bottom .quick {
-  height: 40px;
-  border: 0;
-  background: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  padding: 0 4px;
-  box-shadow: none;
-}
-.ov-bottom .quick:focus-within { background: none; box-shadow: none; }
-.ov-bottom .ov-destination {
-  max-width: 22%;
-  min-width: 0;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--text);
-  font: 500 13.5px var(--sans);
-  text-overflow: ellipsis;
-  cursor: pointer;
-  outline: none;
-  transition: border-color .14s, background .14s;
-}
-.ov-bottom .ov-destination:hover,
-.ov-bottom .ov-destination:focus-visible {
-  border-color: var(--accent-2-text);
-  background: var(--surface-hover);
-}
-.ov-echo {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: var(--r-pill);
-  border: 1px solid color-mix(in srgb, var(--ice) 42%, transparent);
-  background: color-mix(in srgb, var(--ice) 10%, transparent);
-  color: var(--ice);
-  font: 600 13.5px/1 var(--mono);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: border-color .14s, background .14s, color .14s;
-}
-.ov-echo:hover:not(:disabled) {
-  border-color: var(--ice);
-  background: color-mix(in srgb, var(--ice) 18%, transparent);
-}
-
 /* ── 7-Row Monday-Aligned 12-Week Heatmap ── */
 .ov-trend {
   flex: 1;
@@ -586,8 +508,6 @@
   .ov-focus h2 { font-size: 19px; margin: 2px 0; }
   .ov-city { min-height: 160px; }
   .ov-foot { min-height: 34px; padding-top: 10px; }
-  .ov-bottom { min-height: 48px; padding: 3px 10px; }
-  .ov-bottom .quick { height: 36px; }
   .ov-trend { gap: 6px; }
   .ov-weeks { height: 68px; }
   .ov-cal { --cal-gap: 2px; row-gap: 4px; }
@@ -602,23 +522,18 @@
   .ov-body { display: flex; flex-direction: column; max-height: none; flex: none; gap: 14px; }
   .ov-right { min-height: 440px; }
   .ov-city { flex: auto; height: 320px; }
-  .ov-echo { padding: 0 10px; }
   .ov-controls { gap: 8px; }
   .ov-rows .ov-item { min-height: 52px; }
 }
 
 @media (max-width: 720px) {
   .ov-date { display: none; }
-  .ov-echo { width: 34px; padding: 0; }
-  .ov-echo span { display: none; }
   .ov-main { padding: 10px 12px 14px; gap: 10px; }
   .ov-left, .ov-right { padding: 12px 14px; }
   .ov-item { grid-template-columns: minmax(0, 1fr) 88px 82px 66px; gap: 6px; }
   .ov-item button.ov-link { flex-direction: column; align-items: flex-start; gap: 2px; }
   .ov-link b { max-width: 100%; }
   .ov-item button.ov-due { font-size: 12px; }
-  .ov-bottom { padding: 4px 8px; gap: 6px; min-height: 50px; }
-  .ov-bottom .ov-destination { max-width: 34%; }
 }
 
 @media (max-width: 540px) {
@@ -634,7 +549,5 @@
   .ov-dates button, .ov-dates .ov-pad { font-size: 11.5px; min-height: 23px; padding: 2px 0; }
   .ov-weeks b, .ov-months span, .ov-weekdays span { font-size: 11.5px; }
   .ov-foot small { font-size: 12px; }
-  .ov-bottom .kbd { display: none; }
-  .ov-bottom .quick { gap: 6px; }
   .ov-city { height: 260px; }
 }

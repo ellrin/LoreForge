@@ -87,6 +87,114 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  function parseTagInput(raw) {
+    const out = [];
+    const seen = new Set();
+    for (const part of String(raw || "").split(/[,，、;；]/)) {
+      const t = part.trim();
+      if (!t) continue;
+      const k = t.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(t);
+    }
+    return out;
+  }
+
+  async function openTagForm({ path, paths, name, onApplied } = {}) {
+    const list = (paths?.length ? paths : path ? [path] : []).filter(Boolean);
+    if (!list.length) {
+      LoreShell.toast("找不到檔案路徑", { err: true });
+      return;
+    }
+    await LoreShell.form({
+      title: "套用 Finder 標籤",
+      build: (body) => {
+        const targetEl = list.length > 1
+          ? h("label", { class: "field" }, "目標路徑", h("select", { class: "set-input", id: "ft-path" },
+              ...list.map((p) => h("option", { value: p }, p))))
+          : h("div", { class: "fp-tag-target", title: list[0] }, icon("tag"), h("span", {}, name || folderBasename(list[0])));
+
+        const inp = h("input", {
+          type: "text",
+          class: "set-input",
+          id: "ft-tags",
+          placeholder: "輸入標籤，多個以逗號分隔",
+          autocomplete: "off",
+        });
+        const picksWrap = h("div", { class: "fp-tag-picks", hidden: true });
+        body.append(targetEl, h("label", { class: "field" }, "標籤", inp), picksWrap);
+
+        const syncPicks = () => {
+          const cur = new Set(parseTagInput(inp.value).map((x) => x.toLowerCase()));
+          picksWrap.querySelectorAll("button.chip").forEach((b) => {
+            b.classList.toggle("on", cur.has(b.dataset.tag.toLowerCase()));
+          });
+        };
+        inp.addEventListener("input", syncPicks);
+
+        api("GET", "/api/filing/tags").then((inv) => {
+          if (!body.isConnected) return;
+          const seen = new Set();
+          const suggestions = [];
+          for (const t of [...(inv?.finder_tags ?? []), ...(inv?.topics ?? [])]) {
+            const k = String(t || "").trim().toLowerCase();
+            if (!k || seen.has(k)) continue;
+            seen.add(k);
+            suggestions.push(String(t).trim());
+          }
+          if (!suggestions.length) return;
+          picksWrap.hidden = false;
+          picksWrap.replaceChildren(
+            h("span", { class: "set-label" }, "現有標籤"),
+            h("div", { class: "fp-tag-chips" }, ...suggestions.slice(0, 18).map((t) =>
+              h("button", {
+                type: "button",
+                class: "chip",
+                "data-tag": t,
+                onclick: () => {
+                  const cur = parseTagInput(inp.value);
+                  const idx = cur.findIndex((x) => x.toLowerCase() === t.toLowerCase());
+                  if (idx >= 0) cur.splice(idx, 1);
+                  else cur.push(t);
+                  inp.value = cur.join(", ");
+                  syncPicks();
+                  inp.focus();
+                },
+              }, t)
+            ))
+          );
+          syncPicks();
+        }).catch(() => {});
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "套用",
+          primary: true,
+          run: async (dlg, body) => {
+            const targetPath = body.querySelector("#ft-path")?.value || list[0];
+            const tags = parseTagInput(body.querySelector("#ft-tags")?.value);
+            if (!tags.length) {
+              LoreShell.toast("請輸入至少一個標籤", { err: true });
+              body.querySelector("#ft-tags")?.focus();
+              return false;
+            }
+            try {
+              const res = await api("POST", "/api/filing/tag", { path: targetPath, tags });
+              LoreShell.toast(`已套用標籤：${(res.tags || tags).join("、")}`);
+              await onApplied?.(res.tags || tags);
+              return true;
+            } catch (e) {
+              LoreShell.toast(e.message, { err: true });
+              return false;
+            }
+          },
+        },
+      ],
+    });
+  }
+
   function mount({ slot, host, onOpenChange, onMoved, isDemo }) {
     const st = {
       open: false,
@@ -569,6 +677,15 @@
             { icon: "layers", label: "整包不拆（bundle）", run: () => updatePolicy("bundle", folderPath, true) },
             { icon: "alert", label: "標為個人資料（不上雲）", run: () => updatePolicy("personal", folderPath, true) },
           ];
+      items.push("-", {
+        icon: "tag",
+        label: "套用 Finder 標籤…",
+        run: () => openTagForm({
+          path: row.from,
+          name: folderBasename(row.from),
+          onApplied: () => { loadPlan(false); onMoved?.(); },
+        }),
+      });
       if (row.kind !== "bundle") {
         items.push("-", {
           icon: "trash",
@@ -1477,5 +1594,5 @@
     };
   }
 
-  window.LoreFiling = { mount };
+  window.LoreFiling = { mount, openTagForm };
 })();

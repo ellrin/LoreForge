@@ -81,6 +81,7 @@ window.ChronApi = (function () {
     commit: (preview) => w(() => post("/api/quick/commit", { preview })),
     suggest: (text, tags) => (demo ? Promise.resolve([]) : post("/api/suggest", { text, tags: tags || [], k: 3 })),
     suggestUsed: (urls) => w(() => post("/api/suggest/used", { urls })),
+    addEntry: (pid, e) => w(() => post(`/api/projects/${pid}/entries`, e)),
     putEntry: (pid, e) => put(`/api/projects/${pid}/entries/${e.id}`, e),
     deleteEntry: (pid, eid) => del(`/api/projects/${pid}/entries/${eid}`),
 

@@ -463,89 +463,13 @@ body { background: var(--bg); }
 :root[data-mode="light"] .hud-btn.hud-primary {
   box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 20%, transparent);
 }
-
-/* ── L-Shelf capsule command input (.quick) ── */
-.quick-wrap { display: flex; flex-direction: column; gap: 8px; }
-.quick {
-  display: flex;
+.hud-btn .btn-caret {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  height: 44px;
-  padding: 0 6px 0 16px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--line-strong);
-  background: color-mix(in srgb, var(--panel) 84%, transparent);
-  -webkit-backdrop-filter: blur(15px);
-  backdrop-filter: blur(15px);
-  color: var(--muted);
-  transition: border-color .16s, box-shadow .16s, background .16s;
+  margin-left: -2px;
+  opacity: .85;
 }
-:root[data-mode="light"] .quick {
-  background: color-mix(in srgb, var(--panel) 93%, transparent);
-}
-.quick:focus-within {
-  border-color: var(--accent-2-text);
-  background: color-mix(in srgb, var(--panel) 96%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-2-text) 34%, transparent), 0 0 18px color-mix(in srgb, var(--accent-2) 20%, transparent);
-  color: var(--text);
-}
-:root[data-mode="light"] .quick:focus-within {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-2-text) 22%, transparent);
-}
-.quick > svg { width: 16px; height: 16px; flex: none; color: var(--accent-2-text); }
-.quick input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: none;
-  color: var(--text);
-  font: 400 15px var(--sans);
-}
-.quick input::placeholder { color: var(--faint); }
-.quick .kbd {
-  font: 600 12px/1 var(--mono);
-  color: var(--faint);
-  padding: 4px 7px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
-}
-.quick .qsend {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--accent-text) 50%, transparent);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex: none;
-  transition: background .14s, color .14s;
-}
-.quick .qsend:hover { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.quick .qsend svg { width: 15px; height: 15px; }
-
-.preview-card {
-  --panel-accent: var(--accent-text);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border-radius: var(--r-lg);
-  border: 1px solid var(--line);
-  border-top: 1.5px solid color-mix(in srgb, var(--panel-accent) 76%, transparent);
-  background: color-mix(in srgb, var(--panel) 94%, var(--accent-soft));
-  -webkit-backdrop-filter: blur(15px);
-  backdrop-filter: blur(15px);
-  box-shadow: 0 10px 32px color-mix(in srgb, var(--bg) 56%, transparent);
-  font-size: 14.5px;
-}
-:root[data-mode="light"] .preview-card {
-  box-shadow: 0 6px 22px color-mix(in srgb, var(--text) 8%, transparent);
-}
-.preview-card .what { flex: 1; min-width: 0; line-height: 1.55; }
+.hud-btn .btn-caret svg { width: 13px; height: 13px; }
 
 .sched-hint {
   display: inline-flex;
@@ -1640,9 +1564,17 @@ body { background: var(--bg); }
 .lchoice .lc-head { display: flex; align-items: center; gap: 8px; font: 600 13px var(--mono); }
 .lchoice .lc-head .spacer { flex: 1; }
 
-.sugg { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-.chip.sug { cursor: pointer; font-family: var(--sans); font-size: 12px; }
-.chip.sug.on { border-color: var(--accent-text); background: var(--accent-soft); color: var(--accent-text); }
+/* compact symmetric modal forms (手動記一筆 / 手動新增里程碑) */
+.ch-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+.ch-form-grid .field { margin: 0; }
+.ch-form-grid .field.full { grid-column: 1 / -1; }
+.ch-form-grid .set-input { min-height: 36px; font-size: 14px; }
+.ch-form-grid textarea.set-input { min-height: 84px; resize: vertical; line-height: 1.55; }
+
 .chip-x { height: 18px; padding: 0 4px; }
 .src-row .src-act { display: flex; gap: 6px; margin-top: 6px; }
 .bind-head-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 14px; }
@@ -1673,7 +1605,7 @@ body { background: var(--bg); }
 }
 @media (max-width: 720px) {
   .starters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cr-grid { grid-template-columns: 1fr; }
+  .cr-grid, .ch-form-grid { grid-template-columns: 1fr; }
   .choices3 { grid-template-columns: 1fr; }
   .vtabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .proj-menu { min-width: 240px; }

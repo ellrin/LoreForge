@@ -49,11 +49,25 @@ async function run() {
     await p.goto(base);
     await p.waitForSelector(".ov-city");
     assert.equal(await p.locator(".rail").count(), 0);
+    assert.equal(await p.locator("#actAI").count(), 1);
+    assert.equal(await p.locator(".ov-bottom, .ov-echo, #qin").count(), 0);
     assert(await p.isVisible("[data-create]"));
     await click("[data-create]");
+    await p.waitForSelector('.menu [role="menuitem"]');
+    await p.locator('.menu button', { hasText: "新增專案" }).click();
     await p.waitForSelector("dialog.create[open]");
     await click("dialog.create #cancel");
     assert.equal(await p.locator("dialog.create[open]").count(), 0);
+    await click("[data-create]");
+    await p.locator('.menu button', { hasText: "手動記一筆" }).click();
+    await p.waitForSelector("dialog.lore-form[open]");
+    await click("dialog.lore-form .close");
+    assert.equal(await p.locator("dialog.lore-form[open]").count(), 0);
+    await click("[data-create]");
+    await p.locator('.menu button', { hasText: "手動新增里程碑" }).click();
+    await p.waitForSelector("dialog.lore-form[open]");
+    await click("dialog.lore-form .close");
+    assert.equal(await p.locator("dialog.lore-form[open]").count(), 0);
     // A standalone server without a LoreForge home serves the base CSS and no theme script.
     const backdrop = () => ev(()=>getComputedStyle(document.querySelector(".chron")).backgroundImage);
     await ev(()=>{
@@ -91,15 +105,13 @@ async function run() {
     }),"one");
     const selectedName = () => p.locator(".ov-focus h2").textContent();
     const homeName = await selectedName();
-    const noteTarget = await p.locator(".ov-destination").inputValue();
     const other = p.locator(".ov-link").nth(2);
     const otherName = await other.locator("b").textContent();
     assert.notEqual(otherName, homeName);
     await other.focus();
     assert.equal(await selectedName(),otherName);
-    await p.locator("#qin").focus();
+    await p.locator(".ov-sort").focus();
     assert.equal(await selectedName(),homeName);
-    await p.locator("#qin").fill("尚未送出");
     await other.hover();
     assert.equal(await selectedName(),otherName);
     await shot("linked");
@@ -118,9 +130,6 @@ async function run() {
     assert.equal(await p.locator(".ov-item.selected b").first().textContent(),tower);
     await ev(()=>document.querySelector(".ov-city").dispatchEvent(new PointerEvent("pointerleave")));
     assert.equal(await selectedName(),homeName);
-    assert.equal(await p.locator(".ov-destination").inputValue(),noteTarget);
-    assert.equal(await p.locator("#qin").inputValue(),"尚未送出");
-    await p.locator("#qin").fill("");
     await p.locator(".ov-city").hover();
     const angle = await ev(()=>ChronOverview.view.angle);
     await p.waitForTimeout(150);
@@ -151,7 +160,7 @@ async function run() {
     for (const [width,height] of [[1560,960],[1280,800],[1024,768],[920,620],[390,844]]) {
       await p.setViewportSize({width,height});
       await p.waitForTimeout(140);
-      const dimensions=await ev(()=>["#main",".ov-left",".ov-right",".ov-bottom"].map(s=>{
+      const dimensions=await ev(()=>["#main",".ov-left",".ov-right"].map(s=>{
         const x=document.querySelector(s);return [s,x.scrollWidth,x.clientWidth];
       }));
       await shot("w"+width);
@@ -246,9 +255,12 @@ async function run() {
     assert.equal(await p.locator("dialog.create[open]").count(),0);
     await click(".bc-home");await p.waitForSelector(".ov-city");
     await click(".ov-week button[data-day]");await p.waitForSelector(".chip-x");
+    assert.equal(await p.locator("#qin").count(), 0);
+    await click("#projAddBtn");
+    await p.locator('.menu button', { hasText: "手動記一筆" }).click();
+    await p.waitForSelector("dialog.lore-form[open]");
+    await click("dialog.lore-form .close");
     await click(".bc-home");await p.waitForSelector(".ov-city");
-    await p.fill("#qin","測試紀錄");await click("#qgo");await p.waitForSelector("#qok");
-    await click("#qno");
     await p.goto(base+"?demo&p=p_demo_lang");
     const last=p.locator(".heat i[data-d]").last();
     await last.focus();await p.keyboard.press("Enter");await p.waitForSelector(".chip-x");
