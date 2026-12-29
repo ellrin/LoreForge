@@ -56,6 +56,7 @@ pub fn router(s: Shared) -> Router {
         .service(tower_http::services::ServeDir::new(&s.web).append_index_html_on_directories(true));
     let mut r = Router::new()
         .route("/api/apps", get(|| async { Json(steps::list()) }))
+        .route("/api/apps/{id}/open", post(app_open))
         .route("/api/backup", get(backup_get))
         .route("/api/backup/login", post(backup_login))
         .route("/api/backup/login/page", post(login_page))
@@ -115,6 +116,23 @@ async fn backup_bind(State(s): State<Shared>, Path(id): Path<String>, Json(b): J
 
 async fn backup_login(State(s): State<Shared>) -> Response {
     finish(async move { s.gh.login().await }).await
+}
+
+/// Open any Lore app by bundle name on macOS (`open -a` works for L-Echo and L-Shelf too, which have no URL scheme),
+/// or return its live localhost URL when running from a dev build.
+async fn app_open(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    let Some(app) = steps::APPS.iter().find(|a| a.id == id) else { return bad("沒有這個 app") };
+    if cfg!(target_os = "macos")
+        && !s.isolated
+        && std::process::Command::new("/usr/bin/open").args(["-a", app.name]).stdin(std::process::Stdio::null()).status().is_ok_and(|st| st.success())
+    {
+        return Json(json!({ "ok": true })).into_response();
+    }
+    let port = if s.isolated { None } else { lore_home::ports::live().get(app.id).copied() };
+    match port {
+        Some(p) => Json(json!({ "ok": true, "url": format!("http://127.0.0.1:{p}/") })).into_response(),
+        None => bad(format!("{} 沒有開", app.name)),
+    }
 }
 
 /// The page the code is typed on, in the user's browser (the app's own window opens no other site).
@@ -226,5 +244,7 @@ mod tests {
         assert_eq!(ask(&r, "GET", "/api/echo", None).await.1["running"], false);
         assert_eq!(ask(&r, "PUT", "/api/theme", Some(json!({ "theme": "mint" }))).await.1["theme"], "mint");
         assert_eq!(ask(&r, "PUT", "/api/theme", Some(json!({ "theme": "nope" }))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ask(&r, "POST", "/api/apps/le/open", None).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ask(&r, "POST", "/api/apps/nope/open", None).await.0, StatusCode::BAD_REQUEST);
     }
 }

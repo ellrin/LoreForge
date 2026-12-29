@@ -77,8 +77,9 @@
         return;
       }
       const changed = a.steps.filter((s) => !s.own && chosen(d, s.id));
+      const openApp = (id) => api("POST", `/api/apps/${id}/open`).then((r) => { if (r.url) window.open(r.url, "_blank", "noopener"); }).catch(fail);
       const side = h("aside", { class: "ct-side" }, h("button", { type: "button", class: "ct-back", "aria-label": "各 app", title: "各 app", onclick: () => go("apps") }), ring(d, a), h("h1", {}, a.name.slice(2)),
-        h("button", { type: "button", class: "btn", onclick: () => LoreLinks.open(a.id) }, "打開"),
+        h("button", { type: "button", class: "btn", onclick: () => openApp(a.id) }, "打開"),
         changed.length > 0 && h("button", { type: "button", class: "btn ghost", onclick: async () => { await engines.put({ overrides: Object.fromEntries(changed.map((s) => [s.id, "auto"])) }).catch(fail); show(); } }, "全部跟等級"));
       const body = h("div", { class: "ct-body" });
       el.classList.add("ct-app");
@@ -89,7 +90,7 @@
       if (flow.length) body.append(h("ol", { class: "ct-flow", "aria-label": flow[0].group }, flow.map((s) => h("li", { class: `over ${kindOf(d, s)}${mark(s)}` }, h("b", {}, labelOf(d, s.id)), stepModel(s)))));
       const tile = (s) => h("div", { class: `ct-tile over${mark(s)}` }, lamp(kindOf(d, s), WORD[kindOf(d, s)]), h("div", {}, h("div", { class: "name" }, labelOf(d, s.id)),
         // these keep their model in the app, and it wins: a menu here would change nothing
-        s.own ? h("button", { type: "button", class: "mod own", onclick: () => LoreLinks.open(a.id) }, "在 app 裡選") : stepModel(s)));
+        s.own ? h("button", { type: "button", class: "mod own", onclick: () => openApp(a.id) }, "在 app 裡選") : stepModel(s)));
       const tiles = (steps) => h("div", { class: "ct-tiles" }, steps.map(tile));
       if (a.id === "le") await echo(body);
       for (const [g, steps] of groups) {
@@ -105,7 +106,9 @@
       const b = await api("GET", "/api/backup");
       const waiting = (r) => r.waiting || r.ahead, bound = b.repos.filter((r) => r.remote), todo = bound.filter(waiting);
       const who = (r) => r.account ?? r.remote.split("/")[0];
-      const me = account && b.accounts.includes(account) ? account : (bound[0] ? who(bound[0]) : b.accounts[0]);
+      // a folder's old account may have been signed out: only a signed-in account can be the default
+      const boundWho = bound[0] ? who(bound[0]) : null;
+      const me = account && b.accounts.includes(account) ? account : (boundWho && b.accounts.includes(boundWho) ? boundWho : b.accounts[0]);
       const run = async (list, btn) => {
         btn.disabled = true; btn.textContent = "備份中…";
         for (const r of list) { try { await api("POST", `/api/backup/${r.id}`); } catch (e) { toast(`${r.name}：${e.message}`, { err: true }); } }
@@ -155,7 +158,7 @@
   function bind(b, r, me) {
     if (!b.accounts.length) return signIn(b, []);
     const who = h("select", { class: "set-input" }, b.accounts.map((a) => h("option", { value: a, selected: a === me }, a)));
-    const to = h("input", { class: "set-input", value: r.remote ?? `${me}/${nameFor(r)}`, spellcheck: "false", autocomplete: "off" });
+    const to = h("input", { class: "set-input", value: r.remote ?? `${who.value}/${nameFor(r)}`, spellcheck: "false", autocomplete: "off" });
     who.onchange = () => { to.value = `${who.value}/${to.value.split("/").pop()}`; };
     const err = h("p", { class: "set-err", role: "alert" });
     return LoreShell.form({
@@ -191,6 +194,7 @@
   async function signIn(b, bound) {
     let r;
     try { r = await api("POST", "/api/backup/login"); } catch (e) { return fail(e); }
+    navigator.clipboard?.writeText(r.code).catch(() => {});
     let live = true;
     const wait = async (dlg) => {
       while (live && dlg.isConnected) {

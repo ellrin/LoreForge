@@ -255,7 +255,12 @@ async fn origin(repo: &Repo) -> Option<String> {
 
 /// `owner/name` of a github.com remote.
 fn slug(remote: &str) -> Option<String> {
-    let rest = remote.split_once("github.com").map(|(_, r)| r.trim_start_matches([':', '/']))?;
+    let (before, after) = remote.split_once("github.com")?;
+    // a lookalike host (evil-github.com) must not pass for github.com
+    if !(before.ends_with("://") || before.ends_with('@')) {
+        return None;
+    }
+    let rest = after.strip_prefix('/').or_else(|| after.strip_prefix(':'))?;
     let rest = rest.trim_end_matches('/').trim_end_matches(".git");
     (rest.split('/').count() == 2 && rest.split('/').all(|p| !p.is_empty())).then(|| rest.to_string())
 }
@@ -286,6 +291,8 @@ mod tests {
     fn only_a_github_repository_has_a_slug() {
         assert_eq!(slug("https://github.com/ellrin/notes.git").as_deref(), Some("ellrin/notes"));
         assert_eq!(slug("git@github.com:ellrin/notes.git").as_deref(), Some("ellrin/notes"));
+        assert_eq!(slug("https://evil-github.com/ellrin/notes.git"), None);
+        assert_eq!(slug("https://github.com.evil.com/ellrin/notes.git"), None);
         assert_eq!(slug("/tmp/notes.git"), None);
         assert_eq!(slug("https://github.com/ellrin"), None);
     }

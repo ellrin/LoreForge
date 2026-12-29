@@ -81,6 +81,7 @@ window.LoreChoices = (() => {
   }
 
   let voiceOk = null, vEvents = null, vCur = null;
+  addEventListener("pagehide", () => { if (document.querySelector(".df-mic.on")) navigator.sendBeacon("/api/voice/listen/stop"); });   // left while held
   function mic(field, onFinal, opts = {}) {
     style();
     const b = iconButton("mic", "按住說話", () => {});
@@ -117,7 +118,6 @@ window.LoreChoices = (() => {
     b.onpointerup = stop;
     b.onpointerleave = stop;
     b.onpointercancel = stop;
-    addEventListener("pagehide", () => { if (b.classList.contains("on")) navigator.sendBeacon("/api/voice/listen/stop"); });   // left while held
     return b;
   }
 
