@@ -214,6 +214,22 @@
   }
 
   const go = (page, sub) => { const to = `#${page}${sub ? `/${sub}` : ""}`; if (location.hash === to) show(); else location.hash = to; };
+  const pageTitle = (id, sub) => {
+    const label = PAGES.find(([k]) => k === id)?.[1] ?? "各 app";
+    if (id === "apps" && sub) {
+      const a = apps?.find((x) => x.id === sub);
+      return a ? `${a.name} 設定` : label;
+    }
+    return label;
+  };
+  let active = { page: "apps", sub: "" };
+  LoreShell.focus({
+    doc: () => ({
+      doc: active.sub ? `${active.page}/${active.sub}` : active.page,
+      title: pageTitle(active.page, active.sub),
+      state: { page: active.page, app: active.page === "apps" && active.sub ? active.sub : null },
+    }),
+  });
   let turn = 0, last = "";
   async function show() {
     const [page, sub] = location.hash.slice(1).split("/"), id = draw[page] ? page : "apps", mine = ++turn;
@@ -227,8 +243,10 @@
     main.replaceChildren(el);
     main.scrollTop = y;
     last = here;
+    active = { page: id, sub: id === "apps" && apps?.some((x) => x.id === sub) ? sub : "" };
+    LoreShell.focus.now();
   }
-  LoreShell.mount({ host: "header.top", brand: "L/CONTROL", home: () => go("apps") });
+  LoreShell.mount({ app: "ct", host: "header.top", brand: "L/CONTROL", home: () => go("apps") });
   // the gear would open these same settings again in a small window
   document.querySelector("#actSettings")?.remove();
   const SIGN = {
