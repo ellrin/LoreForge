@@ -6,15 +6,19 @@
 
 mod jobs;
 pub mod mux;
+pub mod upload;
 
 use async_trait::async_trait;
 use lb_core::jobs::{JobSpec, JobStatus};
 use lb_core::repo_guard::{self, GuardOp, RepoVisibility};
 use lb_core::traits::HostBackend;
 use lb_core::types::*;
+use lb_core::upload::{OverwritePolicy, TransferMode, UploadJob, UploadPreflight, UploadProgress};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -1430,6 +1434,29 @@ impl HostBackend for SystemHostBackend {
 
     async fn stop_job(&self, host: &HostConfig, id: &str) -> Result<(), String> {
         self.job_stop(host, id).await
+    }
+
+    async fn preflight_upload(
+        &self,
+        host: &HostConfig,
+        local_paths: &[PathBuf],
+        remote_dest: &str,
+        mode: TransferMode,
+        bwlimit_kbps: Option<u32>,
+        overwrite: OverwritePolicy,
+    ) -> Result<UploadPreflight, String> {
+        self.upload_preflight(host, local_paths, remote_dest, mode, bwlimit_kbps, overwrite)
+            .await
+    }
+
+    async fn run_upload(
+        &self,
+        host: &HostConfig,
+        job: &UploadJob,
+        cancel: Arc<AtomicBool>,
+        on_progress: Arc<dyn Fn(UploadProgress) + Send + Sync>,
+    ) -> Result<UploadProgress, String> {
+        self.upload_run(host, job, cancel, on_progress).await
     }
 }
 
