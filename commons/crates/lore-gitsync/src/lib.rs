@@ -26,7 +26,13 @@
 //!   and any raw `push` / `fetch` / `pull` / `remote add` fail with
 //!   [`ErrorKind::LocalOnly`].
 
+pub mod github;
 pub mod vcs;
+
+pub use github::{
+    ACCOUNT_CONFIG_KEY, CreatedPrivateRepo, Gh, Visibility, WritableAccess, ensure_private_writable,
+    forge_https_url, git_common_dir, github_slug, is_own_repo, remote_visibility, valid_github_name,
+};
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -55,6 +61,8 @@ pub enum ErrorKind {
     Exists,
     /// The repo is marked local-only ([`LOCAL_ONLY_MARKER`]); never synced.
     LocalOnly,
+    /// The remote repository is public and refused by private-only guards.
+    PublicRepo,
     Other,
 }
 

@@ -544,6 +544,7 @@ dependencies = [
  "http-body-util",
  "lore-chron",
  "lore-engines",
+ "lore-gitsync",
  "lore-home",
  "lore-jobs",
  "lore-llm",
@@ -2592,6 +2593,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "lore-gitsync"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

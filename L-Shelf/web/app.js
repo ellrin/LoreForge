@@ -1770,8 +1770,8 @@
     const box = document.createElement("section");
     box.className = "firstscan";
     box.innerHTML = `<h1>選要整理的資料夾</h1>
-      ${[["downloads", "下載項目"], ["desktop", "桌面"], ["documents", "文件"]].map(([id, name]) => `<label><input type="checkbox" value="${id}" checked>${name}</label>`).join("")}
-      <button type="button">開始掃描</button><p class="busy" role="status" hidden></p><p class="bad" role="alert" hidden></p>`;
+      ${[["downloads", "下載項目"], ["desktop", "桌面"], ["documents", "文件"]].map(([id, name]) => `<label><input type="checkbox" value="${id}">${name}</label>`).join("")}
+      <button type="button" disabled>開始掃描</button><p class="busy" role="status" hidden></p><p class="bad" role="alert" hidden></p>`;
     document.body.append(box);
     const [go, busy, bad] = ["button", ".busy", ".bad"].map((s) => box.querySelector(s));
     const boxes = [...box.querySelectorAll("input")];

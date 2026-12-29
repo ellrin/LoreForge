@@ -937,8 +937,9 @@
   }
 
   // ── settings (the gear) ────────────────────────────────────────────
+  let hasPerms = null;
   const SHARED_TABS = [
-    { id: "general", label: "一般", build: buildGeneral },
+    { id: "general", label: "一般", build: buildGeneral, when: () => !!S.opts?.general || hasPerms !== false },
     { id: "look", label: "外觀", build: (el) => { const p = h("div"); el.append(p); LoreTheme.picker(p); if (S.opts?.look) { const x = h("div", { class: "set-sec" }); el.append(x); S.opts.look(x); } } },
     { id: "model", label: "模型", build: buildModels },
     { id: "sync", label: "同步", build: (el) => S.opts.sync(el), when: () => !!S.opts?.sync },
@@ -954,6 +955,14 @@
     buildPermissions(box).then(() => {
       if (!box.isConnected || el.dataset.tab !== "general") return;
       if (!box.childNodes.length) box.remove(); else paintIcons(box);
+      if (empty() && !S.opts?.general) {
+        hasPerms = false;
+        const tabBtn = dlg?.querySelector('button[data-tab="general"]');
+        const nextBtn = dlg?.querySelector('button[role="tab"]:not([data-tab="general"])');
+        if (tabBtn) tabBtn.remove();
+        if (nextBtn) nextBtn.click();
+        return;
+      }
       if (empty() && !el.querySelector(".set-empty")) el.append(h("div", { class: "set-empty" }, "—"));
     });
   }
@@ -985,6 +994,7 @@
   };
   async function buildPermissions(box) {
     const list = await permissions.get();
+    hasPerms = list.length > 0;
     box.textContent = "";
     if (!list.length) return;
     box.append(h("div", { class: "set-label" }, "權限"));
@@ -1242,6 +1252,7 @@
     right.append(S.gear);
     document.addEventListener("lore-engines", () => updateNews());
     setTimeout?.(() => engines.get(), 1500); // apps without a model chip ask once, for the dot
+    if (!opts.general) permissions.get().then((l) => { hasPerms = l.length > 0; });
     top.append(right);
     paintIcons(top);
 

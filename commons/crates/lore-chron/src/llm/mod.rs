@@ -12,7 +12,7 @@ mod intake;
 mod layout_task;
 mod quick;
 mod text;
-mod util;
+pub(crate) mod util;
 
 pub use draft::{parse as draft_parse, parse_with as draft_parse_with, prompt as draft_prompt};
 pub use hero::{anchors_parse, anchors_prompt, image_prompt, svg_parse, svg_prompt};
@@ -38,6 +38,7 @@ pub mod task {
     pub const DIGEST: &str = "ch-digest";
     pub const FEED: &str = "ch-feed";
     pub const EXTRACT: &str = "ch-extract";
+    pub const GIT_ROLLUP: &str = "ch-git-rollup";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

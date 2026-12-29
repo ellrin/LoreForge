@@ -1,5 +1,6 @@
 //! Handlers by area; every one is a plain async fn over [`crate::Shared`].
 
+pub mod bindings;
 pub mod entries;
 pub mod intake;
 pub mod layouts;

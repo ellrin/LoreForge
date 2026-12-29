@@ -273,6 +273,39 @@ async fn settings_reports_schedule_state() {
     assert_eq!(app.get("/api/settings").await.1["schedule"], "missing");
 }
 
+#[tokio::test]
+async fn schedule_install_and_uninstall_routes() {
+    let app = app_with(Models::scripted(&[]));
+    assert_eq!(app.get("/api/settings").await.1["schedule"], "missing");
+    // Missing CLI binary fails cleanly without writing a plist.
+    let (st, err) = app.post("/api/settings/schedule/install", json!({})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    assert!(err["error"].as_str().unwrap().contains("lorechron-cli"), "{err}");
+    assert_eq!(app.get("/api/settings").await.1["schedule"], "missing");
+
+    // Provide a fake CLI binary in the isolated cache dir and install via route.
+    let bin = app.dir.path().join("cache/bin/lorechron-cli");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+    let (st, s) = app.post("/api/settings/schedule/install", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{s}");
+    assert_eq!(s["schedule"], "installed");
+    let plist = app.launch_agents.join(ch_server::SCHEDULE_PLIST);
+    assert!(plist.is_file());
+    let xml = std::fs::read_to_string(&plist).unwrap();
+    assert!(xml.contains("com.loreforge.lorechron.due"));
+    assert!(xml.contains("lorechron-cli"));
+
+    // Uninstall removes the plist and is idempotent.
+    let (st, s) = app.post("/api/settings/schedule/uninstall", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{s}");
+    assert_eq!(s["schedule"], "missing");
+    assert!(!plist.exists());
+    let (st, s) = app.post("/api/settings/schedule/uninstall", json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{s}");
+    assert_eq!(s["schedule"], "missing");
+}
+
 const FEED_RSS: &str = r#"<rss version="2.0"><channel><item><title>甲</title><link>https://example.com/a</link><description>內文</description></item></channel></rss>"#;
 
 async fn project_with_feed(app: &App) -> (String, String) {

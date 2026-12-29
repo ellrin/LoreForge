@@ -16,6 +16,7 @@ lore-shell.workspace = true
 lore-voice.workspace = true
 lore-jobs.workspace = true
 lore-research.workspace = true
+lore-gitsync.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

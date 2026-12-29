@@ -221,7 +221,7 @@ window.LoreEchoSel = (() => {
   let started = false;
   return {
     start: () => { if (!started) { started = true; poll(); } },
-    take, escape, end: () => end(),
+    take, escape, end: () => end(), clear: () => finish(),
     active: () => !!X.req,
     app: () => X.req?.app ?? null,
     repaint,

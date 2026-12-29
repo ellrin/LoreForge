@@ -256,7 +256,7 @@ window.LabStudy = (L) => {
       await paintTree();
       const t = $(".tree-body"); if (t) t.scrollTop = top;
     }));
-    if (tree.tab === "git" && git) L.wireGit(box, w.dir);
+    if (tree.tab === "git") L.wireGit(box, w.dir);
   }
 
   async function openCode(path) {

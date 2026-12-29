@@ -168,7 +168,8 @@
     function level2(scene) {
       const inner = el("div", "home-inner");
       const head = el("div", "home-head");
-      head.append(icoBtn("back", "返回", level1), el("h2", "", scene.label));
+      let suggestCtrl = null;
+      head.append(icoBtn("back", "返回", () => { suggestCtrl?.abort(); suggestCtrl = null; level1(); }), el("h2", "", scene.label));
       head.firstChild.classList.remove("small");
 
       const isProject = scene.id === "project";
@@ -373,23 +374,36 @@
       redraw = () => { if (!who.hidden) drawExperts(); };
       // what the template needs before experts can be looked for: a paper, a topic, or project files
       const ready = () => (doc === "have" ? !!topic : isProject ? (files.length > 0 || !!field.value.trim()) : !!field.value.trim());
+      const findLabel = isProject ? "產生 KOL" : "找專家";
       function check() {
-        find.disabled = !ready() || adding > 0;
+        find.disabled = suggestCtrl ? false : (!ready() || adding > 0);
         plus.hidden = experts.length >= 4;
         const named = experts.filter((x) => x.name.trim()).length;
         const hasPurpose = !!field.value.trim() || (isProject && !!projectDir);
-        go.disabled = !ready() || !hasPurpose || adding > 0 || experts.length < 2 || experts.length > 4 || named !== experts.length;
+        go.disabled = !!suggestCtrl || !ready() || !hasPurpose || adding > 0 || experts.length < 2 || experts.length > 4 || named !== experts.length;
       }
       plus.onclick = () => { experts.push({ name: "", field: "", cloud: { ...(experts[0]?.cloud || DEFAULT) } }); drawExperts(); seats.children[experts.length - 1]?.querySelector("input")?.focus(); };
       const chosen = () => (doc === "have" ? topic : null);
 
       async function suggestExperts() {
+        if (suggestCtrl) {
+          suggestCtrl.abort();
+          suggestCtrl = null;
+          find.textContent = findLabel;
+          tell("");
+          check();
+          return;
+        }
         if (!ready()) return;
-        find.disabled = true;
-        tell(isProject ? "正在讀專案文件並產生 KOL…" : "");
+        const ctrl = new AbortController();
+        suggestCtrl = ctrl;
+        find.textContent = "取消";
+        check();
+        tell(isProject ? "正在讀專案文件並產生 KOL…" : "正在找專家…");
         try {
-          const opts = isProject ? { readContents: true, project: projectDir?.name || "" } : undefined;
+          const opts = isProject ? { readContents: true, project: projectDir?.name || "", signal: ctrl.signal } : { signal: ctrl.signal };
           const res = await api.suggest(chosen(), field.value.trim(), files, opts);
+          if (ctrl.signal.aborted || suggestCtrl !== ctrl) return;
           if (isProject && res.summary && !field.value.trim()) {
             field.value = res.summary;
             grow();
@@ -397,9 +411,16 @@
           experts = (res.experts || []).map((x) => ({ name: x.name || "", field: x.field || "", why: x.why || "", cloud: { ...DEFAULT, ...x.cloud }, ...(x.search ? { search: x.search } : {}) }));
           tell("");
         } catch (e) {
+          if (ctrl.signal.aborted || e?.name === "AbortError" || suggestCtrl !== ctrl) return;
           tell(e.message, true);
           if (experts.length < 2) experts = [{ name: "", field: "", cloud: { ...DEFAULT } }, { name: "", field: "", cloud: { ...DEFAULT } }];
+        } finally {
+          if (suggestCtrl === ctrl) {
+            suggestCtrl = null;
+            find.textContent = findLabel;
+          }
         }
+        if (ctrl.signal.aborted) { check(); return; }
         who.hidden = false; drawExperts();
         find.classList.remove("primary");   // 開會 is the one main action now
         who.scrollIntoView({ block: "nearest", behavior: "smooth" });

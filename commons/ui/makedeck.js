@@ -190,7 +190,15 @@ window.LoreMakeDeck = (() => {
     card.textContent = "";
     card.append(h("div", { class: "tdk-head" }, icon("deckOutline"), "做成簡報"));
     if (job) {
-      card.append(h("div", { class: "tdk-foot" }, h("div", { class: "tdk-bar" }), h("span", { class: "tdk-note" }, job.note ?? "產生中…")));
+      const foot = h("div", { class: "tdk-foot" });
+      if (job.id) {
+        foot.append(h("button", { type: "button", class: "btn small", onclick: () => openLink("sc", { job: job.id }) }, "前往 L-Slide"));
+      }
+      foot.append(h("button", { type: "button", class: "btn small", onclick: cancelJob }, "取消"));
+      card.append(
+        h("div", { class: "tdk-row" }, h("div", { class: "tdk-foot" }, h("div", { class: "tdk-bar" })), h("span", { class: "tdk-note", role: "status" }, job.note ?? "產生中…")),
+        foot,
+      );
       place();
       return;
     }
@@ -295,6 +303,94 @@ window.LoreMakeDeck = (() => {
     return submit(engine, mode);
   }
 
+  function setBusy(on, note = "") {
+    if (!btn) return;
+    btn.classList.toggle("busy", on);
+    btn.title = on && note ? `做成簡報：${note}` : "做成簡報";
+  }
+
+  function finishJob() {
+    if (job?.timer) clearTimeout(job.timer);
+    job = null;
+    setBusy(false);
+    if (card) draw();
+  }
+
+  function openLink(app, params) {
+    return Promise.resolve(LoreLinks.open(app, params)).catch((e) => {
+      LoreShell.toast(`打不開 L-Slide：${e?.message ?? e}`, { err: true, ms: 7000 });
+    });
+  }
+
+  async function cancelJob() {
+    const cur = job;
+    if (!cur) return;
+    cur.cancelled = true;
+    cur.ctrl?.abort();
+    const id = cur.id;
+    finishJob();
+    if (id) {
+      try { await fetch(`${sc()}/api/todeck/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }); } catch {}
+    }
+    LoreShell.toast("已取消做成簡報");
+  }
+
+  function trackJob(cur) {
+    let misses = 0;
+    const poll = async () => {
+      if (job !== cur || cur.cancelled) return;
+      try {
+        const r = await fetch(`${sc()}/api/todeck/jobs/${encodeURIComponent(cur.id)}`, { cache: "no-store" });
+        if (!r.ok) throw new Error(String(r.status));
+        const st = await r.json();
+        misses = 0;
+        if (job !== cur || cur.cancelled) return;
+        const state = st.state ?? st.status;
+        if (state === "done") {
+          finishJob();
+          const res = st.result ?? {};
+          const msg = res.slides ? `簡報已建立（${res.slides} 頁）` : "簡報已建立";
+          lastNotice = LoreShell.toast(msg, { action: res.name ? { label: "開啟", run: () => openLink("sc", { deck: res.name }) } : undefined, ms: 8000 });
+          return;
+        }
+        if (state === "review") {
+          finishJob();
+          lastNotice = LoreShell.toast("簡報大綱已就緒，請在 L-Slide 確認", { action: { label: "前往", run: () => openLink("sc", { job: cur.id }) }, ms: 8000 });
+          return;
+        }
+        if (state === "failed") {
+          const fail = st.failure ?? {};
+          const msg = fail.error ?? st.error ?? "簡報產生失敗";
+          const alt = fail.alternative;
+          finishJob();
+          const action = alt?.engine && cur.body?.source
+            ? { label: alt.label || "改用另一個", run: () => { if (attempt === cur.attemptId) return submit(alt.engine, cur.mode, cur.body); } }
+            : { label: "查看", run: () => openLink("sc", { job: cur.id }) };
+          LoreShell.toast(`做成簡報失敗：${msg}`, { err: true, action, ms: 9000 });
+          return;
+        }
+        if (state === "stopped" || state === "interrupted") {
+          finishJob();
+          LoreShell.toast(state === "stopped" ? "已取消做成簡報" : "做成簡報已中斷", { err: state !== "stopped", ms: 7000 });
+          return;
+        }
+        const label = st.stage_label || st.message || st.stage || "產生中…";
+        cur.note = `L-Slide 處理中：${label}`;
+        setBusy(true, cur.note);
+        if (card) draw();
+      } catch {
+        misses++;
+        if (misses >= 3) {
+          finishJob();
+          LoreShell.toast("無法取得 L-Slide 的簡報進度，請打開 L-Slide 確認", { err: true, action: { label: "開啟 L-Slide", run: () => openLink("sc", { job: cur.id }) }, ms: 9000 });
+          return;
+        }
+      }
+      if (job === cur && !cur.cancelled) cur.timer = setTimeout(poll, 1500);
+    };
+    cur.timer = setTimeout(poll, 1200);
+  }
+
   async function submit(engine, mode, previous) {
     if (job) return;
     // A previously opened panel must not submit a newly selected paper.
@@ -313,11 +409,15 @@ window.LoreMakeDeck = (() => {
       length: pref.get("length", "standard"), lang: pref.get("lang", "zh"), notes: pref.get("notes", "zh"),
       style: pref.get("style"), engine: engine ?? (pref.get("model", "") || undefined), mode, ...chosen,
     };
-    job = {};
-    btn.classList.add("busy");
+    const ctrl = new AbortController();
+    const cur = { id: null, note: "正在準備簡報…", ctrl, timer: 0, cancelled: false, mode, body, attemptId: id };
+    job = cur;
+    setBusy(true, cur.note);
     draw();
+    let tracking = false;
     try {
       const source = await opts.source({});
+      if (cur.cancelled || job !== cur) return;
       if (!source) throw new Error("先開一篇論文");
       // Retrying changes only the engine. Never apply an earlier request to another document.
       if (previous) {
@@ -327,32 +427,45 @@ window.LoreMakeDeck = (() => {
         }
       }
       body.source = source;
-      await reach(() => { job.note = "正在開啟 L-Slide…"; draw(); });
+      await reach(() => { if (cur.cancelled) return false; cur.note = "正在開啟 L-Slide…"; setBusy(true, cur.note); draw(); });
+      if (cur.cancelled || job !== cur) return;
+      cur.note = "正在送往 L-Slide…";
+      setBusy(true, cur.note);
+      draw();
       let r;
       try {
-        r = await fetch(`${sc()}/api/todeck`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      } catch { throw Object.assign(new Error("L-Slide 沒有開啟"), { open: true }); }
+        r = await fetch(`${sc()}/api/todeck`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
+      } catch (err) {
+        if (cur.cancelled || err?.name === "AbortError") return;
+        throw Object.assign(new Error("L-Slide 沒有開啟"), { open: true });
+      }
       const v = await r.json().catch(() => ({}));
       if (!r.ok) throw Object.assign(new Error(v.error ?? `L-Slide：${r.status}`), { alt: v.alternative });
-      close();
+      if (cur.cancelled || job !== cur) return;
       if (v.job) {
-        // the work runs in L-Slide as a job; its progress view opens there
-        LoreLinks.open("sc", { job: v.job });
-        lastNotice = LoreShell.toast("在 L-Slide 進行中", { action: { label: "前往", run: () => LoreLinks.open("sc", { job: v.job }) }, ms: 8000 });
+        // the work runs in L-Slide as a job; keep tracking progress and surface any failure here
+        cur.id = v.job;
+        cur.note = "在 L-Slide 進行中…";
+        setBusy(true, cur.note);
+        tracking = true;
+        close();
+        openLink("sc", { job: v.job });
+        lastNotice = LoreShell.toast("簡報產生中（點上方「做成簡報」可看進度或取消）", { action: { label: "前往", run: () => openLink("sc", { job: v.job }) }, ms: 8000 });
+        trackJob(cur);
         return;
       }
-      lastNotice = LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => LoreLinks.open("sc", { deck: v.name }) }, ms: 8000 });
-      LoreLinks.open("sc", { deck: v.name });
+      close();
+      lastNotice = LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => openLink("sc", { deck: v.name }) }, ms: 8000 });
+      openLink("sc", { deck: v.name });
     } catch (e) {
+      if (cur.cancelled || e?.name === "AbortError") return;
       const action = e.alt && body.source ? {
         label: e.alt.label,
         run: () => { if (attempt === id) return submit(e.alt.engine, mode, body); },
-      } : e.open ? { label: "開啟 L-Slide", run: () => LoreLinks.open("sc") } : null;
+      } : e.open ? { label: "開啟 L-Slide", run: () => openLink("sc") } : null;
       LoreShell.toast(e.message, { err: true, action, ms: 9000 });
     } finally {
-      job = null;
-      btn.classList.remove("busy");
-      if (card) draw();
+      if (!tracking && job === cur) finishJob();
     }
   }
 

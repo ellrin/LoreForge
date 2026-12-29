@@ -62,7 +62,7 @@ pub fn sync_study_to_chron(
                 {
                     existing.id.clone()
                 } else {
-                    let new_id = lore_chron::ids::new("s");
+                    let new_id = lore_chron::ids::new(lore_chron::ids::SERIES);
                     defs.push(SeriesDef {
                         id: new_id.clone(),
                         name: exp.primary_metric.clone(),
@@ -109,7 +109,7 @@ pub fn sync_study_to_chron(
 
     // The same result pressed twice is one entry: a double press filled the timeline with copies.
     let same = store.entries(project_id, today, today).unwrap_or_default().into_iter().find(|e| e.text == text && e.refs == refs);
-    let entry_id = same.map(|e| e.id).unwrap_or_else(|| lore_chron::ids::new("e"));
+    let entry_id = same.map(|e| e.id).unwrap_or_else(|| lore_chron::ids::new(lore_chron::ids::ENTRY));
     let entry = Entry {
         id: entry_id.clone(),
         date: today,
@@ -144,7 +144,7 @@ mod tests {
     fn writes_experiment_entry_and_metric_series_to_temp_chron_store() {
         let dir = tempfile::tempdir().unwrap();
         let chron = ChronStore::open(dir.path()).unwrap();
-        let pid = lore_chron::ids::new("p");
+        let pid = lore_chron::ids::new(lore_chron::ids::PROJECT);
         chron
             .put_project(&Project {
                 id: pid.clone(),

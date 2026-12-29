@@ -267,14 +267,75 @@ pub fn build_router_with_assets(
         router = router.fallback_service(ServeDir::new(web_dir));
     }
 
+    let log_rotator = state.log.clone();
     let app = router
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store, must-revalidate"),
         ))
+        .layer(axum::middleware::from_fn_with_state(log_rotator, log_http_errors))
         .layer(cors)
         .with_state(state);
     lore_shell::guard::this_machine_only(app)
+}
+
+fn format_http_error(method: &axum::http::Method, path: &str, status: StatusCode, ms: u128, body: Option<&[u8]>) -> String {
+    let detail = body.and_then(|b| {
+        if let Ok(v) = serde_json::from_slice::<Value>(b) {
+            if let Some(s) = v.get("error").or_else(|| v.get("message")).and_then(|x| x.as_str()) {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return Some(s.chars().take(200).collect::<String>());
+                }
+            }
+        }
+        let text = std::str::from_utf8(b).ok()?.trim().replace(['\r', '\n'], " ");
+        (!text.is_empty()).then(|| text.chars().take(200).collect())
+    });
+    match detail {
+        Some(d) => format!("{method} {path} -> {} ({ms}ms) · {d}", status.as_u16()),
+        None => format!("{method} {path} -> {} ({ms}ms)", status.as_u16()),
+    }
+}
+
+/// Log real 4xx/5xx server errors to both stderr (`crs.log`) and `LogRotator` without touching 2xx/3xx or SSE streams.
+async fn log_http_errors(
+    State(log): State<LogRotator>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let t0 = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status = resp.status();
+    if status.is_client_error() || status.is_server_error() {
+        let ms = t0.elapsed().as_millis();
+        let level = if status.is_server_error() { "ERROR" } else { "WARN" };
+        let small_text = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| (ct.contains("json") || ct.starts_with("text/")) && !ct.contains("event-stream"))
+            && axum::body::HttpBody::size_hint(resp.body()).upper().is_some_and(|n| n <= 4096);
+        if small_text {
+            let (parts, body) = resp.into_parts();
+            if let Ok(bytes) = axum::body::to_bytes(body, 4096).await {
+                let line = format_http_error(&method, &path, status, ms, Some(&bytes));
+                eprintln!("[crs-server] {line}");
+                let _ = log.append(level, &line);
+                return Response::from_parts(parts, axum::body::Body::from(bytes));
+            }
+            let line = format_http_error(&method, &path, status, ms, None);
+            eprintln!("[crs-server] {line}");
+            let _ = log.append(level, &line);
+            return Response::from_parts(parts, axum::body::Body::empty());
+        }
+        let line = format_http_error(&method, &path, status, ms, None);
+        eprintln!("[crs-server] {line}");
+        let _ = log.append(level, &line);
+    }
+    resp
 }
 
 fn default_world() -> WorldManifest {
@@ -1439,5 +1500,32 @@ mod tests {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["found"], true);
         assert_eq!(body["adaptiveQuestions"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn server_error_responses_are_written_to_log_rotator() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        let state = AppState::new(
+            dir.path().join("store"),
+            dir.path().join("packs"),
+            log_dir.clone(),
+            "ellrin".into(),
+            true,
+        );
+        let app = build_router(state);
+        let res = app
+            .oneshot(Request::get("/api/nonexistent-route").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let log_files: Vec<_> = std::fs::read_dir(&log_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(log_files.len(), 1, "error request must create a log file");
+        let content = std::fs::read_to_string(&log_files[0]).unwrap();
+        assert!(content.contains("GET /api/nonexistent-route -> 404"), "{content}");
     }
 }

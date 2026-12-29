@@ -24,6 +24,7 @@ async function run() {
       const u=new URL(route.request().url()), n=u.pathname.substring(1)||"index.html";
       if (u.host!=="chron.test") errors.push("unexpected external request");
       if (u.host!=="chron.test" || !/^[\w./-]+$/.test(n) || n.includes("..")) return route.abort();
+      if (n==="api/starters") return route.fulfill({json:[]});
       if (n==="api/projects") {
         if (count===-1) return route.fulfill({status:503,json:{error:"測試中斷"}});
         const names=["具身智慧與機器人研究","研究工具改版","研究分享會","春季行程","書稿修訂","閱讀練習","著色器練習","統計推論"];
@@ -47,6 +48,12 @@ async function run() {
     });
     await p.goto(base);
     await p.waitForSelector(".ov-city");
+    assert.equal(await p.locator(".rail").count(), 0);
+    assert(await p.isVisible("[data-create]"));
+    await click("[data-create]");
+    await p.waitForSelector("dialog.create[open]");
+    await click("dialog.create #cancel");
+    assert.equal(await p.locator("dialog.create[open]").count(), 0);
     // A standalone server without a LoreForge home serves the base CSS and no theme script.
     const backdrop = () => ev(()=>getComputedStyle(document.querySelector(".chron")).backgroundImage);
     await ev(()=>{
@@ -156,16 +163,40 @@ async function run() {
     }
     await p.setViewportSize({width:1400,height:900});
     await click(".ov-days");
-    assert.equal(await p.locator(".ov-dates button").count(),84);
+    // 12 Monday-aligned weeks ending Wed 2026-12-16: 11*7 + 3 = 80 active day buttons + 4 future pads.
+    assert.equal(await p.locator(".ov-dates button").count(), 80);
+    assert.equal(await p.locator(".ov-dates .ov-pad").count(), 4);
+    assert.equal(await p.locator(".ov-weekdays span").count(), 7);
+    assert.equal(await p.locator(".ov-months span").count(), 12);
+    assert.equal(await p.locator(".ov-weeks > div").count(), 12);
+    const dayTexts = await p.locator(".ov-dates button").allTextContents();
+    assert(dayTexts.every(t => /^\d{2}$/.test(t)), "day cells must be pure 2-digit numbers");
+    const monthTexts = (await p.locator(".ov-months span").allTextContents()).filter(Boolean);
+    assert.deepEqual(monthTexts, ["10月", "11月", "12月"]);
+    // Bar chart columns align vertically with day grid columns.
+    const aligned = await ev(() => {
+      const bars = [...document.querySelectorAll(".ov-weeks > div")].map(el => el.getBoundingClientRect().left);
+      const cols = Array.from({length: 12}, (_, w) => document.querySelectorAll(".ov-dates > *")[w * 7].getBoundingClientRect().left);
+      return bars.every((x, i) => Math.abs(x - cols[i]) < 1.5);
+    });
+    assert(aligned, "bar chart columns must align vertically with calendar columns");
     await shot("history");
     await click("[data-switch]");
     for(const n of [0,1,3,30,100]){
       count=n;
       await p.reload();
       await p.waitForSelector(n?".ov-city":".empty-main");
+      assert.equal(await p.locator(".rail").count(),0);
       assert.equal(await p.locator(".ov-link").count(),Math.min(8,n));
+      if(n===0){
+        assert(await p.isVisible("#emptyCreate"));
+        await click("#emptyCreate");
+        await p.waitForSelector("dialog.create[open]");
+        await click("dialog.create #cancel");
+        assert.equal(await p.locator("dialog.create[open]").count(),0);
+      }
       if(n===1||n===3){
-        assert.equal(await p.locator(".ov-companion [data-day]").count(),84);
+        assert.equal(await p.locator(".ov-companion [data-day]").count(),80);
         assert(await p.isVisible(".ov-city"));
         if(n===1){
           assert.match(await p.innerText(".ov-left"),/尚無目標/);
@@ -181,7 +212,8 @@ async function run() {
     assert.equal(await p.locator(".ov-rows .ov-study").count(),8);
     await p.selectOption(".ov-controls select","due");
     await click('[data-page="1"]');
-    await click("[data-refresh]");
+    assert.equal(await p.locator("[data-refresh]").count(), 0);
+    await ev(() => window.dispatchEvent(new Event("focus")));
     await p.waitForTimeout(130);
     assert.equal(await p.inputValue(".ov-controls input"),"練習");
     assert.equal(await p.inputValue(".ov-controls select"),"due");
@@ -193,14 +225,30 @@ async function run() {
     console.log("home, motion, 20 themes, widths, 0/1/3/8/30/100 projects, errors passed");
     await p.goto(base+"?demo");
     await p.waitForSelector(".ov-city");
+    assert.equal(await p.locator(".rail").count(),0);
     await click(".ov-link");await p.waitForSelector(".hero");
-    await click(".rail-home");await p.waitForSelector(".ov-city");
+    assert.equal(await p.locator(".rail").count(),0);
+    await click("#projTrigger");await p.waitForSelector("#projMenu:not([hidden])");
+    assert.equal(await p.getAttribute("#projTrigger","aria-expanded"),"true");
+    assert(await p.locator(".proj-opt[data-pid]").count()>1);
+    assert(await p.isVisible("#projMenuAdd"));
+    await p.keyboard.press("Escape");await p.waitForSelector("#projMenu[hidden]");
+    assert.equal(await p.getAttribute("#projTrigger","aria-expanded"),"false");
+    assert.equal(await ev(()=>document.activeElement?.id),"projTrigger");
+    await click("#projTrigger");await p.waitForSelector("#projMenu:not([hidden])");
+    const nextOpt=p.locator(".proj-opt[data-pid]:not(.on)").first();
+    const nextName=await nextOpt.locator(".proj-opt-name").textContent();
+    await nextOpt.click();
+    await p.waitForFunction(n=>document.querySelector(".proj-title")?.textContent===n,nextName);
+    await click("#projTrigger");await p.waitForSelector("#projMenu:not([hidden])");
+    await click("#projMenuAdd");await p.waitForSelector("dialog.create[open]");
+    await click("dialog.create #cancel");
+    assert.equal(await p.locator("dialog.create[open]").count(),0);
+    await click(".bc-home");await p.waitForSelector(".ov-city");
     await click(".ov-week button[data-day]");await p.waitForSelector(".chip-x");
-    await click(".rail-home");await p.waitForSelector(".ov-city");
+    await click(".bc-home");await p.waitForSelector(".ov-city");
     await p.fill("#qin","測試紀錄");await click("#qgo");await p.waitForSelector("#qok");
     await click("#qno");
-    await click(".rail-toggle");await p.waitForSelector(".proj");
-    await click(".rail-toggle");await p.waitForSelector(".ov-nav");
     await p.goto(base+"?demo&p=p_demo_lang");
     const last=p.locator(".heat i[data-d]").last();
     await last.focus();await p.keyboard.press("Enter");await p.waitForSelector(".chip-x");
@@ -225,7 +273,7 @@ async function run() {
     assert.equal(saved[1].layout,"l_changed");
     assert.equal(saved[1].anchor[0].name,"新日期");
     assert.deepEqual(errors,[]);
-    console.log("project dashboard, timeline, quick preview, rail and deep links passed");
+    console.log("project dashboard, timeline, quick preview, breadcrumb switcher and deep links passed");
   } finally {
     await browser.close();
   }

@@ -218,6 +218,7 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/wizards/ssh/config-hosts", get(wizard_ssh_config_hosts))
         .route("/api/wizards/ssh/config-sync", post(wizard_ssh_config_sync))
         .route("/api/wizards/github/status", get(wizard_github_status))
+        .route("/api/wizards/github/accounts", get(wizard_github_accounts))
         .route("/api/wizards/github/login", post(wizard_github_login))
         .route("/api/wizards/github/repos", get(wizard_github_repos))
         .route("/api/wizards/github/clone", post(wizard_github_clone))
@@ -245,6 +246,8 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/studies/{sid}/stats", get(study_stats))
         .route("/api/studies/{sid}/export/lore-json", get(study_export_lore_json))
         .route("/api/studies/{sid}/sync-chron", post(study_sync_chron))
+        .route("/api/studies/{sid}/chron-bind", post(study_chron_bind))
+        .route("/api/studies/{sid}/repo/create-private", post(study_create_private_repo))
         // IDE Workbench
         .route("/api/ide/tree", get(ide_tree))
         .route("/api/ide/browse", get(ide_browse))
@@ -648,6 +651,14 @@ async fn wizard_ssh_config_sync(State(s): State<Shared>) -> Res<Value> {
 
 async fn wizard_github_status(State(s): State<Shared>) -> Res<GithubStatus> {
     Ok(Json(s.agents_backend.github_status().await))
+}
+
+async fn wizard_github_accounts(State(s): State<Shared>) -> Res<Value> {
+    if s.mock_mode {
+        return Ok(Json(json!({ "accounts": ["ellrin"] })));
+    }
+    let accounts = lore_gitsync::Gh::default().accounts().await;
+    Ok(Json(json!({ "accounts": accounts })))
 }
 
 async fn wizard_github_login(State(s): State<Shared>) -> Res<LoginGuidance> {
@@ -1092,6 +1103,8 @@ struct UpdateStudyReq {
     #[serde(default)]
     work_dir: Option<String>,
     #[serde(default)]
+    chron_project_id: Option<String>,
+    #[serde(default)]
     dataset_bindings: Option<BTreeMap<String, String>>,
 }
 
@@ -1118,6 +1131,10 @@ async fn studies_update(
     if let Some(wd) = req.work_dir {
         let t = wd.trim();
         bundle.study.work_dir = if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+    if let Some(pid) = req.chron_project_id {
+        let t = pid.trim();
+        bundle.study.chron_project_id = if t.is_empty() { None } else { Some(t.to_string()) };
     }
     if let Some(bindings) = req.dataset_bindings {
         bundle.study.dataset_bindings = bindings;
@@ -1548,11 +1565,355 @@ async fn study_sync_chron(
     };
     let pid = req
         .project_id
+        .filter(|p| !p.trim().is_empty())
         .or_else(|| bundle.study.chron_project_id.clone())
-        .ok_or_else(|| ApiError::bad("請先指定要同步的 L-Chron 專案 ID"))?;
+        .ok_or_else(|| ApiError::bad("請先指定要同步的 L-Chron 專案"))?;
     let report = sync_study_to_chron(chron_dir, &pid, &bundle, req.note.as_deref())
         .map_err(ApiError::bad)?;
     Ok(Json(json!({ "synced": true, "report": report })))
+}
+
+#[derive(Deserialize)]
+struct ChronBindReq {
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    create_name: Option<String>,
+    #[serde(default)]
+    sync: Option<bool>,
+}
+
+fn chron_bindings(s: &AppState) -> Option<lore_chron::bindings::Bindings> {
+    let chron_dir = s.chron_dir.as_deref()?;
+    let local_path = if s.isolated {
+        s.store.local_dir.join("chron-local-bindings.json")
+    } else {
+        lore_chron::bindings::default_local_bindings_path()
+            .unwrap_or_else(|| s.store.local_dir.join("chron-local-bindings.json"))
+    };
+    lore_chron::bindings::Bindings::at(chron_dir, local_path).ok()
+}
+
+/// Upsert a `PrivateWork` `RepoBinding` for a study folder, reusing any existing `PrivateWork`
+/// `rb_...` id with the same `git_common_dir` / canonical path so repeated binds never create
+/// duplicate entries, and surfacing role-isolation errors (e.g. conflict with `PublicDemo`).
+fn upsert_study_repo_binding(
+    bindings: &lore_chron::bindings::Bindings,
+    pid: &str,
+    label: &str,
+    remote_slug: Option<String>,
+    account: Option<String>,
+    local_path: &std::path::Path,
+) -> Result<(), ApiError> {
+    let canon = std::fs::canonicalize(local_path).unwrap_or_else(|_| local_path.to_path_buf());
+    let target_common = lore_chron::bindings::git_common_dir_of(&canon);
+    let existing_id = bindings
+        .view(pid)
+        .ok()
+        .and_then(|v| {
+            v.repos.into_iter().find(|r| {
+                r.binding.role == lore_chron::bindings::RepoRole::PrivateWork
+                    && r.local.as_ref().is_some_and(|loc| {
+                        let loc_canon = std::fs::canonicalize(&loc.path).unwrap_or_else(|_| loc.path.clone());
+                        loc_canon == canon
+                            || (target_common.is_some()
+                                && lore_chron::bindings::git_common_dir_of(&loc_canon) == target_common)
+                    })
+            })
+        })
+        .map(|r| r.binding.id)
+        .unwrap_or_default();
+
+    let rb = lore_chron::bindings::RepoBinding {
+        id: existing_id,
+        label: label.to_string(),
+        role: lore_chron::bindings::RepoRole::PrivateWork,
+        remote_slug,
+        account,
+        auto_rollup: true,
+    };
+    bindings
+        .upsert_repo(pid, rb, Some(&canon))
+        .map(|_| ())
+        .map_err(|e| ApiError::bad(format!("無法綁定研究版本庫至 L-Chron：{e}")))
+}
+
+/// Bind a study to ANY L-Chron project (existing or newly created) in both `Study.chron_project_id`
+/// and `projects/<pid>/bindings.json` (`lore_chron::bindings`), and optionally sync immediately.
+/// Fixes LB-5 by providing a single clean flow from the inline picker.
+async fn study_chron_bind(
+    State(s): State<Shared>,
+    AxPath(sid): AxPath<String>,
+    Json(req): Json<ChronBindReq>,
+) -> Res<Value> {
+    let _lock = research::WRITE.lock().await;
+    let mut bundle = s.store.load_study(&sid)?;
+    let prev_pid = bundle.study.chron_project_id.clone();
+
+    let create_name = req.create_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let req_pid = req.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
+
+    let resolved_pid = if let Some(name) = create_name {
+        if let Some(chron_dir) = &s.chron_dir {
+            let store = lore_chron::store::Store::open(chron_dir)
+                .map_err(|e| ApiError::bad(format!("打不開 L-Chron 資料夾：{e}")))?;
+            let _glock = store
+                .lock(2000)
+                .map_err(|e| ApiError::bad(format!("L-Chron 正被別的程式寫入，請稍後再試（{e}）")))?;
+            let pid = lore_chron::ids::new(lore_chron::ids::PROJECT);
+            let proj = lore_chron::types::Project {
+                id: pid.clone(),
+                name: name.to_string(),
+                description: bundle.study.summary.clone(),
+                tags: vec!["lab".into()],
+                created: chrono::Local::now().date_naive(),
+                archived: false,
+                order: store.projects().map(|l| l.len() as i64).unwrap_or(0),
+                anchors: vec![],
+                layout: None,
+                starter: None,
+                intake: None,
+            };
+            store
+                .put_project(&proj)
+                .map_err(|e| ApiError::bad(format!("建立 L-Chron 專案失敗：{e}")))?;
+            Some(pid)
+        } else if s.mock_mode {
+            Some(format!("p_mock_{}", chrono::Utc::now().timestamp() % 100000))
+        } else {
+            return Err(ApiError {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                message: "找不到 L-Chron 的資料夾，請先開一次 L-Chron".into(),
+            });
+        }
+    } else if let Some(pid) = req_pid {
+        if let Some(chron_dir) = &s.chron_dir {
+            let store = lore_chron::store::Store::open(chron_dir)
+                .map_err(|e| ApiError::bad(format!("打不開 L-Chron 資料夾：{e}")))?;
+            store
+                .project(pid)
+                .map_err(|_| ApiError::not_found(format!("找不到 L-Chron 專案 {pid}")))?;
+        }
+        Some(pid.to_string())
+    } else {
+        None
+    };
+
+    // Enforce Private-only guard if the study's local work_dir is a git repo being linked to L-Chron.
+    let mut verified_repo: Option<(PathBuf, Option<String>, Option<String>)> = None;
+    if resolved_pid.is_some() && !s.mock_mode {
+        if let Some(wd) = bundle.study.work_dir.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            let is_local = bundle.study.default_host_id.as_deref().unwrap_or("mac-local") == "mac-local";
+            if is_local {
+                let expanded = expand_local_path(wd);
+                if expanded.is_dir() && lore_gitsync::is_own_repo(&expanded) {
+                    let access = lore_gitsync::ensure_private_writable(&expanded, None)
+                        .await
+                        .map_err(|e| ApiError::bad(e.message))?;
+                    let acct = tokio::process::Command::new("git")
+                        .args(["-C", &expanded.to_string_lossy(), "config", "--local", "--get", lore_gitsync::ACCOUNT_CONFIG_KEY])
+                        .output()
+                        .await
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    verified_repo = Some((expanded, access.slug, acct));
+                }
+            }
+        }
+    }
+
+    // Keep `private/LoreChron/projects/<pid>/bindings.json` synchronized (zero machine-local paths in bindings.json).
+    // Validate and upsert repo binding BEFORE persisting Study.chron_project_id so a PrivateWork/PublicDemo
+    // git_common_dir conflict is surfaced clearly and never silently swallowed.
+    if let Some(bindings) = chron_bindings(&s) {
+        if let Some(pid) = resolved_pid.as_deref() {
+            if let Some((local_path, slug, account)) = verified_repo {
+                upsert_study_repo_binding(&bindings, pid, &bundle.study.name, slug, account, &local_path)?;
+            }
+            let app_binding = lore_chron::bindings::AppBinding {
+                app: crate::APP_ID.into(),
+                key: bundle.study.id.clone(),
+                title: bundle.study.name.clone(),
+                subtitle: None,
+                url: format!("lore-lb://study/{}", bundle.study.id),
+                added: chrono::Local::now().date_naive(),
+            };
+            bindings
+                .upsert_app(pid, app_binding)
+                .map_err(|e| ApiError::bad(format!("無法寫入 L-Chron 綁定：{e}")))?;
+        }
+        if let Some(old) = prev_pid.as_deref() {
+            if resolved_pid.as_deref() != Some(old) {
+                let _ = bindings.remove_app(old, crate::APP_ID, &bundle.study.id);
+            }
+        }
+    }
+
+    bundle.study.chron_project_id = resolved_pid.clone();
+    bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
+    s.store.save_study(&bundle)?;
+
+    let do_sync = req.sync.unwrap_or(true);
+    let mut synced = false;
+    let mut report = None;
+    let mut message = if resolved_pid.is_some() {
+        "已綁定 L-Chron 專案".to_string()
+    } else {
+        "已解除 L-Chron 專案綁定".to_string()
+    };
+
+    if do_sync {
+        if let Some(pid) = &resolved_pid {
+            if let Some(chron_dir) = &s.chron_dir {
+                let rep = sync_study_to_chron(chron_dir, pid, &bundle, None).map_err(ApiError::bad)?;
+                message = rep.message.clone();
+                report = Some(rep);
+                synced = true;
+            } else if s.mock_mode {
+                message = "範例模式：已綁定 L-Chron 專案（未寫入真實資料）".into();
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "study": bundle.study,
+        "synced": synced,
+        "report": report,
+        "message": message,
+    })))
+}
+
+fn expand_local_path(p: &str) -> PathBuf {
+    if p == "~" {
+        dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"))
+    } else if let Some(rest) = p.strip_prefix("~/") {
+        dirs::home_dir().unwrap_or_else(|| PathBuf::from("~")).join(rest)
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+#[derive(Deserialize)]
+struct CreatePrivateRepoReq {
+    #[serde(default)]
+    owner_repo: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    local_only: bool,
+}
+
+/// One-click local or GitHub Private repository creation for a study's single `work_dir`
+/// via `lore_gitsync::Gh::create_private_repo`. Enforces single-folder isolation (never
+/// initializes nested inside an ancestor git repo) and re-verifies `PRIVATE`.
+async fn study_create_private_repo(
+    State(s): State<Shared>,
+    AxPath(sid): AxPath<String>,
+    Json(req): Json<CreatePrivateRepoReq>,
+) -> Res<Value> {
+    let bundle = s.store.load_study(&sid)?;
+    let work_dir = bundle
+        .study
+        .work_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| ApiError::bad("請先為這項研究設定工作資料夾"))?;
+    let host_id = bundle
+        .study
+        .default_host_id
+        .as_deref()
+        .unwrap_or("mac-local");
+    let host = find_host(&s, host_id)?;
+    if host.kind != HostKind::LocalMac {
+        return Err(ApiError::bad("一鍵建立私人版本庫目前僅支援本機 Mac 資料夾"));
+    }
+
+    if s.mock_mode {
+        return Ok(Json(json!({
+            "ok": true,
+            "visibility": if req.local_only || req.owner_repo.as_deref().unwrap_or("").trim().is_empty() { "local_only" } else { "private" },
+            "message": "範例模式：已建立獨立私人版本庫",
+        })));
+    }
+
+    let expanded = expand_local_path(work_dir);
+    if !expanded.is_dir() {
+        return Err(ApiError::bad(format!("找不到研究資料夾：{}", expanded.display())));
+    }
+    if lb_core::repo_guard::is_inside_parent_repo(&expanded) {
+        return Err(ApiError::bad(
+            "安全防護：此研究資料夾位於上層 Git 儲存庫內，L-Lab 禁止在父層版本庫中巢狀建庫。請先改選獨立資料夾。",
+        ));
+    }
+
+    let slug = req.owner_repo.as_deref().map(str::trim).filter(|x| !x.is_empty());
+    if req.local_only || slug.is_none() {
+        if !lore_gitsync::is_own_repo(&expanded) {
+            let mut cmd = tokio::process::Command::new("git");
+            for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"] {
+                cmd.env_remove(k);
+            }
+            let out = cmd
+                .args(["init", "-q", "-b", "main"])
+                .current_dir(&expanded)
+                .output()
+                .await
+                .map_err(|e| ApiError::internal(format!("執行 git init 失敗：{e}")))?;
+            if !out.status.success() {
+                return Err(ApiError::bad(format!(
+                    "建立本機版本庫失敗：{}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+        }
+        if let (Some(pid), Some(bindings)) = (bundle.study.chron_project_id.as_deref(), chron_bindings(&s)) {
+            upsert_study_repo_binding(&bindings, pid, &bundle.study.name, None, None, &expanded)?;
+        }
+        return Ok(Json(json!({
+            "ok": true,
+            "visibility": "local_only",
+            "message": "已建立本機獨立版本庫（純本機，無遠端）",
+        })));
+    }
+
+    let slug = slug.unwrap();
+    let gh = lore_gitsync::Gh::default();
+    let account = match req.account.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => a.to_string(),
+        None => gh
+            .accounts()
+            .await
+            .into_iter()
+            .next()
+            .or_else(|| slug.split_once('/').map(|(o, _)| o.to_string()))
+            .ok_or_else(|| ApiError::bad("找不到已登入的 GitHub 帳號，請先在設定登入 gh CLI"))?,
+    };
+    let created = gh
+        .create_private_repo(&account, slug, &expanded)
+        .await
+        .map_err(|e| ApiError::bad(e.message))?;
+
+    if let (Some(pid), Some(bindings)) = (bundle.study.chron_project_id.as_deref(), chron_bindings(&s)) {
+        upsert_study_repo_binding(
+            &bindings,
+            pid,
+            &bundle.study.name,
+            Some(created.slug.clone()),
+            Some(created.account.clone()),
+            &expanded,
+        )?;
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "slug": created.slug,
+        "account": created.account,
+        "visibility": "private",
+        "message": format!("已建立並驗證私人儲存庫 {}", created.slug),
+    })))
 }
 
 // ───────────────────────────── IDE Workbench ─────────────────────────────
@@ -2381,5 +2742,168 @@ mod tests {
         assert_eq!(send("POST", "https://example.com").await.unwrap().status(), StatusCode::FORBIDDEN);
         let ok = send("OPTIONS", "deck://app").await.unwrap();
         assert_eq!((ok.status(), ok.headers()["access-control-allow-origin"].to_str().unwrap()), (StatusCode::NO_CONTENT, "deck://app"));
+    }
+
+    #[tokio::test]
+    async fn chron_bind_supports_any_project_and_private_repo_blocks_parent_fallthrough() {
+        let dir = tempfile::tempdir().unwrap();
+        let chron_dir = dir.path().join("chron");
+        let chron = lore_chron::store::Store::open(&chron_dir).unwrap();
+        let pid = lore_chron::ids::new(lore_chron::ids::PROJECT);
+        chron
+            .put_project(&lore_chron::types::Project {
+                id: pid.clone(),
+                name: "一般專案（非研究）".into(),
+                description: String::new(),
+                tags: vec!["work".into()],
+                created: chrono::Local::now().date_naive(),
+                archived: false,
+                order: 0,
+                anchors: vec![],
+                layout: None,
+                starter: None,
+                intake: None,
+            })
+            .unwrap();
+
+        let shared = mock_state(
+            None,
+            dir.path().join("p"),
+            dir.path().join("l"),
+            dir.path().join("w"),
+            Some(chron_dir.clone()),
+        )
+        .unwrap();
+        let mut st = Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("one owner"));
+        st.hosts_backend = Arc::new(lb_ssh::SystemHostBackend::with_ssh_dir(dir.path().join("ssh")));
+        st.mock_mode = false;
+        let shared = Arc::new(st);
+        let app = router(shared.clone());
+
+        // 1. Bind study to existing general L-Chron project & auto-sync (LB-5 flow).
+        let (code, res) = json_req(
+            &app,
+            "POST",
+            "/api/studies/study_seg_bench/chron-bind",
+            Some(json!({ "project_id": pid, "sync": true })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{res}");
+        assert_eq!(res["synced"], json!(true));
+        assert_eq!(res["study"]["chron_project_id"], json!(pid));
+        // Verify portable AppBinding was written to bindings.json with zero machine-local paths.
+        let bjson = std::fs::read_to_string(chron_dir.join("projects").join(&pid).join("bindings.json")).unwrap();
+        assert!(bjson.contains("study_seg_bench") && !bjson.contains("/Users/"), "{bjson}");
+
+        // 2. Create a brand new general L-Chron project from the inline picker.
+        let (code, res) = json_req(
+            &app,
+            "POST",
+            "/api/studies/study_seg_bench/chron-bind",
+            Some(json!({ "create_name": "新建實驗專案", "sync": true })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{res}");
+        let new_pid = res["study"]["chron_project_id"].as_str().unwrap().to_string();
+        assert_ne!(new_pid, pid);
+        assert!(chron.project(&new_pid).is_ok());
+
+        // 3. Single-folder private repo creation: refuses folder inside a parent git repo.
+        let parent_repo = dir.path().join("parent_pub");
+        let nested_study = parent_repo.join("nested");
+        std::fs::create_dir_all(&nested_study).unwrap();
+        let out = std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&parent_repo).output().unwrap();
+        assert!(out.status.success());
+
+        json_req(
+            &app,
+            "PUT",
+            "/api/studies/study_seg_bench",
+            Some(json!({ "default_host_id": "mac-local", "work_dir": nested_study.to_str().unwrap() })),
+        )
+        .await;
+        let (code, err) = json_req(
+            &app,
+            "POST",
+            "/api/studies/study_seg_bench/repo/create-private",
+            Some(json!({ "local_only": true })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{err}");
+        assert!(err["error"].as_str().unwrap().contains("上層 Git 儲存庫"), "{err}");
+
+        // 4. Standalone study folder -> local-only init succeeds and is_own_repo becomes true.
+        let clean_dir = dir.path().join("clean_study");
+        std::fs::create_dir_all(&clean_dir).unwrap();
+        json_req(
+            &app,
+            "PUT",
+            "/api/studies/study_seg_bench",
+            Some(json!({ "default_host_id": "mac-local", "work_dir": clean_dir.to_str().unwrap() })),
+        )
+        .await;
+        let (code, ok) = json_req(
+            &app,
+            "POST",
+            "/api/studies/study_seg_bench/repo/create-private",
+            Some(json!({ "local_only": true })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{ok}");
+        assert!(lb_core::repo_guard::is_own_repo(&clean_dir));
+
+        // 5. Re-binding the same study folder twice reuses the same rb_... id (no duplicate RepoBinding).
+        let (code, _) = json_req(
+            &app,
+            "POST",
+            "/api/studies/study_seg_bench/chron-bind",
+            Some(json!({ "project_id": new_pid, "sync": false })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let bindings = chron_bindings(&shared).unwrap();
+        assert_eq!(bindings.view(&new_pid).unwrap().repos.len(), 1);
+
+        // 6. Role-isolation conflict: if a project already binds clean_dir as PublicDemo,
+        // binding this study as PrivateWork surfaces an error instead of silently ignoring it.
+        let conflict_pid = lore_chron::ids::new(lore_chron::ids::PROJECT);
+        chron
+            .put_project(&lore_chron::types::Project {
+                id: conflict_pid.clone(),
+                name: "公開展示衝突測試".into(),
+                description: String::new(),
+                tags: vec![],
+                created: chrono::Local::now().date_naive(),
+                archived: false,
+                order: 2,
+                anchors: vec![],
+                layout: None,
+                starter: None,
+                intake: None,
+            })
+            .unwrap();
+        bindings
+            .upsert_repo(
+                &conflict_pid,
+                lore_chron::bindings::RepoBinding {
+                    id: String::new(),
+                    label: "public-demo".into(),
+                    role: lore_chron::bindings::RepoRole::PublicDemo,
+                    remote_slug: None,
+                    account: None,
+                    auto_rollup: true,
+                },
+                Some(&clean_dir),
+            )
+            .unwrap();
+        let (code, err) = json_req(
+            &app,
+            "POST",
+            "/api/studies/study_seg_bench/chron-bind",
+            Some(json!({ "project_id": conflict_pid, "sync": false })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{err}");
+        assert!(err["error"].as_str().unwrap().contains("git_common_dir") || err["error"].as_str().unwrap().contains("不可共用"), "{err}");
     }
 }

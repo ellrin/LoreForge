@@ -648,10 +648,16 @@ impl SharedRuntime {
         reg.tools.retain(|u| pid_alive(u.pid));
         let t = &self.timing;
         if let Some(s) = reg.server.as_mut() {
+            // Keep `loading = true` until the live starter claims its first lease in
+            // `await_start`, otherwise another wanter can kill a freshly loaded server
+            // when `min_residency == 0` before the starter even uses it.
+            let starter_waiting = reg.wanting.iter().any(|w| w.pid == s.started_by.pid && w.model == s.model);
             let ok = verified(s.pid, &s.started_at)
                 && match health(&s.url, t) {
                     Some(true) => {
-                        s.loading = false;
+                        if !starter_waiting {
+                            s.loading = false;
+                        }
                         true
                     }
                     Some(false) => true,
@@ -1606,5 +1612,32 @@ mod tests {
         for l in loops {
             l.join().unwrap();
         }
+    }
+
+    #[test]
+    fn freshly_started_server_is_not_stolen_before_starter_claims_lease() {
+        let mut f = Fix::new();
+        let starter = f.app("sc", Timing { min_residency: Duration::ZERO, hold: Duration::ZERO, ..f.timing() });
+        let other = f.app("le", Timing { min_residency: Duration::ZERO, hold: Duration::ZERO, ..f.timing() });
+        let mut srv = f.server(MA);
+        srv.started_by = Who { app: starter.app.clone(), pid: starter.pid };
+        srv.loading = true;
+        let reg = Registry {
+            server: Some(srv),
+            leases: vec![],
+            wanting: vec![
+                wants(&starter, MA, Priority::Background, now() - 2),
+                wants(&other, MB, Priority::Interactive, now()),
+            ],
+            ..Default::default()
+        };
+        f.write(&reg);
+        // Server already answers /health, min_residency=0, but starter is alive and still in
+        // `wanting` awaiting its first lease: `other` must wait and not kill the server.
+        assert!(matches!(other.step(Some(&f.layout), &Fix::model(MB), Priority::Interactive), Ok(Step::Wait)));
+        let after = f.read();
+        let s = after.server.expect("server must stay alive for its starter");
+        assert_eq!(s.model, MA);
+        assert!(s.loading, "loading flag stays set until starter claims its lease");
     }
 }

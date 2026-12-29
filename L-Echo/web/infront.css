@@ -4,7 +4,11 @@
 .fx-bar[hidden] { display: none; }
 .fx-bar .btn { font-size: 12.5px; height: 28px; padding: 0 10px; gap: 5px; }
 .fx-bar .btn[disabled] { opacity: .4; }
-.fx-bar .btn[aria-pressed="true"] { color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); }
+.fx-bar .btn.fx-mode { border-radius: 999px; border-style: dashed; }
+.fx-bar .btn.fx-mode[aria-pressed="true"] { border-style: solid; color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); }
+.fx-bar .fx-dot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--muted); flex: none; }
+.fx-bar .btn.fx-mode[aria-pressed="true"] .fx-dot { border-color: var(--accent-text); background: var(--accent-text); }
+.fx-bar .fx-sep { width: 1px; height: 16px; background: var(--line-strong); margin: 0 2px; flex: none; }
 
 /* a rewrite panel has the dock to itself */
 .box.sel-polish .fx-bar { display: none; }

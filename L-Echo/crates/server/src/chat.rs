@@ -507,7 +507,9 @@ pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbct
                     Err(_) if open.is_some() => tx.send(event("done", json!({ "engine": engine, "text": open.as_ref().map(|o| o.ask.clone()).unwrap_or_default() }))),
                     Err(e) => {
                         let msg = format!("模型沒有回答：{e}");
-                        tx.send(event("error", json!({ "error": msg.lines().next().unwrap_or("").trim() })))
+                        let first = msg.lines().next().unwrap_or("").trim();
+                        eprintln!("[le-server] POST /api/chat (stream error) · {first}");
+                        tx.send(event("error", json!({ "error": first })))
                     }
                 };
             }

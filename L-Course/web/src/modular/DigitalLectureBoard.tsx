@@ -427,8 +427,14 @@ export function DigitalLectureBoard({
   const [askOpen, setAskOpen] = useState<boolean>(false);
   const [micListening, setMicListening] = useState<boolean>(false);
   const [askInput, setAskInput] = useState<string>("");
+  const [askPending, setAskPending] = useState<boolean>(false);
   const [liveAnswer, setLiveAnswer] = useState<{ question: string; answer: string } | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const askAbortRef = useRef<AbortController | null>(null);
+  const askDraftRef = useRef<string>("");
+  const recordedBeatsRef = useRef<Set<string>>(new Set());
+  const focusDocRef = useRef<{ doc: string; title: string; state: Record<string, string> } | null>(null);
+  const lastFocusKeyRef = useRef<string>("");
 
   // Silent Background Auto-Notes (key points + student Q&A, persisted to Lore backend + localStorage)
   const [autoNotesByCourse, setAutoNotesByCourse] = useState<
@@ -462,7 +468,27 @@ export function DigitalLectureBoard({
     };
   }, [initialTopicId]);
 
+  const cancelQuestion = () => {
+    const ctrl = askAbortRef.current;
+    if (!ctrl) return;
+    askAbortRef.current = null;
+    ctrl.abort();
+    setAskPending(false);
+    setLiveAnswer(null);
+    if (askDraftRef.current) {
+      setAskInput((cur) => (cur.trim() ? cur : askDraftRef.current));
+    }
+  };
+
+  useEffect(() => () => {
+    askAbortRef.current?.abort();
+    askAbortRef.current = null;
+  }, []);
+
   const switchToTopic = (nextTopicId: string) => {
+    askAbortRef.current?.abort();
+    askAbortRef.current = null;
+    setAskPending(false);
     const nextKind = resolveKind(nextTopicId);
     setCourseKind(nextKind);
     setPhase("class");
@@ -644,9 +670,12 @@ export function DigitalLectureBoard({
   // Automatically log each visited beat's DISTILLED TAKEAWAY (never conversational filler!) into background notes
   useEffect(() => {
     if (!visible || !activeCue?.takeaway || phase !== "class") return;
+    const beatKey = `${activeCourseId}-beat-${activeCue.beatIdx}`;
+    if (recordedBeatsRef.current.has(beatKey)) return;
+    recordedBeatsRef.current.add(beatKey);
     recordNoteSilently({
       keyPoint: {
-        id: `${activeCourseId}-beat-${activeCue.beatIdx}`,
+        id: beatKey,
         heading: activeCue.heading,
         summary: activeCue.takeaway,
       },
@@ -658,6 +687,11 @@ export function DigitalLectureBoard({
     if (!visible || phase !== "class") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      if (e.code === "Escape" && askPending) {
+        e.preventDefault();
+        cancelQuestion();
+        return;
+      }
       if (e.target instanceof HTMLElement && e.target.closest("input,textarea,select")) return;
       if (e.code === "Space" || e.code === "ArrowRight") {
         e.preventDefault();
@@ -676,12 +710,16 @@ export function DigitalLectureBoard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, phase, safeCueIdx, cues.length, pickerOpen, activeCourseId, onCompleteCourse, predictOpen]);
+  }, [visible, phase, safeCueIdx, cues.length, pickerOpen, activeCourseId, onCompleteCourse, predictOpen, askPending]);
 
   // Ask Professor (via Mic speech-to-text OR keyboard) -> also silently records into auto-notes for post-class exam!
   const submitQuestion = async (rawQ: string) => {
     const q = rawQ.trim();
-    if (!q) return;
+    if (!q || askAbortRef.current) return;
+    const ctrl = new AbortController();
+    askAbortRef.current = ctrl;
+    askDraftRef.current = q;
+    setAskPending(true);
     setAskInput("");
     setLiveAnswer({ question: q, answer: "思考中…" });
 
@@ -690,6 +728,7 @@ export function DigitalLectureBoard({
       const res = await fetch("/api/lecture/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
         body: JSON.stringify({
           lecturerName: activeProf.name,
           lecturerTitle: activeProf.title,
@@ -708,8 +747,15 @@ export function DigitalLectureBoard({
         if (data?.answer) answer = data.answer;
       }
     } catch {
+      if (ctrl.signal.aborted) return;
       // no answer: said below
+    } finally {
+      if (askAbortRef.current === ctrl) {
+        askAbortRef.current = null;
+        setAskPending(false);
+      }
     }
+    if (ctrl.signal.aborted) return;
     // his question stays in the field, and nothing goes into the notes
     if (!answer) {
       setAskInput(q);
@@ -723,7 +769,20 @@ export function DigitalLectureBoard({
     });
   };
 
-  // L-Echo is the assistant in class: it is told which passage is on the board, so he never has to explain where he is
+  // L-Echo is the assistant in class: register once on mount so advancing cues never fires a
+  // spurious empty cleanup focus POST (CRS-04).
+  useEffect(() => {
+    const focus = (window as unknown as { LoreFocus?: { set(o: object): void; now(): void } }).LoreFocus;
+    if (!focus) return;
+    focus.set({ doc: () => focusDocRef.current });
+    return () => {
+      focusDocRef.current = null;
+      lastFocusKeyRef.current = "";
+      focus.set({ doc: () => null });
+      focus.now();
+    };
+  }, []);
+
   useEffect(() => {
     const focus = (window as unknown as { LoreFocus?: { set(o: object): void; now(): void } }).LoreFocus;
     if (!focus) return;
@@ -731,14 +790,19 @@ export function DigitalLectureBoard({
       courseKind === "doc"
         ? (docLesson.beats[activeCue?.beatIdx ?? 0]?.monitorCode ?? "")
         : (mathLesson.steps[activeCue?.focusStepIdx ?? 0]?.tex ?? "");
-    const state = { course: activeCourseTitle, section: activeCue?.heading ?? "", said: activeCue?.spokenLine ?? "", board };
-    focus.set({ doc: () => (visible ? { doc: activeCourseId, title: activeCourseTitle, state } : null) });
+    const nextDoc = visible
+      ? {
+          doc: activeCourseId,
+          title: activeCourseTitle,
+          state: { course: activeCourseTitle, section: activeCue?.heading ?? "", said: activeCue?.spokenLine ?? "", board },
+        }
+      : null;
+    const nextKey = nextDoc ? `${nextDoc.doc}|${activeCue?.id ?? ""}|${nextDoc.state.said}` : "";
+    focusDocRef.current = nextDoc;
+    if (nextKey === lastFocusKeyRef.current) return;
+    lastFocusKeyRef.current = nextKey;
     focus.now();
-    return () => {
-      focus.set({ doc: () => null });
-      focus.now();
-    };
-  }, [visible, activeCourseId, activeCourseTitle, activeCue, courseKind, docLesson, mathLesson]);
+  }, [visible, activeCourseId, activeCourseTitle, activeCue?.id, activeCue?.beatIdx, activeCue?.focusStepIdx, activeCue?.heading, activeCue?.spokenLine, courseKind, docLesson, mathLesson]);
 
   const handleToggleMic = () => {
     if (micListening) {
@@ -898,7 +962,6 @@ export function DigitalLectureBoard({
         window.clearTimeout(autoAdvanceTimerRef.current);
         autoAdvanceTimerRef.current = null;
       }
-      loreVoice.stop();
     };
   }, [
     visible,
@@ -912,6 +975,8 @@ export function DigitalLectureBoard({
     safeCueIdx,
     cues.length,
   ]);
+
+  useEffect(() => () => loreVoice.stop(), []);
 
   const teachPoints = docLesson.keyPoints && courseKind === "doc" ? docLesson.keyPoints.slice(0, 5)
     : pointsOf((courseKind === "doc" ? docLesson.beats.map((b) => ({ heading: cleanMonitorHeader(b.monitorTitle), summary: b.takeaway ?? b.causalBridge }))
@@ -1300,6 +1365,7 @@ export function DigitalLectureBoard({
                   aria-label="向教授語音或文字提問"
                   onClick={() => {
                     if (askOpen) {
+                      cancelQuestion();
                       if (micListening) {
                         recognitionRef.current?.stop();
                         setMicListening(false);
@@ -1363,14 +1429,21 @@ export function DigitalLectureBoard({
                   <input
                     type="text"
                     className="zen-ask-input"
-                    placeholder={micListening ? "正在聆聽你的提問，說完自動送出…" : "輸入提問，或點左側麥克風說話…"}
+                    placeholder={askPending ? "教授正在思考中…" : micListening ? "正在聆聽你的提問，說完自動送出…" : "輸入提問，或點左側麥克風說話…"}
                     value={askInput}
+                    disabled={askPending}
                     onChange={(e) => setAskInput(e.target.value)}
                     autoFocus
                   />
-                  <button type="submit" className="zen-ask-send" disabled={!askInput.trim()}>
-                    送出
-                  </button>
+                  {askPending ? (
+                    <button type="button" className="zen-ask-send" onClick={cancelQuestion}>
+                      取消
+                    </button>
+                  ) : (
+                    <button type="submit" className="zen-ask-send" disabled={!askInput.trim()}>
+                      送出
+                    </button>
+                  )}
                 </form>
               )}
 

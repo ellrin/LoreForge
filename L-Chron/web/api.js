@@ -113,5 +113,17 @@ window.ChronApi = (function () {
     runSource: (pid, sid) => post(`/api/projects/${pid}/sources/${sid}/run`),
 
     settings: () => (demo ? Promise.resolve({ schedule: "installed" }) : live("/api/settings")),
+    putSettings: (body) => w(() => put("/api/settings", body)),
+    installSchedule: () => w(() => post("/api/settings/schedule/install")),
+    uninstallSchedule: () => w(() => post("/api/settings/schedule/uninstall")),
+
+    // multi-repo & cross-app bindings + automatic Git rollup
+    bindings: (pid) => (demo ? Promise.resolve({ project_id: pid, repos: [], apps: [] }) : live(`/api/projects/${pid}/bindings`)),
+    putBindings: (pid, body) => w(() => put(`/api/projects/${pid}/bindings`, body)),
+    createPrivateRepo: (pid, body) => w(() => post(`/api/projects/${pid}/bindings/create-private-repo`, body)),
+    ghAccounts: () => (demo ? Promise.resolve({ accounts: [] }) : live("/api/bindings/accounts")),
+    inspectRepo: (path) => (demo ? Promise.resolve(null) : post("/api/bindings/inspect", { path })),
+    syncGit: (opts) => (demo ? Promise.resolve({ created: 0, projects_updated: 0, repos_scanned: 0, results: [] }) : post("/api/sync/git", opts || { force: false })),
+    syncProjectGit: (pid, opts) => (demo ? Promise.resolve({ created: 0, projects_updated: 0, repos_scanned: 0, results: [] }) : post(`/api/projects/${pid}/sync/git`, opts || { force: true })),
   };
 })();

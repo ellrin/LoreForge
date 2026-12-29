@@ -724,11 +724,11 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 await MainActor.run { replyHandler(reply, nil) }
             }
 
-        case "research":
+        case "research", "chronProjects":
             let deckRoot = root
             Task { @MainActor in
-                let data = await Task.detached { ResearchCLI.run(cwd: KnowledgeCards.loreForgeRoot(from: deckRoot)) }.value
-                replyHandler(data.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull(), nil)
+                let combined = await Task.detached { ResearchCLI.loadCombined(cwd: KnowledgeCards.loreForgeRoot(from: deckRoot)) }.value
+                replyHandler(combined ?? NSNull(), nil)
             }
 
         case "log":

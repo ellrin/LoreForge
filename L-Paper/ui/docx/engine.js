@@ -270,6 +270,9 @@
 
       async load(bytes, o = {}) {
         if (sd) throw new Error("already loaded");
+        if (typeof root.SuperDoc !== "function") {
+          throw new Error("Word 編輯器尚未安裝，請先執行 L-Paper/scripts/fetch-docx-engine.sh");
+        }
         readOnly = !!o.readOnly;
         const name = o.user?.name || "Author";
         const file = new File([bytes], "document.docx", { type: DOCX_TYPE });
@@ -528,5 +531,5 @@
     return eng;
   }
 
-  root.PCDocxEngine = { create };
+  root.PCDocxEngine = { create, available: () => typeof root.SuperDoc === "function" };
 })(window);

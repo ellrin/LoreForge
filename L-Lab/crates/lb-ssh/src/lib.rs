@@ -9,6 +9,7 @@ pub mod mux;
 
 use async_trait::async_trait;
 use lb_core::jobs::{JobSpec, JobStatus};
+use lb_core::repo_guard::{self, GuardOp, RepoVisibility};
 use lb_core::traits::HostBackend;
 use lb_core::types::*;
 use sha2::{Digest, Sha256};
@@ -27,6 +28,8 @@ pub struct SystemHostBackend {
     jobs_dir: String,
     /// A tmux server of its own (`tmux -L`); `None` = the user's.
     tmux_socket: Option<String>,
+    /// `gh` CLI path for verifying repository visibility (tests point this to a fake script).
+    gh_bin: PathBuf,
 }
 
 impl Default for SystemHostBackend {
@@ -40,7 +43,12 @@ impl Default for SystemHostBackend {
 
 impl SystemHostBackend {
     pub fn with_ssh_dir(ssh_dir: PathBuf) -> Self {
-        Self { ssh_dir, jobs_dir: "~/.lorelab/jobs".into(), tmux_socket: None }
+        Self { ssh_dir, jobs_dir: "~/.lorelab/jobs".into(), tmux_socket: None, gh_bin: PathBuf::from("gh") }
+    }
+    /// Override `gh` binary path (for 100% offline tests).
+    pub fn with_gh_bin(mut self, bin: impl Into<PathBuf>) -> Self {
+        self.gh_bin = bin.into();
+        self
     }
     /// Jobs in another folder and on a tmux server of their own (tests).
     pub fn with_jobs(mut self, dir: impl Into<String>, socket: &str) -> Self {
@@ -1042,9 +1050,20 @@ impl HostBackend for SystemHostBackend {
         } else {
             repo_dir.to_string()
         };
+        // Strict single-folder own-repo check: compare git toplevel against canonical pwd -P
+        // so a study folder never falls through to an ancestor (potentially public) git repo.
+        // Emit EVERY configured remote URL so a non-origin PUBLIC remote can never slip past.
         let script = format!(
-            "command -v git >/dev/null 2>&1 || exit 5; cd {} || exit 4; git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; \
-             echo \"$(git branch --show-current)\"; git rev-parse --short --verify -q HEAD || echo none; \
+            "command -v git >/dev/null 2>&1 || exit 5; cd {} || exit 4; \
+             top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 3; \
+             here=$(pwd -P); \
+             if [ \"$top\" != \"$here\" ]; then exit 6; fi; \
+             echo \"$(git branch --show-current)\"; \
+             git rev-parse --short --verify -q HEAD || echo none; \
+             echo \"__ORIGIN__$(git remote get-url origin 2>/dev/null || true)\"; \
+             git remote | while IFS= read -r r; do \
+               [ -n \"$r\" ] && echo \"__REMOTE__$(git remote get-url \"$r\" 2>/dev/null || true)\"; \
+             done; \
              echo __ST__; git status --porcelain",
             shell_quote_path(&dir)
         );
@@ -1060,6 +1079,29 @@ impl HostBackend for SystemHostBackend {
                     ahead: 0,
                     behind: 0,
                     files: vec![],
+                    is_own_repo: false,
+                    inside_parent_repo: false,
+                    remote_url: None,
+                    visibility: None,
+                    guard_error: None,
+                });
+            }
+            6 => {
+                // Inside a parent git repo: refuse fallthrough and surface a clear guard warning.
+                let msg = repo_guard::check_policy(false, true, false, RepoVisibility::LocalOnly, GuardOp::Commit).err();
+                return Ok(GitStatusReport {
+                    is_repo: false,
+                    branch: String::new(),
+                    head_sha: String::new(),
+                    dirty: false,
+                    ahead: 0,
+                    behind: 0,
+                    files: vec![],
+                    is_own_repo: false,
+                    inside_parent_repo: true,
+                    remote_url: None,
+                    visibility: None,
+                    guard_error: msg,
                 });
             }
             4 => return Err(format!("找不到資料夾 {repo_dir}")),
@@ -1069,9 +1111,22 @@ impl HostBackend for SystemHostBackend {
         let mut lines = out.lines();
         let branch = lines.next().unwrap_or("").trim().to_string();
         let head_sha = lines.next().unwrap_or("").trim().to_string();
+        let mut raw_origin = String::new();
+        let mut raw_remotes: Vec<String> = Vec::new();
         let mut files = Vec::new();
         let mut in_st = false;
         for l in lines {
+            if let Some(rest) = l.strip_prefix("__ORIGIN__") {
+                raw_origin = rest.trim().to_string();
+                continue;
+            }
+            if let Some(rest) = l.strip_prefix("__REMOTE__") {
+                let u = rest.trim().to_string();
+                if !u.is_empty() && !raw_remotes.iter().any(|x| x == &u) {
+                    raw_remotes.push(u);
+                }
+                continue;
+            }
             if l.trim() == "__ST__" {
                 in_st = true;
                 continue;
@@ -1083,6 +1138,34 @@ impl HostBackend for SystemHostBackend {
                 });
             }
         }
+        if !raw_origin.is_empty() && !raw_remotes.iter().any(|x| x == &raw_origin) {
+            raw_remotes.insert(0, raw_origin.clone());
+        }
+        let remote_url = if !raw_origin.is_empty() {
+            Some(lore_gitsync::vcs::strip_credentials(&raw_origin))
+        } else {
+            raw_remotes.first().map(|u| lore_gitsync::vcs::strip_credentials(u))
+        };
+        // Aggregate visibility strictly across ALL configured remotes: Public > Offline > Private; empty -> LocalOnly.
+        let vis = if raw_remotes.is_empty() {
+            RepoVisibility::LocalOnly
+        } else {
+            let mut agg = RepoVisibility::Private;
+            for u in &raw_remotes {
+                match self.probe_remote_visibility(Some(u.as_str())).await {
+                    RepoVisibility::Public => {
+                        agg = RepoVisibility::Public;
+                        break;
+                    }
+                    RepoVisibility::Offline => {
+                        agg = RepoVisibility::Offline;
+                    }
+                    RepoVisibility::Private | RepoVisibility::LocalOnly => {}
+                }
+            }
+            agg
+        };
+        let guard_error = repo_guard::check_policy(true, false, !raw_remotes.is_empty(), vis, GuardOp::Commit).err();
         Ok(GitStatusReport {
             is_repo: true,
             branch,
@@ -1091,6 +1174,11 @@ impl HostBackend for SystemHostBackend {
             ahead: 0,
             behind: 0,
             files,
+            is_own_repo: true,
+            inside_parent_repo: false,
+            remote_url,
+            visibility: Some(vis.as_str().into()),
+            guard_error,
         })
     }
 
@@ -1100,10 +1188,14 @@ impl HostBackend for SystemHostBackend {
         } else {
             repo_dir.to_string()
         };
-        let script = format!("cd {} && git rev-parse --git-dir >/dev/null && git diff | head -c 100000", shell_quote_path(&dir));
+        // Never leak diffs from an ancestor git repository.
+        let script = format!(
+            "cd {} && top=$(git rev-parse --show-toplevel) && [ \"$top\" = \"$(pwd -P)\" ] && git diff | head -c 100000",
+            shell_quote_path(&dir)
+        );
         let (code, out, err) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
         if code != 0 {
-            return Err(format!("讀不到變更，請確認連線與資料夾：{}", err.trim()));
+            return Err(format!("讀不到變更，請確認連線與獨立版本庫資料夾：{}", err.trim()));
         }
         Ok(out)
     }
@@ -1117,6 +1209,16 @@ impl HostBackend for SystemHostBackend {
         if message.trim().is_empty() {
             return Err("請輸入提交說明".into());
         }
+        // Strict single-folder + Private Repo guard before staging or committing.
+        let st = self.git_status(host, repo_dir).await?;
+        let vis = match st.visibility.as_deref() {
+            Some("private") => RepoVisibility::Private,
+            Some("public") => RepoVisibility::Public,
+            Some("offline") => RepoVisibility::Offline,
+            _ => RepoVisibility::LocalOnly,
+        };
+        repo_guard::check_policy(st.is_own_repo, st.inside_parent_repo, st.remote_url.is_some(), vis, GuardOp::Commit)?;
+
         let dir = if host.kind == HostKind::LocalMac {
             self.expand_tilde(repo_dir).to_string_lossy().into_owned()
         } else {
@@ -1143,6 +1245,16 @@ impl HostBackend for SystemHostBackend {
     }
 
     async fn git_push(&self, host: &HostConfig, repo_dir: &str) -> Result<String, String> {
+        // Strict single-folder + Private-only + offline-block guard before any push.
+        let st = self.git_status(host, repo_dir).await?;
+        let vis = match st.visibility.as_deref() {
+            Some("private") => RepoVisibility::Private,
+            Some("public") => RepoVisibility::Public,
+            Some("offline") => RepoVisibility::Offline,
+            _ => RepoVisibility::LocalOnly,
+        };
+        repo_guard::check_policy(st.is_own_repo, st.inside_parent_repo, st.remote_url.is_some(), vis, GuardOp::Push)?;
+
         let dir = if host.kind == HostKind::LocalMac {
             self.expand_tilde(repo_dir).to_string_lossy().into_owned()
         } else {
@@ -1322,6 +1434,33 @@ impl HostBackend for SystemHostBackend {
 }
 
 impl SystemHostBackend {
+    /// Build a `lore_gitsync::Gh` configured with this backend's `gh_bin` (fake script in tests).
+    fn gh(&self) -> lore_gitsync::Gh {
+        let mut gh = lore_gitsync::Gh::default();
+        if self.gh_bin != Path::new("gh") {
+            gh.bin = self.gh_bin.clone();
+        }
+        gh
+    }
+
+    /// Probe remote repository visibility (`Private | Public | Offline | LocalOnly`) via
+    /// `lore_gitsync::Gh::remote_visibility` (`gh repo view --json visibility` + anonymous
+    /// `git ls-remote` fallback). Local filesystem bare repos (tests/backups) are treated as Private.
+    async fn probe_remote_visibility(&self, remote_url: Option<&str>) -> RepoVisibility {
+        let Some(url) = remote_url.map(str::trim).filter(|u| !u.is_empty()) else {
+            return RepoVisibility::LocalOnly;
+        };
+        if url.starts_with('/') || url.starts_with("file://") || Path::new(url).exists() {
+            return RepoVisibility::Private;
+        }
+        match self.gh().remote_visibility(url, None).await {
+            lore_gitsync::Visibility::Private => RepoVisibility::Private,
+            lore_gitsync::Visibility::Public => RepoVisibility::Public,
+            lore_gitsync::Visibility::Offline => RepoVisibility::Offline,
+            lore_gitsync::Visibility::LocalOnly => RepoVisibility::LocalOnly,
+        }
+    }
+
     /// The ssh of an rsync, with the port, key and shared connection of the host: by itself rsync knows
     /// only the address, and a host on another port could not be copied to.
     async fn rsync_shell(&self, from: &HostConfig, to: &HostConfig) -> Result<String, String> {
@@ -1472,5 +1611,88 @@ Host gpu-box
         assert!(b.sync_ssh_config(&[]).await.is_err());
         assert_eq!(std::fs::read(dir.path().join("config")).unwrap(), [0xff, 0xfe]);
         assert!(read_ssh_config_dir(dir.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn single_folder_private_repo_guard_blocks_parent_public_and_offline_push() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mac = lb_core::fake::sample_hosts()[0].clone();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=ellrin", "-c", "user.email=ellrin@example.com"])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+
+        // 1. Parent repo + child study folder -> must NOT fall through to parent repo.
+        let parent = dir.path().join("parent-repo");
+        let child = parent.join("study-a");
+        std::fs::create_dir_all(&child).unwrap();
+        run_git(&parent, &["init", "-q", "-b", "main"]);
+        std::fs::write(child.join("notes.txt"), "hello").unwrap();
+
+        let fake_gh = dir.path().join("fake-gh");
+        let write_gh = |body: &str| {
+            std::fs::write(&fake_gh, body).unwrap();
+            std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // lore_gitsync::Gh passes `--jq .visibility` and expects plain PRIVATE / PUBLIC on stdout.
+        write_gh("#!/bin/sh\necho 'PUBLIC'\n");
+
+        let b = SystemHostBackend::with_ssh_dir(dir.path().join("ssh")).with_gh_bin(&fake_gh);
+        let st = b.git_status(&mac, child.to_str().unwrap()).await.unwrap();
+        assert!(!st.is_repo && !st.is_own_repo && st.inside_parent_repo);
+        assert!(st.guard_error.as_deref().unwrap_or("").contains("上層 Git 儲存庫"));
+        assert!(b.git_commit(&mac, child.to_str().unwrap(), "c").await.unwrap_err().contains("上層 Git 儲存庫"));
+        assert!(b.git_push(&mac, child.to_str().unwrap()).await.unwrap_err().contains("上層 Git 儲存庫"));
+        assert!(b.git_diff(&mac, child.to_str().unwrap()).await.is_err());
+
+        // 2. Own local-only repo -> commit allowed, push rejected (no remote).
+        let own = dir.path().join("study-own");
+        std::fs::create_dir_all(&own).unwrap();
+        run_git(&own, &["init", "-q", "-b", "main"]);
+        run_git(&own, &["config", "user.name", "ellrin"]);
+        run_git(&own, &["config", "user.email", "ellrin@example.com"]);
+        std::fs::write(own.join("train.py"), "print(1)\n").unwrap();
+
+        let st = b.git_status(&mac, own.to_str().unwrap()).await.unwrap();
+        assert!(st.is_repo && st.is_own_repo && !st.inside_parent_repo);
+        assert_eq!(st.visibility.as_deref(), Some("local_only"));
+        assert!(st.guard_error.is_none());
+        assert!(b.git_commit(&mac, own.to_str().unwrap(), "init").await.is_ok());
+        assert!(b.git_push(&mac, own.to_str().unwrap()).await.unwrap_err().contains("純本機版本庫"));
+
+        // 3. PUBLIC GitHub remote -> commit & push unconditionally rejected.
+        run_git(&own, &["remote", "add", "origin", "https://github.com/ellrin/public-demo.git"]);
+        std::fs::write(own.join("train.py"), "print(2)\n").unwrap();
+        let st = b.git_status(&mac, own.to_str().unwrap()).await.unwrap();
+        assert_eq!(st.visibility.as_deref(), Some("public"));
+        assert!(st.guard_error.as_deref().unwrap_or("").contains("PUBLIC"));
+        assert!(b.git_commit(&mac, own.to_str().unwrap(), "try").await.unwrap_err().contains("PUBLIC"));
+        assert!(b.git_push(&mac, own.to_str().unwrap()).await.unwrap_err().contains("PUBLIC"));
+
+        // 4. PRIVATE GitHub remote -> commit allowed (fake gh says PRIVATE).
+        write_gh("#!/bin/sh\necho 'PRIVATE'\n");
+        let st = b.git_status(&mac, own.to_str().unwrap()).await.unwrap();
+        assert_eq!(st.visibility.as_deref(), Some("private"));
+        assert!(st.guard_error.is_none());
+        assert!(b.git_commit(&mac, own.to_str().unwrap(), "private ok").await.is_ok());
+
+        // 5. Secondary non-origin PUBLIC remote (e.g. `mirror`) while `origin` is PRIVATE ->
+        // must STILL hard-reject commit & push across all remotes.
+        run_git(&own, &["remote", "add", "mirror", "https://github.com/ellrin/public-mirror.git"]);
+        write_gh("#!/bin/sh\ncase \"$*\" in *public-mirror*) echo 'PUBLIC' ;; *) echo 'PRIVATE' ;; esac\n");
+        std::fs::write(own.join("train.py"), "print(3)\n").unwrap();
+        let st = b.git_status(&mac, own.to_str().unwrap()).await.unwrap();
+        assert_eq!(st.visibility.as_deref(), Some("public"));
+        assert!(st.guard_error.as_deref().unwrap_or("").contains("PUBLIC"));
+        assert!(b.git_commit(&mac, own.to_str().unwrap(), "mirror leak").await.unwrap_err().contains("PUBLIC"));
+        assert!(b.git_push(&mac, own.to_str().unwrap()).await.unwrap_err().contains("PUBLIC"));
     }
 }

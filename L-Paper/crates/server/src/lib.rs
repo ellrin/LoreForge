@@ -4302,7 +4302,56 @@ pub fn router(paths: Paths) -> Router {
         .merge(lore_engines::router(engines_settings(&state)))
         // the UI is read fresh each time: a new server must not meet an old script
         .fallback_service(Router::new().fallback_service(ServeDir::new(paths.ui)).layer(axum::middleware::map_response(no_cache)))
+        .layer(axum::middleware::from_fn(log_http_errors))
         .with_state(state)
+}
+
+fn format_http_error(method: &axum::http::Method, path: &str, status: StatusCode, ms: u128, body: Option<&[u8]>) -> String {
+    let detail = body.and_then(|b| {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(b) {
+            if let Some(s) = v.get("error").or_else(|| v.get("message")).and_then(|x| x.as_str()) {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return Some(s.chars().take(200).collect::<String>());
+                }
+            }
+        }
+        let text = std::str::from_utf8(b).ok()?.trim().replace(['\r', '\n'], " ");
+        (!text.is_empty()).then(|| text.chars().take(200).collect())
+    });
+    match detail {
+        Some(d) => format!("[pc-server] {method} {path} -> {} ({ms}ms) · {d}", status.as_u16()),
+        None => format!("[pc-server] {method} {path} -> {} ({ms}ms)", status.as_u16()),
+    }
+}
+
+/// Log real 4xx/5xx server errors to stderr (`pc.log`) without touching 2xx/3xx or streaming bodies.
+async fn log_http_errors(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let t0 = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status = resp.status();
+    if status.is_client_error() || status.is_server_error() {
+        let ms = t0.elapsed().as_millis();
+        let small_text = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| (ct.contains("json") || ct.starts_with("text/")) && !ct.contains("event-stream"))
+            && axum::body::HttpBody::size_hint(resp.body()).upper().is_some_and(|n| n <= 4096);
+        if small_text {
+            let (parts, body) = resp.into_parts();
+            if let Ok(bytes) = axum::body::to_bytes(body, 4096).await {
+                eprintln!("{}", format_http_error(&method, &path, status, ms, Some(&bytes)));
+                return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+            }
+            eprintln!("{}", format_http_error(&method, &path, status, ms, None));
+            return axum::response::Response::from_parts(parts, axum::body::Body::empty());
+        }
+        eprintln!("{}", format_http_error(&method, &path, status, ms, None));
+    }
+    resp
 }
 
 /// 搜尋檔案: L-Echo finds, the author chooses, the file comes back here (`/api/lore/picked`).
@@ -4650,5 +4699,26 @@ mod tests {
             dir2.join("pc-library.bib").is_file(),
             "library entries should go to a separate generated file"
         );
+    }
+
+    #[test]
+    fn format_http_error_extracts_json_and_text_details() {
+        let json_line = super::format_http_error(
+            &axum::http::Method::POST,
+            "/api/papers/missing",
+            axum::http::StatusCode::NOT_FOUND,
+            12,
+            Some(r#"{"error":"找不到論文"}"#.as_bytes()),
+        );
+        assert_eq!(json_line, "[pc-server] POST /api/papers/missing -> 404 (12ms) · 找不到論文");
+
+        let plain_line = super::format_http_error(
+            &axum::http::Method::GET,
+            "/api/boom",
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            3,
+            Some(b"internal failure\nline 2"),
+        );
+        assert_eq!(plain_line, "[pc-server] GET /api/boom -> 500 (3ms) · internal failure line 2");
     }
 }

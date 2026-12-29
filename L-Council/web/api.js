@@ -45,13 +45,15 @@
   function api(fetchFn, base) {
     const origin = clean(base);
 
-    async function call(method, path, body) {
+    async function call(method, path, body, opts) {
       const init = { method };
       if (body !== undefined) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body); }
+      if (opts?.signal) init.signal = opts.signal;
       let res;
       try {
         res = await fetchFn(origin + path, init);
       } catch (cause) {
+        if (cause && (cause.name === "AbortError" || opts?.signal?.aborted)) throw cause;
         const err = new Error("連不上 L-Council，請確認它還開著");
         err.status = 0;
         err.cause = cause;
@@ -66,8 +68,8 @@
       }
       return res.status === 204 ? null : res.json();
     }
-    const get = (path) => call("GET", path);
-    const post = (path, body = {}) => call("POST", path, body);
+    const get = (path, opts) => call("GET", path, undefined, opts);
+    const post = (path, body = {}, opts) => call("POST", path, body, opts);
     const meeting = (id) => `/api/meetings/${e(id)}`;
 
     return {
@@ -79,7 +81,7 @@
         ...(contents && contents.length ? { contents } : {}),
         ...(opts?.readContents ? { read_contents: true } : {}),
         ...(opts?.project ? { project: opts.project } : {}),
-      }),
+      }, opts?.signal ? { signal: opts.signal } : undefined),
       portraits: () => get("/api/portraits"),
       addPortrait: (data_url) => post("/api/portraits", { data_url }),
       removePortrait: (id) => call("DELETE", "/api/portraits/" + e(id)),

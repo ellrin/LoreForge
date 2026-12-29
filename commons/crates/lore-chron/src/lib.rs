@@ -6,6 +6,7 @@
 
 pub mod aggregate;
 pub mod anchors;
+pub mod bindings;
 pub mod error;
 pub mod ids;
 pub mod index;

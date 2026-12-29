@@ -338,7 +338,7 @@ async fn settle(s: &Shared, at: &At, sid: &str, rid: &str, change: impl FnOnce(&
     b.study.updated_at = Utc::now().to_rfc3339();
     s.store.save_study(&b)?;
     if ended {
-        if let Err(e) = report(at, &b, i, k) {
+        if let Err(e) = report(s, at, &b, i, k) {
             let run = &mut b.experiments[i].runs[k];
             let note = format!("沒有寫進 L-Chron：{e}");
             run.anomaly = Some(run.anomaly.take().map_or(note.clone(), |a| format!("{a}；{note}")));
@@ -348,8 +348,10 @@ async fn settle(s: &Shared, at: &At, sid: &str, rid: &str, change: impl FnOnce(&
     Ok(b.experiments[i].runs[k].clone())
 }
 
-/// The experiment stage of the research this study belongs to, if it belongs to one.
-fn report(at: &At, b: &StudyBundle, i: usize, k: usize) -> Result<(), String> {
+/// Report a finished run to L-Chron: updates the experiment stage when the bound project is a
+/// `kind:research` project, and falls back to `chron_bridge::sync_study_to_chron` for any general
+/// L-Chron project when `chron_auto_sync` is enabled.
+fn report(s: &Shared, at: &At, b: &StudyBundle, i: usize, k: usize) -> Result<(), String> {
     let Some(pid) = b.study.chron_project_id.as_deref() else {
         return Ok(());
     };
@@ -375,10 +377,19 @@ fn report(at: &At, b: &StudyBundle, i: usize, k: usize) -> Result<(), String> {
         .iter()
         .map(|e| CheckItem { text: format!("{} {}", e.id, e.title), done: e.runs.iter().any(|r| r.status == RunStatus::Done) })
         .collect();
-    let report = Report { app: crate::APP_ID.into(), text, refs: vec![format!("lore-lb://study/{}", b.study.id)], items: Some(items), pct: None };
+    let report = Report { app: crate::APP_ID.into(), text: text.clone(), refs: vec![format!("lore-lb://study/{}", b.study.id)], items: Some(items), pct: None };
     match r.report(pid, Stage::Experiment, &report, Local::now().date_naive()) {
-        // a project that is not a research has no stages to tell
-        Ok(_) | Err(lore_chron::Error::NotFound(_)) => Ok(()),
+        Ok(_) => Ok(()),
+        // Not a kind:research project: sync experiment completion & primary metric to general L-Chron project.
+        Err(lore_chron::Error::NotFound(_)) => {
+            if b.study.chron_auto_sync {
+                if let Some(chron_dir) = s.chron_dir.as_deref() {
+                    let note = format!("【L-Lab】{} · {text}", b.study.name);
+                    let _ = lb_core::chron_bridge::sync_study_to_chron(chron_dir, pid, b, Some(&note))?;
+                }
+            }
+            Ok(())
+        }
         Err(e) => Err(e.to_string()),
     }
 }
@@ -587,5 +598,57 @@ mod tests {
         hosts.jobs.lock().unwrap().values_mut().for_each(|(_, j)| (j.state, j.exit_code) = (JobState::Done, Some(0)));
         let got = stop(State(s.clone()), Extension(At::none()), Path(("study_seg_bench".into(), run.id))).await.ok().unwrap().0;
         assert_eq!(got.status, RunStatus::Done);
+    }
+
+    #[tokio::test]
+    async fn finished_run_auto_syncs_to_general_non_research_chron_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let chron_dir = d.join("chron");
+        let chron = lore_chron::store::Store::open(&chron_dir).unwrap();
+        let pid = lore_chron::ids::new(lore_chron::ids::PROJECT);
+        chron
+            .put_project(&lore_chron::types::Project {
+                id: pid.clone(),
+                name: "一般專案進度".into(),
+                description: String::new(),
+                tags: vec![],
+                created: Local::now().date_naive(),
+                archived: false,
+                order: 0,
+                anchors: vec![],
+                layout: None,
+                starter: None,
+                intake: None,
+            })
+            .unwrap();
+
+        let shared = crate::mock_state(None, d.join("p"), d.join("l"), d.join("w"), Some(chron_dir.clone())).unwrap();
+        let hosts = Arc::new(lb_core::fake::FakeHostBackend::default());
+        let mut st = Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("one owner"));
+        st.hosts_backend = hosts.clone();
+        let s = Arc::new(st);
+
+        // Bind study to this general (non-research) L-Chron project.
+        let mut b = s.store.load_study("study_seg_bench").unwrap();
+        b.study.chron_project_id = Some(pid.clone());
+        b.study.chron_auto_sync = true;
+        s.store.save_study(&b).unwrap();
+
+        let run = started(&s).await;
+        hosts.jobs.lock().unwrap().values_mut().for_each(|(_, j)| {
+            j.state = JobState::Done;
+            j.exit_code = Some(0);
+            j.metrics.insert("Dice".into(), 0.915);
+        });
+        let at = At::dir(&chron_dir);
+        let got = refresh_run(&s, &at, "study_seg_bench", &run.id).await.ok().unwrap();
+        assert_eq!(got.status, RunStatus::Done);
+        assert!(got.anomaly.is_none(), "{got:?}");
+
+        let today = Local::now().date_naive();
+        let entries = chron.entries(&pid, today, today).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].text.contains("E3 跑完了"));
     }
 }

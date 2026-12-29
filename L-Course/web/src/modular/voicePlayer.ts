@@ -52,6 +52,7 @@ class LoreVoiceEngine {
   private generation = 0;
   private activeDone: (() => void) | null = null;
   private activeStarted = false;
+  private nativeActive = false;
   private speakingListeners = new Set<(speaking: boolean) => void>();
 
   private notifySpeaking(val: boolean) {
@@ -94,8 +95,10 @@ class LoreVoiceEngine {
           this.notifySpeaking(isOn);
           if (isOn) {
             this.activeStarted = true;
+            this.nativeActive = true;
           } else if (this.activeStarted) {
             this.activeStarted = false;
+            this.nativeActive = false;
             const done = this.activeDone;
             this.activeDone = null;
             done?.();
@@ -118,7 +121,8 @@ class LoreVoiceEngine {
     this.activeDone = null;
     this.activeStarted = false;
     this.notifySpeaking(false);
-    if (this.backendAvailable) {
+    if (this.backendAvailable && this.nativeActive) {
+      this.nativeActive = false;
       void fetch("/api/voice/stop", { method: "POST" }).catch(() => {});
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -143,8 +147,11 @@ class LoreVoiceEngine {
 
     if (useNative) {
       try {
-        await fetch("/api/voice/stop", { method: "POST" });
-        if (myGen !== this.generation) return;
+        if (this.nativeActive) {
+          this.nativeActive = false;
+          await fetch("/api/voice/stop", { method: "POST" });
+          if (myGen !== this.generation) return;
+        }
         this.activeDone = () => {
           if (myGen === this.generation) callbacks?.onEnd?.();
         };
@@ -158,6 +165,7 @@ class LoreVoiceEngine {
           }),
         });
         if (res.ok && myGen === this.generation) {
+          this.nativeActive = true;
           this.notifySpeaking(true);
           callbacks?.onStart?.();
           return;

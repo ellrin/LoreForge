@@ -190,6 +190,17 @@ window.LoreEcho = {
   send: () => send(),
   character: () => S.char,
   reloadCharacters: () => refreshChars(),
+  /** Clear stale app-scoped actions/retries when focus switches to another app or document. */
+  onFocusSwitch: (prev, next) => {
+    const appChanged = (prev?.app ?? "") !== (next?.app ?? "");
+    if (!S.busy) { S.turnApp = null; S.turnSel = null; }
+    for (const b of document.querySelectorAll("#hist .again")) b.remove();
+    if (appChanged) {
+      if (!$("choices").hidden) toggleChoices(false);
+      window.LoreEchoActions?.escape?.();
+      window.LoreEchoOpen?.fresh?.();
+    }
+  },
   /** The latest assistant <li class="msg assistant"> in #hist (for citations & open offers). */
   activeMsgRow: () => (S.curMsgRow?.isConnected ? S.curMsgRow : null),
   /** A line of Echo's own (a confirmation): in the stream, not a model turn. */
@@ -481,6 +492,10 @@ function newChat() {
   S.curMsgRow = null;
   S.curMsgEl = null;
   S.lastTurnCtx = null;
+  S.turnApp = null;
+  S.turnSel = null;
+  $("text").value = "";
+  grow();
   window.LoreEchoKb?.clear();
   window.LoreEchoOpen?.fresh();
   window.LoreEchoActions?.close();

@@ -40,6 +40,7 @@ const PCDocxView = (() => {
     try { meta = await api(`/api/docs/${enc(id)}`); }
     catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); return false; }
     // leave whatever is open: a paper's paragraph lands first, another Word or TXT file saves first
+    const prevPaper = state.paper?.name ?? null;
     if (cur && !(await close())) return false;
     if (window.PCTxtView?.isOpen() && !(await PCTxtView.close())) return false;
     if (state.paper) {
@@ -81,7 +82,8 @@ const PCDocxView = (() => {
         if (session.state === "conflict") conflict();
       });
       session.on("error", (m) => LoreShell.toast(m, { err: true, ms: 6000 }));
-      await session.open();
+      const opened = await session.open();
+      if (!opened) throw new Error(session.message || "無法開啟 Word 檔");
       if (!cur || cur.id !== id) return false;
       cur.outline = PCDocxOutline.bind(engine, renderOutline);
       cur.sel = PCDocxSelection.watch({ engine, docId: id, sel: selectionBridge() });
@@ -98,6 +100,7 @@ const PCDocxView = (() => {
     } catch (e) {
       LoreShell.toast(`打不開這份 Word 檔：${e.message ?? e}`, { err: true, ms: 8000 });
       await close(true);
+      if (prevPaper && typeof openPaper === "function") await openPaper(prevPaper).catch(() => {});
       return false;
     }
   }
@@ -108,7 +111,13 @@ const PCDocxView = (() => {
       const t = setTimeout(() => bad(new Error("編輯器沒有載入")), 20000);
       const ready = () => {
         const w = frame.contentWindow;
-        if (!w?.PCDocxEngine) return;
+        if (!w) return;
+        if (w.__docxEngineMissing || w.PCDocxEngine?.available?.() === false) {
+          clearTimeout(t);
+          bad(new Error("Word 編輯器尚未安裝，請先執行 L-Paper/scripts/fetch-docx-engine.sh"));
+          return;
+        }
+        if (!w.PCDocxEngine) return;
         clearTimeout(t);
         try { ok(w.PCDocxEngine.create()); } catch (e) { bad(e); }
       };

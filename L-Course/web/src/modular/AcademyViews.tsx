@@ -254,6 +254,7 @@ export function WorldMapView({
   onToggleTheme,
 }: WorldMapViewProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<{ w: number; h: number }>({ w: 1080, h: 820 });
   const [hoveredFrontierKey, setHoveredFrontierKey] = useState<string | null>(null);
   const [manageMenuOpen, setManageMenuOpen] = useState(false);
@@ -310,10 +311,31 @@ export function WorldMapView({
     return () => ro.disconnect();
   }, [computeFitCamera, onCameraChange]);
 
-  // Close management dropdown when switching selected district
+  // Close management dropdown when switching selected district, pressing Escape, or clicking outside
   useEffect(() => {
     setManageMenuOpen(false);
   }, [selectedDistrictId]);
+
+  useEffect(() => {
+    if (!manageMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setManageMenuOpen(false);
+      }
+    };
+    const onDown = (e: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setManageMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [manageMenuOpen]);
 
   // Smoothly focus newly constructed territory hex
   useEffect(() => {
@@ -946,7 +968,7 @@ export function WorldMapView({
               >
                 <div className="inspector-title-row">
                   <h2 className="inspector-title">{selectedDistrict.title}</h2>
-                  <div className="inspector-more-wrap">
+                  <div className="inspector-more-wrap" ref={moreMenuRef}>
                     <button
                       type="button"
                       className="inspector-more-btn"

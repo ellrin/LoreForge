@@ -209,6 +209,18 @@ test("a server error becomes an Error with its message", async () => {
   await assert.rejects(down.view(x.id), (err) => err.status === 0 && /L-Council/.test(err.message) && err.cause instanceof TypeError);
   // ok answers are never errors
   assert.deepEqual(await fail({ status: 202, body: {} }).say(x.id, x.text), {});
+  // an aborted suggest request forwards its signal and rethrows AbortError without wrapping
+  const ctrl = new AbortController();
+  let seenSignal = null;
+  const aborting = api(async (_url, init) => {
+    seenSignal = init.signal;
+    ctrl.abort();
+    const e = new Error("aborted");
+    e.name = "AbortError";
+    throw e;
+  }, "");
+  await assert.rejects(aborting.suggest(null, x.purpose, [], { signal: ctrl.signal }), { name: "AbortError" });
+  assert.equal(seenSignal, ctrl.signal);
 });
 
 // ── the stream ────────────────────────────────────────────────

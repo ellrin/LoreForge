@@ -212,7 +212,55 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, perms: lore_shell
     }
     let voice = voice::routes(&shared);
     let at = lore_chron::research_http::At::home(&shared.home);
-    lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at))).merge(api::routes()).merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(cors)
+    lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at))).merge(api::routes()).merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(axum::middleware::from_fn(log_http_errors)).layer(cors)
+}
+
+fn format_http_error(method: &Method, path: &str, status: axum::http::StatusCode, ms: u128, body: Option<&[u8]>) -> String {
+    let detail = body.and_then(|b| {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(b) {
+            if let Some(s) = v.get("error").or_else(|| v.get("message")).and_then(|x| x.as_str()) {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return Some(s.chars().take(200).collect::<String>());
+                }
+            }
+        }
+        let text = std::str::from_utf8(b).ok()?.trim().replace(['\r', '\n'], " ");
+        (!text.is_empty()).then(|| text.chars().take(200).collect())
+    });
+    match detail {
+        Some(d) => format!("[le-server] {method} {path} -> {} ({ms}ms) · {d}", status.as_u16()),
+        None => format!("[le-server] {method} {path} -> {} ({ms}ms)", status.as_u16()),
+    }
+}
+
+/// Log real 4xx/5xx server errors to stderr (`le.log`) without touching 2xx/3xx or streaming bodies.
+async fn log_http_errors(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let t0 = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status = resp.status();
+    if status.is_client_error() || status.is_server_error() {
+        let ms = t0.elapsed().as_millis();
+        let small_text = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| (ct.contains("json") || ct.starts_with("text/")) && !ct.contains("event-stream"))
+            && axum::body::HttpBody::size_hint(resp.body()).upper().is_some_and(|n| n <= 4096);
+        if small_text {
+            let (parts, body) = resp.into_parts();
+            if let Ok(bytes) = axum::body::to_bytes(body, 4096).await {
+                eprintln!("{}", format_http_error(&method, &path, status, ms, Some(&bytes)));
+                return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+            }
+            eprintln!("{}", format_http_error(&method, &path, status, ms, None));
+            return axum::response::Response::from_parts(parts, axum::body::Body::empty());
+        }
+        eprintln!("{}", format_http_error(&method, &path, status, ms, None));
+    }
+    resp
 }
 
 /// Bind 127.0.0.1:`config.port` (0 = any free port); the address, the state and the server.
@@ -236,5 +284,17 @@ mod tests {
         for bad in ["https://example.com", "http://127.0.0.1.evil.com"] {
             assert!(!allowed_origin(&HeaderValue::from_static(bad)), "{bad}");
         }
+    }
+
+    #[test]
+    fn format_http_error_records_status_and_error_detail() {
+        let line = format_http_error(
+            &Method::POST,
+            "/api/chat",
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            15,
+            Some(r#"{"error":"沒有可用的模型"}"#.as_bytes()),
+        );
+        assert_eq!(line, "[le-server] POST /api/chat -> 503 (15ms) · 沒有可用的模型");
     }
 }

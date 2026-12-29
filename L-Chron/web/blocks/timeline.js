@@ -27,9 +27,13 @@ window.ChronTimeline = {
       if (!n && !c.digest) continue;
       const cell = document.createElement("div");
       const single = n === 1 && !c.digest;
-      cell.className = "tl-cell" + (single || opts?.expand ? " open" : "");
+      // Only day-level cells auto-expand when jumped to by date; week/month cells stay collapsed so large periods stay scannable.
+      cell.className = "tl-cell" + (single || (opts?.expand && zoom === "day") ? " open" : "");
       const dt = new Date(c.start + "T00:00:00");
-      const head = c.digest || (c.entries[0] ? c.entries[0].text : c.feed[0] ? c.feed[0].title : "");
+      const sortedEntries = zoom === "day"
+        ? c.entries
+        : [...c.entries].sort((a, b) => (b.date + (b.time || "")).localeCompare(a.date + (a.time || "")));
+      const head = c.digest || (sortedEntries[0] ? sortedEntries[0].text : c.feed[0] ? c.feed[0].title : "");
       const label = zoom === "month" ? `<div class="tl-date">${c.start.slice(0, 7)}</div>`
         : zoom === "week" ? `<div class="tl-date">${c.start.slice(5)}<small>～${c.end.slice(5)}</small></div>`
         : `<div class="tl-date">${c.start.slice(5)}<small>週${wk[dt.getDay()]}</small></div>`;
@@ -38,15 +42,20 @@ window.ChronTimeline = {
       const feeds = c.feed.map((f) => `<div class="tl-item"><span class="k feed">動態</span><span>${esc(f.title)}：${esc(f.summary)}</span></div>`);
       cell.innerHTML = `${label}<div class="tl-body">${single ? "" : `<div class="tl-digest">${esc(head)}</div>`}${n > 1 || c.digest ? `<button class="tl-toggle">${n} 項 ▾</button>` : ""}<div class="tl-items"></div></div>`;
       const items = cell.querySelector(".tl-items");
-      for (const e of c.entries) items.append(entryRow(e));
+      for (const e of sortedEntries) items.append(entryRow(e));
       items.insertAdjacentHTML("beforeend", [...vals, ...dones, ...feeds].join(""));
-      if (zoom === "week" && !c.digest) {
+      if (zoom === "week" || zoom === "month") {
         const b = document.createElement("button");
-        b.className = "btn small"; b.textContent = "產生週摘要";
+        const word = zoom === "month" ? "月摘要" : "週摘要";
+        const idle = c.digest ? `更新${word}` : `整理${word}`;
+        b.className = "btn small"; b.textContent = idle;
         b.onclick = async () => {
-          b.disabled = true; b.textContent = "產生中…";
-          try { await ctx.api.rebuildDigest(ctx.pid, isoWeek(c.start)); reload(); }
-          catch (err) { b.disabled = false; b.textContent = "產生週摘要"; LoreShell.toast(err.message, { err: true }); }
+          b.disabled = true; b.textContent = "整理中…";
+          const period = zoom === "month"
+            ? { period: "month", year: Number(c.start.slice(0, 4)), month: Number(c.start.slice(5, 7)) }
+            : isoWeek(c.start);
+          try { await ctx.api.rebuildDigest(ctx.pid, period); reload(); }
+          catch (err) { b.disabled = false; b.textContent = idle; LoreShell.toast(err.message, { err: true }); }
         };
         cell.querySelector(".tl-body").insertBefore(b, items);
       }

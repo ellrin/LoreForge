@@ -17,8 +17,13 @@ swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R desktop "$APP/Contents/Resources/desktop"     # 內建範本（第一次在別台電腦啟動時會複製出去）
-codesign --force --deep --sign - "$APP" >/dev/null
-echo "✔ built $APP"
+sign_id=${LOREFORGE_SIGN:-LoreForge Local}
+security find-identity -p codesigning 2>/dev/null | grep -qF "\"$sign_id\"" || sign_id="-"
+codesign --force --deep --sign "$sign_id" --timestamp=none "$APP" >/dev/null
+if [[ "$sign_id" == "-" ]]; then
+  echo "（沒有「LoreForge Local」簽章憑證：用 ad-hoc 簽章，重裝後權限會再問一次）"
+fi
+echo "✔ built $APP (signed: $sign_id)"
 
 if [[ "${1:-}" == "install" ]]; then
   pkill -x L-Deck 2>/dev/null || true

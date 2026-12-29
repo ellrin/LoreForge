@@ -1,25 +1,114 @@
-// L-Chron page: floating HUD rail, ambient telemetry stage, per-project views (dashboard from
-// layout spec, timeline, milestones, feed, sources, settings), one-sentence command input, and
-// the creation flow. Data only through ChronApi (demo data only with `?demo` in the URL).
+// L-Chron page: sidebar-less spatial HUD, ambient telemetry stage, overview + breadcrumb project
+// views (dashboard from layout spec, timeline, milestones, feed, sources, settings), one-sentence
+// command input, and the creation flow. Data only through ChronApi (demo data only with `?demo`).
 (async function () {
   const { esc } = ChronBlocks.util;
   const ic = (n) => icon(n).outerHTML;
   const $ = (s, r = document) => r.querySelector(s);
   const qs = new URLSearchParams(location.search);
-  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null, collapsed: false, research: new Set() };
+  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null, research: new Set() };
+
+  async function buildGeneral(el) {
+    const demo = ChronApi.isDemo();
+    const st = S.settings || (await ChronApi.settings().catch(() => ({})));
+    S.settings = st;
+
+    const schedSec = document.createElement("div");
+    schedSec.className = "set-sec";
+    schedSec.innerHTML = `<div class="set-label">背景排程</div>
+      <label class="set-check"><input type="checkbox" id="gen-schedule">每 15 分鐘自動更新來源與提醒</label>`;
+    const schedBox = schedSec.querySelector("#gen-schedule");
+    schedBox.checked = st.schedule === "installed";
+    schedBox.disabled = demo;
+    schedBox.onchange = async () => {
+      const on = schedBox.checked;
+      schedBox.disabled = true;
+      try {
+        const next = on ? await ChronApi.installSchedule() : await ChronApi.uninstallSchedule();
+        S.settings = next || { ...S.settings, schedule: on ? "installed" : "missing" };
+        const projBox = $("#bg-schedule");
+        if (projBox) projBox.checked = S.settings.schedule === "installed";
+        const hint = $(".sched-hint");
+        if (S.settings.schedule === "installed" && hint) hint.remove();
+        LoreShell.toast(on ? "已開啟背景排程" : "已關閉背景排程");
+      } catch (e) {
+        schedBox.checked = !on;
+        LoreShell.toast(e.message, { err: true });
+      } finally {
+        schedBox.disabled = demo;
+      }
+    };
+    el.append(schedSec);
+
+    const revSec = document.createElement("div");
+    revSec.className = "set-sec";
+    const curTime = (st.daily_review || "").slice(0, 5);
+    revSec.innerHTML = `<div class="set-label">每日回顧</div>
+      <div class="set-row"><span class="k">提醒時間</span>
+        <input class="set-input" type="time" id="gen-review" value="${esc(curTime)}" ${demo ? "disabled" : ""}>
+        ${demo ? "" : `<button type="button" class="btn small" id="gen-review-clear">停用</button>`}
+      </div>`;
+    const revInput = revSec.querySelector("#gen-review");
+    const saveReview = async (val) => {
+      try {
+        const payload = { daily_review: val ? `${val}:00` : null, aliases: (S.settings && S.settings.aliases) || {} };
+        S.settings = (await ChronApi.putSettings(payload)) || { ...S.settings, ...payload };
+        LoreShell.toast(val ? `每日回顧已設為 ${val}` : "已停用每日回顧");
+      } catch (e) {
+        LoreShell.toast(e.message, { err: true });
+      }
+    };
+    if (!demo) {
+      revInput.onchange = () => saveReview(revInput.value);
+      revSec.querySelector("#gen-review-clear").onclick = () => { revInput.value = ""; saveReview(""); };
+    }
+    el.append(revSec);
+
+    const bindSec = document.createElement("div");
+    bindSec.className = "set-sec";
+    bindSec.innerHTML = `<div class="set-label">專案 Git 綁定</div>`;
+    if (!S.projects.length) {
+      bindSec.insertAdjacentHTML("beforeend", `<div class="set-row"><span class="k">尚未建立專案</span><button type="button" class="btn small" id="gen-new-proj">新增專案</button></div>`);
+      bindSec.querySelector("#gen-new-proj").onclick = () => { el.closest("dialog")?.close(); openCreate(); };
+    } else {
+      for (const { project: p } of S.projects) {
+        const row = document.createElement("div");
+        row.className = "set-row";
+        row.innerHTML = `<span class="k">${esc(p.name)}</span><span class="chip" data-cnt>讀取中…</span><button type="button" class="btn small">設定綁定</button>`;
+        row.querySelector("button").onclick = async () => {
+          el.closest("dialog")?.close();
+          await select(p.id, "settings");
+          $("#main")?.querySelector("#bindAddRepo")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        };
+        bindSec.append(row);
+        ChronApi.bindings(p.id).then((b) => {
+          if (!row.isConnected) return;
+          const n = (b?.repos || []).length;
+          const chip = row.querySelector("[data-cnt]");
+          chip.textContent = n ? `已綁 ${n} 個倉庫` : "未綁定";
+          if (n) chip.classList.add("ok");
+        }).catch(() => {
+          if (row.isConnected) row.querySelector("[data-cnt]").textContent = "—";
+        });
+      }
+    }
+    el.append(bindSec);
+  }
 
   LoreShell.mount({
     app: "ch", brand: "L/CHRON", host: "#top",
     home: () => home(),
+    general: buildGeneral,
     keys: [{ label: "記一筆", keys: "/" }, { label: "新增專案", keys: "N" }],
   });
 
   // ── ambient telemetry backdrop (L-Shelf lback DNA: static, repainted only on resize / theme) ──
   function parseCol(str) {
+    if (!str) return [128, 128, 128, 255];
     const cv = document.createElement("canvas");
     cv.width = cv.height = 1;
     const x = cv.getContext("2d");
-    x.fillStyle = str || "#888";
+    x.fillStyle = str;
     x.fillRect(0, 0, 1, 1);
     return x.getImageData(0, 0, 1, 1).data;
   }
@@ -28,7 +117,7 @@
     const cv = $("#amb");
     if (!cv) return;
     const W = innerWidth, H = innerHeight;
-    const scale = Math.min(2, devicePixelRatio || 1) * 0.5;
+    const scale = Math.max(1, Math.min(2, devicePixelRatio || 1) * 0.5);
     cv.width = Math.max(1, Math.round(W * scale));
     cv.height = Math.max(1, Math.round(H * scale));
     const c = cv.getContext("2d");
@@ -40,60 +129,79 @@
     const a2 = parseCol(st.getPropertyValue("--accent-2").trim());
     const wire = parseCol(st.getPropertyValue("--line-strong").trim());
     const surf = parseCol(st.getPropertyValue("--surface").trim());
-    const cx = W * 0.56, cy = H * 0.34, R = Math.min(W, H) * 0.34;
-    const k = light ? 0.55 : 1;
+    const cx = W * 0.68, cy = H * 0.34, R = Math.min(W, H) * 0.33;
+    const k = light ? 0.58 : 1;
 
-    // soft central ambient lift
-    let g = c.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.68);
-    g.addColorStop(0, rgba(surf, 0.34 * k));
+    // Layer 1: soft central surface lift
+    let g = c.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.64);
+    g.addColorStop(0, rgba(surf, 0.30 * k));
     g.addColorStop(1, rgba(surf, 0));
     c.fillStyle = g;
     c.fillRect(0, 0, W, H);
 
-    // accent-2 orbital halo (signature L-Shelf glow)
-    g = c.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 1.45);
+    // Layer 2: signature accent-2 orbital limb halo
+    g = c.createRadialGradient(cx, cy, R * 0.62, cx, cy, R * 1.42);
     g.addColorStop(0, rgba(a2, 0));
-    g.addColorStop(0.42, rgba(a2, 0.085 * k));
+    g.addColorStop(0.45, rgba(a2, 0.095 * k));
     g.addColorStop(1, rgba(a2, 0));
     c.fillStyle = g;
     c.fillRect(0, 0, W, H);
 
-    // secondary warm/accent counter-glow bottom-right
-    g = c.createRadialGradient(W * 0.88, H * 0.82, 0, W * 0.88, H * 0.82, Math.min(W, H) * 0.45);
+    // Layer 3: subtle bottom-left accent counter-bloom
+    g = c.createRadialGradient(W * 0.14, H * 0.84, 0, W * 0.14, H * 0.84, Math.min(W, H) * 0.44);
     g.addColorStop(0, rgba(a1, 0.055 * k));
     g.addColorStop(1, rgba(a1, 0));
     c.fillStyle = g;
     c.fillRect(0, 0, W, H);
 
-    // subtle radial distance rays
+    // Layer 4: L-Shelf broken 4-quadrant orbital arc + precision outer compass ticks
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(-Math.PI / 12);
     c.lineWidth = 1;
-    for (let i = 0; i < 32; i++) {
-      const ang = (i / 32) * Math.PI * 2 + 0.09;
-      const r0 = R * (1.25 + 0.28 * ((i * 7) % 5) / 4), r1 = Math.max(W, H);
-      const ray = c.createLinearGradient(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0, cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+    c.strokeStyle = rgba(a2, 0.18 * k);
+    for (let i = 0; i < 4; i++) {
+      c.beginPath();
+      c.arc(0, 0, R * 1.06, 0, Math.PI * 0.42);
+      c.stroke();
+      c.rotate(Math.PI / 2);
+    }
+    for (let i = 0; i < 64; i++) {
+      if (i % 16 < 14) {
+        const major = i % 8 === 0;
+        c.strokeStyle = rgba(major ? a2 : wire, (major ? 0.24 : 0.14) * k);
+        c.beginPath();
+        c.moveTo(R * 1.11, 0);
+        c.lineTo(R * 1.11 + (major ? 9 : 4), 0);
+        c.stroke();
+      }
+      c.rotate(Math.PI / 32);
+    }
+    c.restore();
+
+    // 20 faint tapered distance rays
+    c.lineWidth = 1;
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2 + 0.09;
+      const r0 = R * (1.45 + 0.22 * ((i * 7) % 5) / 4), r1 = Math.max(W, H);
+      const x0 = cx + Math.cos(ang) * r0, y0 = cy + Math.sin(ang) * r0;
+      const x1 = cx + Math.cos(ang) * r1, y1 = cy + Math.sin(ang) * r1;
+      const ray = c.createLinearGradient(x0, y0, x1, y1);
       ray.addColorStop(0, rgba(wire, 0));
-      ray.addColorStop(0.28, rgba(wire, (light ? 0.22 : 0.16) * (i % 3 ? 0.55 : 1)));
+      ray.addColorStop(0.28, rgba(wire, (light ? 0.14 : 0.11) * (i % 3 ? 0.6 : 1)));
       ray.addColorStop(1, rgba(wire, 0));
       c.strokeStyle = ray;
       c.beginPath();
-      c.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
-      c.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      c.moveTo(x0, y0);
+      c.lineTo(x1, y1);
       c.stroke();
     }
-
-    // faint orbital guide ring
-    c.strokeStyle = rgba(a2, light ? 0.14 : 0.12);
-    c.setLineDash([4, 8]);
-    c.beginPath();
-    c.arc(cx, cy, R * 1.12, 0, Math.PI * 2);
-    c.stroke();
-    c.setLineDash([]);
   }
   paintAmb();
   window.addEventListener("resize", paintAmb);
   new MutationObserver(paintAmb).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-mode"] });
 
-  // ── left floating frosted rail ──
+  // ── navigation & view lifecycle ──
   const ACTS = [
     { view: "dashboard", icon: "layout", label: "儀表板" },
     { view: "timeline", icon: "calendar", label: "時間軸" },
@@ -104,8 +212,9 @@
   ];
 
   let closeOverview = null;
+  let closeView = null;
   let generation = 0;
-  let compactHome = true;
+
   async function home() {
     const token = ++generation;
     try {
@@ -114,80 +223,18 @@
       S.projects = projects;
       return select(null, "overview");
     } catch (e) {
-      if (generation === token) LoreShell.toast(e.message, {err:true});
+      if (generation === token) LoreShell.toast(e.message, { err: true });
     }
   }
-  function rail() {
-    const el = $("#rail");
-    el.innerHTML = "";
-    const empty = !S.projects.length;
-    const overview = S.view === "overview" && !empty;
-    const collapsed = overview ? compactHome : S.collapsed;
-    el.classList.toggle("empty", empty);
-    el.classList.toggle("collapsed", !empty && collapsed);
 
-    const topRow = document.createElement("div");
-    topRow.className = "rail-top";
-    const add = document.createElement("button");
-    add.className = "rail-add";
-    add.title = "新增專案 (N)";
-    add.innerHTML = empty || collapsed ? "＋" : `＋<span class="lbl">新增專案</span>`;
-    add.onclick = openCreate;
-    const tog = document.createElement("button");
-    tog.className = "rail-toggle";
-    tog.title = collapsed ? "展開側欄" : "收合側欄";
-    tog.setAttribute("aria-label", "切換側欄");
-    tog.innerHTML = ic("panelLeft");
-    tog.onclick = () => { if (overview) compactHome = !compactHome; else S.collapsed = !S.collapsed; rail(); };
-    topRow.append(add, tog);
-    el.append(topRow);
-
-    if (!empty) {
-      const back = document.createElement("button");
-      back.className = "rail-home";
-      back.title = "進度總覽";
-      back.innerHTML = ic("layout") + "<span>進度總覽</span>";
-      back.onclick = () => home();
-      el.append(back);
-    }
-    if (overview && collapsed) {
-      for (const a of ACTS.slice(1)) {
-        const button = document.createElement("button");
-        button.className = "ov-nav";
-        button.title = a.label;
-        button.setAttribute("aria-label", a.label);
-        button.innerHTML = ic(a.icon);
-        button.onclick = () => select($(".ov-destination").value, a.view);
-        el.append(button);
-      }
-      return;
-    }
-    for (const { project: p, top, today, overview: summary } of S.projects) {
-      const row = document.createElement("div");
-      row.className = "proj" + (p.id === S.pid ? " on" : "");
-      row.title = p.name;
-      const hasProgress = summary?.pct != null;
-      const pct = hasProgress ? Math.round(summary.pct) : null;
-      const C = 2 * Math.PI * 12;
-      const behind = (today && today.behind) || (top || []).filter((r) => r.value && r.value.state === "behind").length;
-      const overdue = (top || []).filter((r) => r.value && r.value.state === "overdue").length;
-      const dotCls = overdue ? "err" : behind ? "warn" : hasProgress && pct >= 80 ? "ok" : "";
-      const subText = overdue ? `${overdue} 逾期` : behind ? `${behind} 落後` : hasProgress ? `${pct}%` : "";
-      row.innerHTML = `<span class="porb">
-          <svg viewBox="0 0 34 34">
-            <circle class="p-outer" cx="17" cy="17" r="15.5" fill="none" stroke-width="0.9"/>
-            <circle class="p-track" cx="17" cy="17" r="12" fill="none" stroke-width="2.4"/>
-            <circle class="p-val" cx="17" cy="17" r="12" fill="none" stroke-width="2.4" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - (hasProgress ? pct : 0) / 100)}" transform="rotate(-90 17 17)"/>
-          </svg>
-          <span class="p-pct">${hasProgress ? pct : "•"}</span>
-        </span>
-        <span class="pinfo">
-          <span class="pname">${esc(p.name)}</span>
-          ${subText ? `<span class="psub"><i class="pdot ${dotCls}"></i>${esc(subText)}</span>` : ""}
-        </span>`;
-      row.onclick = () => select(p.id, "dashboard");
-      el.append(row);
-    }
+  function renderEmptyError(main, msg) {
+    main.innerHTML = `<div class="empty-main">
+      <div class="empty-card empty-err">
+        <div class="empty-mark" aria-hidden="true">${ic("alert")}</div>
+        <h2>無法載入</h2>
+        <p>${esc(msg)}</p>
+      </div>
+    </div>`;
   }
 
   async function reloadProjects() {
@@ -201,63 +248,245 @@
     const token = ++generation;
     closeOverview?.();
     closeOverview = null;
+    closeView?.();
+    closeView = null;
     S.pid = pid; S.view = view || "dashboard"; S.filter = filter || {};
-    rail();
     const main = $("#main");
     const overview = S.view === "overview" && S.projects.length > 0;
     $("#chron").classList.toggle("overview", overview);
     main.classList.toggle("ov-main", overview);
     main.scrollTop = 0;
     if (overview) {
-      closeOverview = ChronOverview.show(main, S.projects, select, quickBar, reloadProjects);
+      closeOverview = ChronOverview.show(main, S.projects, select, quickBar, reloadProjects, openCreate);
       LoreShell.focus.now();
       return;
     }
     if (!pid) {
-      main.innerHTML = `<div class="empty-main"><div><b>還沒有專案</b><br>按左上角的「＋」開始：一件持續在做的事，或一個事件。</div></div>`;
+      main.innerHTML = `<div class="empty-main">
+        <div class="empty-card">
+          <div class="empty-mark" aria-hidden="true">${ic("layers")}</div>
+          <h2>還沒有專案</h2>
+          <p>建立一個持續推進的專案，或追蹤一個目標事件。</p>
+          <button type="button" class="hud-btn hud-primary empty-cta" id="emptyCreate">
+            ${ic("plus")}<span>新增第一個專案</span>
+          </button>
+        </div>
+      </div>`;
+      const emptyBtn = $("#emptyCreate", main);
+      if (emptyBtn) emptyBtn.onclick = openCreate;
       return;
     }
     let progress, detail;
     try {
       if (!S.settings) S.settings = await ChronApi.settings().catch(() => ({}));
       [progress, detail] = await Promise.all([ChronApi.progress(pid), ChronApi.project(pid)]);
-    } catch (e) { main.innerHTML = `<div class="empty-main"><div>讀不到這個專案：${esc(e.message)}</div></div>`; return; }
+    } catch (e) {
+      if (generation === token) renderEmptyError(main, `讀不到這個專案：${e.message}`);
+      return;
+    }
+    if (generation !== token) return;
     const p = detail.project;
     const mtitle = Object.fromEntries([...(detail.milestones || []).map((m) => [m.id, m.title]), ...progress.map((r) => [r.milestone, r.title])]);
     const stitle = Object.fromEntries((detail.series || []).map((s) => [s.id, s.name]));
     const ctx = {
       pid, project: p, progress, series: detail.series || [], milestones: detail.milestones || [], reminders: detail.reminders || [],
       today: ChronApi.today(), api: ChronApi, view: S.view, filter: S.filter,
+      settings: S.settings || {},
+      onSettings: (next) => {
+        if (!next) return;
+        S.settings = next;
+        const hint = main.querySelector(".sched-hint");
+        if (next.schedule === "installed" && hint) hint.remove();
+      },
       open: (v, f) => select(pid, v, f), reloadProjects,
       sname: (id) => stitle[id] || id, mname: (id) => mtitle[id] || id,
     };
+
+    const metaMap = ChronOverview.meta(S.projects);
+    const curFallbackStudy = ChronOverview.learning(p);
+    const curMeta = metaMap.get(pid) || { code: curFallbackStudy ? "L01" : "P01", tone: curFallbackStudy ? "study" : "ice" };
+    const menuItemsHtml = S.projects.map(({ project: item, top, today, overview: summary }) => {
+      const m = metaMap.get(item.id) || { code: "P01", tone: "ice" };
+      const isCurrent = item.id === pid;
+      const hasProgress = summary?.pct != null;
+      const pct = hasProgress ? Math.round(summary.pct) : null;
+      const pctText = hasProgress ? `${pct}%` : "";
+      const behind = (today && today.behind) || (top || []).filter((r) => r.value && r.value.state === "behind").length;
+      const overdue = (top || []).filter((r) => r.value && r.value.state === "overdue").length;
+      const dotCls = overdue ? "err" : behind ? "warn" : hasProgress && pct >= 80 ? "ok" : "";
+      return `<button type="button" class="proj-opt${isCurrent ? " on" : ""}" role="menuitemradio" aria-checked="${isCurrent}" data-pid="${esc(item.id)}">
+        <span class="proj-opt-code ov-${m.tone}">${esc(m.code)}</span>
+        <span class="proj-opt-name">${esc(item.name)}</span>
+        <span class="proj-opt-meta">${pctText ? `<span>${pctText}</span>` : ""}${dotCls ? `<i class="proj-opt-dot ${dotCls}"></i>` : ""}</span>
+      </button>`;
+    }).join("");
 
     const v = document.createElement("div");
     v.className = "view";
     const viewLabel = { dashboard: "", timeline: "時間軸", milestones: "里程碑", feed: "動態", sources: "來源", settings: "設定" }[S.view];
     const anchorsHtml = (p.anchor || []).map((a) => `<span class="lab rg0">${esc(a.name)} ${esc(a.date)}</span>`).join("");
     const isResearch = S.research.has(pid);
-    const tabsHtml = (isResearch ? `<button class="vtab" id="toResearch" title="研究的七站">${ic("target")}<span>研究</span></button>` : "") + ACTS.map((a) => `<button class="vtab${S.view === a.view ? " on" : ""}" data-view="${a.view}" title="${a.label}">${ic(a.icon)}<span>${a.label}</span></button>`).join("");
+    const tabsHtml = (isResearch ? `<button type="button" class="vtab" id="toResearch" title="研究的七站">${ic("target")}<span>研究</span></button>` : "") + ACTS.map((a) => `<button type="button" class="vtab${S.view === a.view ? " on" : ""}" data-view="${a.view}" title="${a.label}">${ic(a.icon)}<span>${a.label}</span></button>`).join("");
 
-    v.innerHTML = `<header class="vhead">
+    v.innerHTML = `<header class="vhead proj-head">
         <div class="vhead-readout">
-          <h1>${esc(p.name)}</h1>
+          <nav class="bc" aria-label="專案導覽">
+            <button type="button" class="bc-home" id="bcHome" title="返回進度總覽">
+              ${ic("back")}<span>總覽</span>
+            </button>
+            <span class="bc-sep" aria-hidden="true">／</span>
+            <div class="proj-switch" id="projSwitch">
+              <button type="button" class="proj-trigger" id="projTrigger" aria-haspopup="menu" aria-expanded="false" title="切換專案">
+                <span class="proj-code ov-${curMeta.tone}">${esc(curMeta.code)}</span>
+                <h1 class="proj-title">${esc(p.name)}</h1>
+                <span class="proj-caret" aria-hidden="true">${ic("chevron")}</span>
+              </button>
+              <div class="proj-menu" id="projMenu" role="menu" hidden>
+                ${menuItemsHtml}
+                <div class="proj-menu-sep" role="separator"></div>
+                <button type="button" class="proj-opt proj-opt-add" role="menuitem" id="projMenuAdd">
+                  ${ic("plus")}<span>新增專案</span><kbd>N</kbd>
+                </button>
+              </div>
+            </div>
+          </nav>
           ${viewLabel ? `<span class="vmode">／ ${viewLabel}</span>` : ""}
           <div class="vhead-tags">${anchorsHtml}</div>
         </div>
         <div class="vhead-controls">
           <nav class="vtabs" aria-label="檢視切換">${tabsHtml}</nav>
-          ${S.view === "dashboard" ? `<button class="hud-btn" id="relayout">${ic("layout")}換版面</button>` : ""}
+          ${ChronApi.isDemo() ? "" : `<button type="button" class="hud-btn" id="syncGitBtn" title="整理這個專案的 Git 進度">${ic("layers")}<span>整理</span></button>`}
+          ${S.view === "dashboard" ? `<button type="button" class="hud-btn" id="relayout">${ic("layout")}<span>換版面</span></button>` : ""}
         </div>
       </header>`;
 
+    // Breadcrumb & project switcher interactions
+    v.querySelector("#bcHome").onclick = () => home();
+    const projSwitch = v.querySelector("#projSwitch");
+    const projTrigger = v.querySelector("#projTrigger");
+    const projMenu = v.querySelector("#projMenu");
+    let menuOpen = false;
+    const menuItems = () => [...projMenu.querySelectorAll(".proj-opt")];
+
+    function onDocPointerDown(e) {
+      if (!projSwitch.contains(e.target)) closeMenu(false);
+    }
+    function onDocKeyDown(e) {
+      if (!menuOpen) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu(true);
+        return;
+      }
+      if (e.key === "Tab") {
+        closeMenu(false);
+        return;
+      }
+      const items = menuItems();
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(idx <= 0 ? items.length : idx) - 1].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        items[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        items[items.length - 1].focus();
+      }
+    }
+    function openMenu(focusMode) {
+      if (menuOpen) return;
+      menuOpen = true;
+      projMenu.hidden = false;
+      projTrigger.setAttribute("aria-expanded", "true");
+      document.addEventListener("pointerdown", onDocPointerDown);
+      document.addEventListener("keydown", onDocKeyDown);
+      if (focusMode) {
+        const items = menuItems();
+        if (focusMode === "last") items[items.length - 1]?.focus();
+        else (projMenu.querySelector(".proj-opt.on") || items[0])?.focus();
+      }
+    }
+    function closeMenu(restoreFocus) {
+      if (!menuOpen) return;
+      menuOpen = false;
+      projMenu.hidden = true;
+      projTrigger.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", onDocPointerDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+      if (restoreFocus && projTrigger.isConnected) projTrigger.focus();
+    }
+    closeView = () => closeMenu(false);
+
+    projTrigger.onclick = () => (menuOpen ? closeMenu(false) : openMenu(null));
+    projTrigger.onkeydown = (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); openMenu("first"); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); openMenu("last"); }
+    };
+    projMenu.querySelectorAll(".proj-opt[data-pid]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextPid = btn.dataset.pid;
+        if (nextPid === pid) { closeMenu(true); return; }
+        closeMenu(false);
+        const nextView = ACTS.some((a) => a.view === S.view) ? S.view : "dashboard";
+        select(nextPid, nextView);
+      };
+    });
+    projMenu.querySelector("#projMenuAdd").onclick = () => {
+      closeMenu(false);
+      openCreate();
+    };
+
     v.querySelectorAll(".vtab[data-view]").forEach((b) => (b.onclick = () => select(pid, b.dataset.view)));
     v.querySelector("#toResearch")?.addEventListener("click", () => LoreResearch.show(pid));
+    const syncBtn = v.querySelector("#syncGitBtn");
+    if (syncBtn) syncBtn.onclick = async () => {
+      syncBtn.disabled = true;
+      syncBtn.innerHTML = `${ic("layers")}<span>整理中…</span>`;
+      try {
+        const res = await ChronApi.syncProjectGit(pid, { force: true });
+        const errs = (res?.results || []).filter((x) => x.error);
+        if (res && res.created > 0) {
+          LoreShell.toast(`已整理 ${res.created} 筆進度`);
+          await reloadProjects();
+          return;
+        }
+        if (errs.length) LoreShell.toast(errs[0].error, { err: true });
+        else if (!res || res.repos_scanned === 0) LoreShell.toast("尚未綁定 Git 倉庫", { action: { label: "設定", run: () => select(pid, "settings") } });
+        else LoreShell.toast("目前沒有新進度");
+      } catch (e) {
+        LoreShell.toast(e.message, { err: true });
+      }
+      syncBtn.disabled = false;
+      syncBtn.innerHTML = `${ic("layers")}<span>整理</span>`;
+    };
     v.append(quickBar(ctx));
     if (S.settings && S.settings.schedule === "missing") {
       const h = document.createElement("div");
       h.className = "sched-hint";
-      h.textContent = "排程未安裝：執行 scripts/install-chron-schedule.sh，來源才會自動更新";
+      h.innerHTML = `<span>背景排程未開啟</span><button type="button" class="btn small" id="schedInstall">開啟排程</button>`;
+      const btn = h.querySelector("#schedInstall");
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = "開啟中…";
+        try {
+          const next = await ChronApi.installSchedule();
+          S.settings = next || { ...S.settings, schedule: "installed" };
+          h.remove();
+          const sw = main.querySelector("#bg-schedule");
+          if (sw) sw.checked = true;
+          LoreShell.toast("已開啟背景排程");
+        } catch (e) {
+          btn.disabled = false;
+          btn.textContent = "開啟排程";
+          LoreShell.toast(e.message, { err: true });
+        }
+      };
       v.append(h);
     }
     main.innerHTML = "";
@@ -281,15 +510,19 @@
       const date = S.filter.date;
       const seg = ["day", "week", "month"].map((z) => `<button data-z="${z}" aria-pressed="${z === zoom}">${{ day: "日", week: "週", month: "月" }[z]}</button>`).join("");
       blk.innerHTML = `<div class="blk-title">時間軸<span class="seg" style="margin-left:8px">${seg}</span>${date || f ? `<span class="chip">篩選：${esc(date || ctx.mname(f))} <button class="ghost chip-x" title="清除篩選">✕</button></span>` : ""}</div>`;
-      blk.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => select(pid, "timeline", { ...S.filter, zoom: b.dataset.z })));
+      blk.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => {
+        const next = { ...S.filter, zoom: b.dataset.z };
+        if (b.dataset.z !== "day") delete next.date;
+        select(pid, "timeline", next);
+      }));
       const x = blk.querySelector(".chip-x");
       if (x) x.onclick = () => select(pid, "timeline", { zoom });
       v.append(blk);
       const q = { zoom };
       if (f) q.milestone = f;
-      if (date) q.from = q.to = date;
+      if (date && zoom === "day") q.from = q.to = date;
       try {
-        ChronTimeline.draw(blk, await ChronApi.timeline(pid, q), ctx, { zoom, expand: !!date });
+        ChronTimeline.draw(blk, await ChronApi.timeline(pid, q), ctx, { zoom, expand: !!date && zoom === "day" });
       } catch (err) {
         const error = document.createElement("p");
         error.textContent = "時間軸讀取失敗：" + err.message;
@@ -382,6 +615,7 @@
   };
 
   async function openCreate() {
+    closeView?.();
     let starters;
     try { starters = await ChronApi.starters(); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
     let starter = null;
@@ -717,21 +951,44 @@
   // ── start ──
   await ChronApi.init();
   try { [S.projects, S.research] = await Promise.all([ChronApi.projects(), ChronApi.research()]); }
-  catch (e) { $("#main").innerHTML = `<div class="empty-main"><div>連不上 L-Chron 伺服器：${esc(e.message)}</div></div>`; return; }
+  catch (e) { renderEmptyError($("#main"), `連不上 L-Chron 伺服器：${e.message}`); return; }
   const first = S.projects[0] && S.projects[0].project.id;
   LoreShell.focus({
     area: () => ({ clear: $(".ov-left"), room: $(".ov-right") }),
     doc: () => ({ doc: S.pid || "", title: "", state: { view: S.view } }),
   });
   if (qs.has("p") || qs.has("view")) await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
-  else await select(null,"overview");
+  else await select(null, "overview");
   if (qs.get("create")) openCreate();
+  // Non-blocking startup auto-rollup: silently scans bound repos with auto_rollup enabled.
+  if (!ChronApi.isDemo() && S.projects.length > 0 && ChronApi.syncGit) {
+    ChronApi.syncGit({ force: false }).then((res) => {
+      if (res && res.created > 0) {
+        LoreShell.toast(`已自動整理 ${res.created} 筆進度`);
+        reloadProjects();
+      }
+    }).catch(() => {});
+  }
+  // Silent auto-refresh when returning to the L-Chron window (replaces manual refresh button).
+  let lastAutoRefresh = Date.now();
+  const silentRefresh = () => {
+    if (ChronApi.isDemo()) return;
+    if (document.hidden || document.querySelector("dialog[open]") || $("#projMenu:not([hidden])")) return;
+    if ($("#qin")?.value || $("#qprev")?.children.length) return;
+    const now = Date.now();
+    if (now - lastAutoRefresh < 5000) return;
+    lastAutoRefresh = now;
+    reloadProjects();
+  };
+  window.addEventListener("focus", silentRefresh);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) silentRefresh(); });
   // a research made or changed on its own page (research-page.js)
   window.addEventListener("lore-research-made", (e) => { S.pid = e.detail; S.view = "dashboard"; reloadProjects(); });
   window.addEventListener("lore-research-closed", () => reloadProjects());
   document.addEventListener("keydown", (e) => {
-    if (e.target.closest("input, textarea")) return;
+    if (e.target.closest("input, textarea, select") || document.querySelector("dialog[open]")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "/") { e.preventDefault(); const i = $("#qin"); if (i) i.focus(); }
-    if (e.key === "n" || e.key === "N") openCreate();
+    if (e.key === "n" || e.key === "N") { e.preventDefault(); openCreate(); }
   });
 })();

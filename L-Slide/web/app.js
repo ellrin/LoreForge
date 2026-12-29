@@ -3118,7 +3118,7 @@ async function saveNow() {
   if (S.editing || S.editingCell) await exitEdit();
   flushNudge();
   if (S.file) { await writeFile(); toast("已儲存"); return; }
-  api(deckApi("/save"), { body: {} }).then(() => toast("已儲存")).catch((e) => toast(e.message, true));
+  api(deckApi("/save"), { body: {} }).then(() => { toast("已儲存"); window.SCResearch?.reportProgress?.(); }).catch((e) => toast(e.message, true));
 }
 
 let shell, fontChip;
@@ -3128,6 +3128,7 @@ function mountShell() {
     app: "sc", resize: { left: "#sorter", right: "#side", defaults: { left: 248, right: 300 } }, brand: "L/SLIDE", home: goHome, host: $("header.top"),
     picker: { icon: "cards", name: "", recent: deckRecent, actions: [
       { icon: "folder", label: "開啟…", kbd: "⌘O", run: openFile },
+      { icon: "link", label: "連結 L-Chron 專案…", run: () => window.SCResearch?.openBindings?.(), get disabled() { return !S.name; } },
       { icon: "save", label: "另存新檔…", kbd: "⇧⌘S", run: saveAs },
       { icon: "plus", label: "新簡報", run: openNewDeck },
     ] },

@@ -27,6 +27,7 @@ window.LabApi = (() => {
     sshConfigHosts: () => req("GET", "/api/wizards/ssh/config-hosts"),
     sshConfigSync: () => req("POST", "/api/wizards/ssh/config-sync"),
     githubStatus: () => req("GET", "/api/wizards/github/status"),
+    githubAccounts: () => req("GET", "/api/wizards/github/accounts"),
     githubLogin: () => req("POST", "/api/wizards/github/login"),
     githubRepos: () => req("GET", "/api/wizards/github/repos"),
     githubClone: (host_id, ssh_url, dest_dir) =>
@@ -63,6 +64,10 @@ window.LabApi = (() => {
     exportLoreJson: (sid) => req("GET", `/api/studies/${encodeURIComponent(sid)}/export/lore-json`),
     syncChron: (sid, project_id, note) =>
       req("POST", `/api/studies/${encodeURIComponent(sid)}/sync-chron`, { project_id, note }),
+    bindChron: (sid, body) =>
+      req("POST", `/api/studies/${encodeURIComponent(sid)}/chron-bind`, body),
+    createPrivateRepo: (sid, body) =>
+      req("POST", `/api/studies/${encodeURIComponent(sid)}/repo/create-private`, body),
     // IDE
     ideTree: (hostId, path = "") =>
       req("GET", `/api/ide/tree?host_id=${encodeURIComponent(hostId)}&path=${encodeURIComponent(path)}`),

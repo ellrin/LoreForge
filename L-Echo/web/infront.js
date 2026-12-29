@@ -19,8 +19,22 @@ window.LoreEchoFocus = (() => {
     const next = v?.open ? v : null;
     const key = next ? JSON.stringify([next.app, next.doc, next.title, next.functions]) : "";
     if (key === F.key) return;
-    if (next?.app !== F.cur?.app || next?.doc !== F.cur?.doc) F.typedOn = true;
+    const prev = F.cur;
+    const appChanged = (prev?.app ?? "") !== (next?.app ?? "");
+    const docChanged = (prev?.doc ?? "") !== (next?.doc ?? "");
+    if (appChanged || docChanged) F.typedOn = true;
     F.cur = next; F.key = key;
+    if (appChanged) {
+      if (window.LoreEchoSel?.active() && window.LoreEchoSel.app?.() !== (next?.app ?? null)) {
+        window.LoreEchoSel.clear?.();
+      }
+      if (window.LoreEchoPage?.active?.() && next?.app !== "sc") {
+        window.LoreEchoPage.end?.();
+      }
+    }
+    if (prev && (appChanged || docChanged)) {
+      window.LoreEcho?.onFocusSwitch?.(prev, next);
+    }
     draftHere();
     paint();
     renderEmptyState();
@@ -57,16 +71,24 @@ window.LoreEchoFocus = (() => {
       if (c && list.length) {
         bar.setAttribute("role", "group");
         bar.setAttribute("aria-label", `${c.name} 的建議功能`);
-        for (const f of list) {
+        const modes = list.filter((f) => f.kind === "talk" && f.typed);
+        const actions = list.filter((f) => !(f.kind === "talk" && f.typed));
+        const renderBtn = (f, isMode) => {
+          const tip = isMode
+            ? (F.typedOn ? "目前對話會帶著這份文件；再點一次切回自由對話，有輸入文字時點擊會直接送出" : "點此切回問這份文件")
+            : (f.needs === "selection" && !selHere() ? "先選一段文字" : null);
           const b = h(
             "button",
-            { type: "button", class: "btn small", "data-fn": f.id, disabled: !usable(f), title: f.needs === "selection" && !selHere() ? "先選一段文字" : null, onclick: () => press(f) },
-            f.icon ? h("span", { "data-icon": f.icon }) : null,
+            { type: "button", class: isMode ? "btn small fx-mode" : "btn small", "data-fn": f.id, disabled: !usable(f), title: tip, onclick: () => press(f) },
+            isMode ? h("span", { class: "fx-dot", "aria-hidden": "true" }) : (f.icon ? h("span", { "data-icon": f.icon }) : null),
             f.label,
           );
-          if (f.kind === "talk" && f.typed) b.setAttribute("aria-pressed", String(F.typedOn));
-          bar.append(b);
-        }
+          if (isMode) b.setAttribute("aria-pressed", String(F.typedOn));
+          return b;
+        };
+        for (const f of modes) bar.append(renderBtn(f, true));
+        if (modes.length && actions.length) bar.append(h("span", { class: "fx-sep", "aria-hidden": "true" }));
+        for (const f of actions) bar.append(renderBtn(f, false));
         bar.hidden = false;
         paintIcons(bar);
       } else {
@@ -90,6 +112,13 @@ window.LoreEchoFocus = (() => {
       return;
     }
     if (f.typed) {
+      const draft = $("text").value.trim();
+      if (draft) {
+        // User already typed a question and clicked 「問這篇」: ensure mode is on and send it right away.
+        if (!F.typedOn) { F.typedOn = true; paint(); }
+        send();
+        return;
+      }
       F.typedOn = !F.typedOn;
       paint();
       $("text").focus();

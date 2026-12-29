@@ -1,12 +1,13 @@
 //! `/api/today`, `/api/jobs/{id}`, `/api/settings`.
 
 use crate::api::*;
-use crate::{Shared, rounds};
+use crate::{Shared, rounds, schedule};
 use axum::Json;
 use axum::extract::{Path, State};
 use lore_chron::types::Settings;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// For L-Deck's widget and L-Echo: what is due and what is behind (`lore_chron::today::summary`,
@@ -51,6 +52,54 @@ pub async fn settings_put(State(s): State<Shared>, Body(b): Body<Settings>) -> R
         })
         .await?;
     settings_json(&s, &out)
+}
+
+fn schedule_config(s: &Shared) -> Result<schedule::Config, ApiError> {
+    let Some(launch_agents) = s.launch_agents.clone() else {
+        return Err(ApiError::bad("背景排程目前僅支援 macOS"));
+    };
+    let bin_path = s.cache.join("bin/lorechron-cli");
+    let mut candidate_bins: Vec<PathBuf> = vec![];
+    if !s.isolated {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) {
+            candidate_bins.push(dir.join("lorechron-cli"));
+        }
+        if let Some(root) = s.home.as_ref().and_then(|h| h.root.as_ref()) {
+            candidate_bins.push(root.join("L-Chron/target/release/lorechron-cli"));
+            candidate_bins.push(root.join("L-Chron/target/debug/lorechron-cli"));
+        }
+    }
+    let working_dir = if s.isolated {
+        s.data.clone()
+    } else {
+        s.home.as_ref().and_then(|h| h.root.clone()).unwrap_or_else(|| s.data.clone())
+    };
+    let log_file = if s.isolated {
+        s.cache.join("due.log")
+    } else {
+        dirs::cache_dir().unwrap_or_else(|| s.cache.clone()).join("LoreForge/chron/due.log")
+    };
+    Ok(schedule::Config { launch_agents, bin_path, candidate_bins, working_dir, log_file })
+}
+
+pub async fn schedule_install(State(s): State<Shared>) -> Res<Json<Value>> {
+    let cfg = schedule_config(&s)?;
+    let runner = s.schedule_runner.clone();
+    tokio::task::spawn_blocking(move || schedule::install(&cfg, runner.as_ref()))
+        .await
+        .map_err(|e| ApiError::internal(format!("安裝排程中斷：{e}")))?
+        .map_err(ApiError::bad)?;
+    settings_json(&s, &s.store()?.settings()?)
+}
+
+pub async fn schedule_uninstall(State(s): State<Shared>) -> Res<Json<Value>> {
+    let cfg = schedule_config(&s)?;
+    let runner = s.schedule_runner.clone();
+    tokio::task::spawn_blocking(move || schedule::uninstall(&cfg, runner.as_ref()))
+        .await
+        .map_err(|e| ApiError::internal(format!("移除排程中斷：{e}")))?
+        .map_err(ApiError::bad)?;
+    settings_json(&s, &s.store()?.settings()?)
 }
 
 #[derive(Deserialize)]

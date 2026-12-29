@@ -45,6 +45,12 @@ ensure_deploy_key(path, comment).await -> Result<String /* public key */, String
 
 vcs::{commit_message(paths, group_roots), secret_like, scan_diff, strip_credentials,
       classify -> ErrorKind, ssh_url, ssh_command, deploy_key_path}
+
+github::{is_own_repo(dir), git_common_dir(dir), github_slug(url), forge_https_url(url),
+         valid_github_name(name), Visibility, WritableAccess, CreatedPrivateRepo,
+         Gh::{accounts, token, credential_config, remote_visibility, create_private_repo,
+              ensure_private_writable},
+         remote_visibility(url, account), ensure_private_writable(dir, account)}
 ```
 
 ## Migration map

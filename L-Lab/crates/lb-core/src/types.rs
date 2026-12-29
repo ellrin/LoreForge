@@ -635,6 +635,21 @@ pub struct GitStatusReport {
     pub ahead: usize,
     pub behind: usize,
     pub files: Vec<GitFileStatus>,
+    /// True only when `.git` lives directly in the study's own `work_dir` (never a parent repo).
+    #[serde(default)]
+    pub is_own_repo: bool,
+    /// True when the folder falls inside an ancestor git repository rather than owning its own `.git`.
+    #[serde(default)]
+    pub inside_parent_repo: bool,
+    /// Sanitized `origin` remote URL (credentials stripped), if any.
+    #[serde(default)]
+    pub remote_url: Option<String>,
+    /// Verified visibility: `local_only`, `private`, `public`, or `offline`.
+    #[serde(default)]
+    pub visibility: Option<String>,
+    /// Non-empty when L-Lab's single-folder private repo guard blocks version control here.
+    #[serde(default)]
+    pub guard_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

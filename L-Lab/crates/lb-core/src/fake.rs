@@ -693,6 +693,11 @@ impl HostBackend for FakeHostBackend {
                     code: "?".into(),
                 },
             ],
+            is_own_repo: true,
+            inside_parent_repo: false,
+            remote_url: Some("https://github.com/ellrin/seg-bench-private".into()),
+            visibility: Some("private".into()),
+            guard_error: None,
         })
     }
 

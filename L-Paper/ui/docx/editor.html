@@ -6,17 +6,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Word editor</title>
 <!-- Theme-neutral on purpose: the editor shows a document, so it keeps document colours, not the Lore theme. -->
-<link rel="stylesheet" href="../vendor/docx-engine/style.css">
+<link rel="stylesheet" href="../vendor/docx-engine/style.css" onerror="window.__docxEngineMissing=true">
 <style>
   html, body { margin: 0; height: 100%; background: transparent; }
   #doc { position: absolute; inset: 0; overflow: auto; }
   /* the pages in the middle of the frame, with air above (L-Paper's paper sits the same way) */
   .superdoc__layers { margin: 8px auto 40px !important; }
+  .docx-missing { max-width: 440px; margin: 48px auto; padding: 18px 20px; border: 1px solid #d4d4d8; border-radius: 10px; background: #fafafa; color: #18181b; font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif; }
+  .docx-missing strong { display: block; margin-bottom: 6px; font-size: 15px; }
+  .docx-missing code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: #f1f5f9; padding: 2px 5px; border-radius: 4px; }
 </style>
 </head>
 <body>
 <div id="doc"></div>
-<script src="../vendor/docx-engine/superdoc.min.js"></script>
+<script src="../vendor/docx-engine/superdoc.min.js" onerror="window.__docxEngineMissing=true"></script>
 <script src="engine.js"></script>
+<script>
+  if (window.__docxEngineMissing || typeof window.SuperDoc !== "function") {
+    window.__docxEngineMissing = true;
+    var host = document.getElementById("doc");
+    if (host) {
+      host.innerHTML = '<div class="docx-missing" role="alert"><strong>Word 編輯器尚未安裝</strong>請先執行 <code>L-Paper/scripts/fetch-docx-engine.sh</code>，再重新開啟 Word 檔。</div>';
+    }
+  }
+</script>
 </body>
 </html>

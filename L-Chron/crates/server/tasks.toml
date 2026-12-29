@@ -104,3 +104,14 @@ needs = { json = true, context = 8000 }
 default = "tier:balanced"
 fallback = "local:current"
 max_tokens = 1500
+
+# Summarize newly scanned Git commits into concise progress entries (routes/bindings.rs).
+[task.ch-git-rollup]
+label = "L-Chron Git 進度整理"
+agy = true
+class = "tidy"
+needs = { json = true, context = 24000 }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+offline = true
+max_tokens = 1500

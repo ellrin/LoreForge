@@ -23,6 +23,7 @@ pub mod llm;
 pub mod rounds;
 pub mod reminders;
 pub mod routes;
+pub mod schedule;
 pub mod starters;
 pub mod timeline;
 pub mod work;
@@ -52,6 +53,12 @@ pub struct AppState {
     pub crawler: Crawler,
     /// `~/Library/LaunchAgents` on macOS, else `None` (the schedule then reads as missing).
     pub launch_agents: Option<PathBuf>,
+    /// Runs `launchctl` for background schedule install/uninstall (isolated no-op in tests).
+    pub schedule_runner: Arc<dyn schedule::Runner>,
+    /// Multi-account `gh` wrapper (nonexistent stub in isolated tests unless overridden).
+    pub gh: lore_gitsync::Gh,
+    /// Serializes concurrent Git rollup runs (startup auto-sync + manual「整理」).
+    pub sync_lock: tokio::sync::Mutex<()>,
     /// Tests: no keychain, CLI, OS opener, voice, L-Echo.
     pub isolated: bool,
     /// The layout rounds running or finished (`cache/jobs`).
@@ -89,13 +96,75 @@ pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, 
     if let Some(l) = lore {
         let _ = cell.set(l);
     }
-    Arc::new(AppState { home, data, cache, web, models, crawler, launch_agents, isolated, jobs, index: Mutex::new(None), lore: cell })
+    let schedule_runner: Arc<dyn schedule::Runner> = if isolated {
+        Arc::new(schedule::IsolatedRunner)
+    } else {
+        Arc::new(schedule::Launchctl)
+    };
+    let gh = if isolated {
+        lore_gitsync::Gh { bin: PathBuf::from("/nonexistent-lore-gh"), ..lore_gitsync::Gh::default() }
+    } else {
+        lore_gitsync::Gh::default()
+    };
+    Arc::new(AppState {
+        home,
+        data,
+        cache,
+        web,
+        models,
+        crawler,
+        launch_agents,
+        schedule_runner,
+        gh,
+        sync_lock: tokio::sync::Mutex::new(()),
+        isolated,
+        jobs,
+        index: Mutex::new(None),
+        lore: cell,
+    })
+}
+
+/// [`state_with`] with a custom [`lore_gitsync::Gh`] (offline tests using a fake `gh` binary).
+pub fn state_with_gh(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf, deps: Deps, gh: lore_gitsync::Gh) -> Shared {
+    let Deps { models, lore, crawler, launch_agents, isolated } = deps;
+    let pipeline = Arc::new(rounds::RoundPipeline { data: data.clone(), models: models.clone(), home: home.clone() });
+    let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
+    let cell = OnceLock::new();
+    if let Some(l) = lore {
+        let _ = cell.set(l);
+    }
+    let schedule_runner: Arc<dyn schedule::Runner> = if isolated {
+        Arc::new(schedule::IsolatedRunner)
+    } else {
+        Arc::new(schedule::Launchctl)
+    };
+    Arc::new(AppState {
+        home,
+        data,
+        cache,
+        web,
+        models,
+        crawler,
+        launch_agents,
+        schedule_runner,
+        gh,
+        sync_lock: tokio::sync::Mutex::new(()),
+        isolated,
+        jobs,
+        index: Mutex::new(None),
+        lore: cell,
+    })
 }
 
 impl AppState {
     /// The data folder. `Store` holds only its path, so it is opened per use.
     pub fn store(&self) -> Res<Store> {
         Ok(Store::open(&self.data)?)
+    }
+
+    /// Project bindings (`private/LoreChron/projects/<pid>/bindings.json` + machine-local `cache/local-bindings.json`).
+    pub fn bindings(&self) -> Res<lore_chron::bindings::Bindings> {
+        Ok(lore_chron::bindings::Bindings::at(&self.data, self.cache.join("local-bindings.json"))?)
     }
 
     /// Read-only Lore (discovered on first use).
@@ -257,11 +326,14 @@ pub fn router(shared: Shared) -> Router {
         .route("/theme.css", get(routes::shared::theme_css))
         .route("/theme.js", get(routes::shared::theme_js))
         .route("/api/theme", get(routes::shared::theme_get).put(routes::shared::theme_put))
-        .route("/api/pick", axum::routing::post(routes::misc::pick));
+        .route("/api/pick", axum::routing::post(routes::misc::pick))
+        .route("/api/settings/schedule/install", axum::routing::post(routes::misc::schedule_install))
+        .route("/api/settings/schedule/uninstall", axum::routing::post(routes::misc::schedule_uninstall));
     let at = lore_chron::research_http::At::dir(&shared.data);
     shell_files(api)
         .merge(lore_chron::research_http::router(at.clone()))
         .merge(routes::research::routes().layer(axum::Extension(at)))
+        .merge(routes::bindings::routes())
         .merge(theme)
         .merge(lore_engines::router(routes::shared::engines(&shared)))
         .merge(lore_voice::web::router(voice, Arc::new(speak)))

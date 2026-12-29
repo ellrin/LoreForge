@@ -1222,30 +1222,147 @@
   // or a push went to another project.
   function wireGit(box, dir) {
     const again = async () => { state.gitStatus = await api.ideGitStatus(state.activeHostId, dir).catch(() => null); page.paintTree(); };
-    $("#gitCommitBtn", box).onclick = async () => {
-      const msg = $("#gitMsgIn", box).value.trim();
-      if (!msg) return toast("請輸入快照說明", true);
-      try { toast((await api.ideGitCommit(state.activeHostId, dir, msg)).message); again(); } catch (e) { toast(e.message, true); }
-    };
+    const study = state.studyDetail?.bundle?.study;
+    const pickFolderBtn = $("#gitPickFolderBtn", box);
+    if (pickFolderBtn && study) pickFolderBtn.onclick = () => showEditStudyBindingDialog(study);
+    const createBtn = $("#gitCreatePrivateBtn", box);
+    if (createBtn && study) {
+      createBtn.onclick = () => showCreatePrivateRepoDialog(study, again);
+    }
+    const commitBtn = $("#gitCommitBtn", box);
+    if (commitBtn) {
+      commitBtn.onclick = async () => {
+        const msg = $("#gitMsgIn", box)?.value.trim();
+        if (!msg) return toast("請輸入快照說明", true);
+        try { toast((await api.ideGitCommit(state.activeHostId, dir, msg)).message); again(); } catch (e) { toast(e.message, true); }
+      };
+    }
     box.querySelectorAll("[data-diff]").forEach((b) => (b.onclick = () => page.openDiff(b.dataset.diff, b.dataset.code)));
-    $("#gitPushBtn", box).onclick = async () => {
-      try { toast((await api.ideGitPush(state.activeHostId, dir)).message); } catch (e) { toast(e.message, true); }
-    };
+    const pushBtn = $("#gitPushBtn", box);
+    if (pushBtn) {
+      pushBtn.onclick = async () => {
+        try { toast((await api.ideGitPush(state.activeHostId, dir)).message); again(); } catch (e) { toast(e.message, true); }
+      };
+    }
+  }
+
+  function showCreatePrivateRepoDialog(study, onDone) {
+    const slugHint = (study.id || "study").replace(/[^a-zA-Z0-9_-]/g, "-");
+    LoreShell.form({
+      title: "建立私人版本庫",
+      build(body) {
+        body.innerHTML = `
+          <div class="f-row">
+            <label>模式</label>
+            <div class="seg" id="prMode">
+              <button type="button" data-m="local" aria-pressed="true">純本機版本庫</button>
+              <button type="button" data-m="github" aria-pressed="false">GitHub 私人庫</button>
+            </div>
+          </div>
+          <div id="prGithubRows" hidden>
+            <div class="f-row" id="prAcctRow" hidden>
+              <label for="prAcct">GitHub 帳號</label>
+              <select class="f-in mono" id="prAcct"></select>
+            </div>
+            <div class="f-row">
+              <label for="prSlug">私人儲存庫（帳號/名稱）</label>
+              <input class="f-in mono" id="prSlug" placeholder="ellrin/${esc(slugHint)}">
+            </div>
+          </div>`;
+        let mode = "local";
+        let accountsLoaded = false;
+        const loadAccounts = async () => {
+          if (accountsLoaded) return;
+          accountsLoaded = true;
+          const res = await api.githubAccounts().catch(() => ({ accounts: [] }));
+          const accts = Array.isArray(res.accounts) ? res.accounts : [];
+          if (!accts.length || !body.isConnected) return;
+          const sel = $("#prAcct", body);
+          const slugIn = $("#prSlug", body);
+          sel.innerHTML = accts.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
+          $("#prAcctRow", body).hidden = false;
+          if (!slugIn.value.trim()) slugIn.value = `${accts[0]}/${slugHint}`;
+          sel.onchange = () => {
+            const cur = slugIn.value.trim();
+            const repoPart = cur.includes("/") ? cur.split("/").slice(1).join("/") : slugHint;
+            slugIn.value = `${sel.value}/${repoPart || slugHint}`;
+          };
+        };
+        body.querySelectorAll("#prMode button").forEach((b) => {
+          b.onclick = () => {
+            mode = b.dataset.m;
+            body.querySelectorAll("#prMode button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+            $("#prGithubRows", body).hidden = mode !== "github";
+            if (mode === "github") {
+              loadAccounts();
+              $("#prSlug", body)?.focus();
+            }
+          };
+        });
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "建立",
+          primary: true,
+          run: async (_dlg, body) => {
+            const isGithub = $("#prMode button[data-m='github']", body)?.getAttribute("aria-pressed") === "true";
+            const slug = $("#prSlug", body)?.value.trim() || "";
+            const acct = $("#prAcct", body)?.value?.trim() || "";
+            if (isGithub && !slug) { toast("請輸入 帳號/儲存庫名", true); return false; }
+            try {
+              const r = await api.createPrivateRepo(study.id, {
+                local_only: !isGithub,
+                owner_repo: isGithub ? slug : null,
+                account: isGithub && acct ? acct : null,
+              });
+              toast(r.message || "已建立私人版本庫");
+              await onDone?.();
+            } catch (e) {
+              toast(e.message, true);
+              return false;
+            }
+          },
+        },
+      ],
+    });
   }
 
   function renderGitTab() {
     const g = state.gitStatus;
-    if (!g || !g.is_repo) return `<div class="muted" style="padding:8px;">尚未綁定版本庫</div>`;
+    const host = state.overview?.hosts?.find((h) => h.id === state.activeHostId);
+    const isLocalMac = host?.kind === "local_mac";
+    if (!g || !g.is_repo) {
+      if (g?.inside_parent_repo && g.guard_error) {
+        return `<div style="display:flex;flex-direction:column;gap:8px;padding:6px;">
+          <div class="pill warn" style="white-space:normal;line-height:1.45;">${esc(g.guard_error)}</div>
+          <button type="button" class="btn small" id="gitPickFolderBtn">${ic("folder")}<span>改選獨立資料夾</span></button>
+        </div>`;
+      }
+      return `<div style="display:flex;flex-direction:column;gap:8px;padding:8px;">
+        <div class="muted">此資料夾尚未建立獨立版本庫</div>
+        ${isLocalMac ? `<button type="button" class="btn small accent-outline" id="gitCreatePrivateBtn">${ic("branch")}<span>建立私人版本庫</span></button>` : ""}
+      </div>`;
+    }
+    const visLabel = { private: "私人", local_only: "純本機", public: "公開・已阻擋", offline: "離線" }[g.visibility] || "";
+    const visClass = g.visibility === "private" ? "ok" : g.visibility === "public" || g.visibility === "offline" ? "warn" : "plain";
+    const blocked = Boolean(g.guard_error);
+    const pushDisabled = blocked || g.visibility === "local_only" || g.visibility === "offline";
+    const pushTitle = g.visibility === "public" ? "禁止推送至公開儲存庫" : g.visibility === "offline" ? "離線無法確認為私人庫，暫停推送" : g.visibility === "local_only" ? "純本機版本庫，無遠端" : "推送至私人儲存庫";
     return `
       <div style="display:flex;flex-direction:column;gap:10px;padding:4px;">
-        <div class="mono" style="font-size:12.5px;"><strong>${esc(g.branch)}</strong></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <span class="mono" style="font-size:12.5px;"><strong>${esc(g.branch || "main")}</strong></span>
+          ${visLabel ? `<span class="pill ${visClass}" style="font-size:11px;">${esc(visLabel)}</span>` : ""}
+        </div>
+        ${g.guard_error ? `<div class="pill warn" style="white-space:normal;line-height:1.45;">${esc(g.guard_error)}</div>` : ""}
         <div style="display:flex;flex-direction:column;gap:4px;">
           ${g.files.map((f) => `<button type="button" class="file-row" data-diff="${esc(f.path)}" data-code="${esc(f.code.trim())}" title="看差異"><strong>${esc(f.code)}</strong><span>${esc(f.path)}</span></button>`).join("") || `<div class="faint">無異動</div>`}
         </div>
-        <input class="f-in" id="gitMsgIn" placeholder="快照說明">
+        <input class="f-in" id="gitMsgIn" placeholder="快照說明"${blocked ? " disabled" : ""}>
         <div style="display:flex;gap:6px;">
-          <button type="button" class="btn small" id="gitCommitBtn" style="flex:1;justify-content:center;">存快照</button>
-          <button type="button" class="btn small" id="gitPushBtn" style="flex:1;justify-content:center;">推 GitHub</button>
+          <button type="button" class="btn small" id="gitCommitBtn" style="flex:1;justify-content:center;"${blocked ? " disabled" : ""}>存快照</button>
+          <button type="button" class="btn small" id="gitPushBtn" style="flex:1;justify-content:center;" title="${esc(pushTitle)}"${pushDisabled ? " disabled" : ""}>推 GitHub</button>
         </div>
       </div>`;
   }
@@ -1520,13 +1637,14 @@
           <div class="blk-acts">
             ${
               stats.experiments.length
-                ? `<button type="button" class="btn small" id="expChronBtn" title="同步里程碑與分數至 L-Chron">${ic("syncArrows")}<span>同步 L-Chron</span></button>
+                ? `<button type="button" class="btn small" id="expChronBtn" title="${bundle.study.chron_project_id ? "同步里程碑與分數至 L-Chron" : "選擇或建立 L-Chron 專案並同步"}">${ic("syncArrows")}<span>${bundle.study.chron_project_id ? "同步 L-Chron" : "連結 L-Chron"}</span></button>
                    <button type="button" class="btn small" id="expExportBtn">${ic("download")}<span>匯出論文</span>${ic("chevron")}</button>`
                 : ""
             }
             <button type="button" class="btn small primary" id="expNewBtn">${ic("plus")}<span>新實驗</span></button>
           </div>
         </div>
+        <div id="expChronPicker" class="chron-picker" hidden></div>
         ${
           stats.experiments.length
             ? `<div class="table-scroll"><table class="lab-table exp-table">
@@ -1688,8 +1806,70 @@
     const exportSvgBtn = $("#expExportSvg", main);
     if (exportSvgBtn) exportSvgBtn.onclick = exportCurveSvg;
     const chronBtn = $("#expChronBtn", main);
+    const chronPicker = $("#expChronPicker", main);
+    const openChronPicker = async () => {
+      if (!chronPicker) return;
+      chronPicker.hidden = false;
+      chronPicker.innerHTML = `<span class="muted">讀取 L-Chron 專案…</span>`;
+      let list = [];
+      try {
+        const res = await api.sourceChron();
+        list = Array.isArray(res) ? res : [];
+      } catch (e) {
+        chronPicker.hidden = true;
+        toast(e.message, true);
+        return;
+      }
+      const cur = bundle.study.chron_project_id || "";
+      const hasList = list.length > 0;
+      chronPicker.innerHTML = `
+        <span class="chron-picker-lbl">L-Chron 專案</span>
+        <select class="f-in" id="cpSelect" aria-label="選擇 L-Chron 專案">
+          ${list.map((p) => `<option value="${esc(p.id)}"${p.id === cur ? " selected" : ""}>${esc(p.name)}</option>`).join("")}
+          <option value="__new__"${!hasList ? " selected" : ""}>＋ 新建專案…</option>
+        </select>
+        <input class="f-in" id="cpNewName" placeholder="新專案名稱" value="${esc(bundle.study.name)}"${hasList ? " hidden" : ""}>
+        <button type="button" class="btn small primary" id="cpConfirm">綁定並同步</button>
+        <button type="button" class="btn small" id="cpCancel">取消</button>`;
+      const sel = $("#cpSelect", chronPicker);
+      const nameIn = $("#cpNewName", chronPicker);
+      const confirmBtn = $("#cpConfirm", chronPicker);
+      const closePicker = () => { chronPicker.hidden = true; chronPicker.innerHTML = ""; };
+      const syncMode = () => {
+        const isNew = sel.value === "__new__";
+        nameIn.hidden = !isNew;
+        if (isNew) { nameIn.focus(); nameIn.select(); } else sel.focus();
+      };
+      sel.onchange = syncMode;
+      $("#cpCancel", chronPicker).onclick = closePicker;
+      chronPicker.onkeydown = (ev) => {
+        if (ev.key === "Escape") { ev.preventDefault(); closePicker(); }
+        if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); confirmBtn.click(); }
+      };
+      confirmBtn.onclick = async () => {
+        const isNew = sel.value === "__new__";
+        const newName = nameIn.value.trim();
+        if (isNew && !newName) { toast("請輸入專案名稱", true); nameIn.focus(); return; }
+        confirmBtn.disabled = true;
+        try {
+          const r = await api.bindChron(bundle.study.id, isNew ? { create_name: newName, sync: true } : { project_id: sel.value, sync: true });
+          closePicker();
+          await loadAll();
+          toast(r.report?.message || r.message || "已綁定並同步至 L-Chron");
+        } catch (e) {
+          toast(e.message, true);
+          confirmBtn.disabled = false;
+        }
+      };
+      syncMode();
+    };
     if (chronBtn) {
       chronBtn.onclick = async () => {
+        // LB-5: never fire /sync-chron without a bound chron_project_id; open inline picker instead.
+        if (!bundle.study.chron_project_id) {
+          await openChronPicker();
+          return;
+        }
         chronBtn.disabled = true;
         try {
           const r = await api.syncChron(bundle.study.id, bundle.study.chron_project_id, null);

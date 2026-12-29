@@ -333,25 +333,34 @@ export function ModularApp() {
 
   // The course list lives on the server; this computer's copy is what shows while it is away.
   const courseSaving = useRef<"loading" | "ready">("loading");
+  const lastSavedDistrictsJson = useRef<string>("");
   useEffect(() => {
     let alive = true;
     api<{ districts: DistrictOption[] | null }>("/api/courses/mine").then(async ({ districts: mine }) => {
       if (!alive) return;
-      courseSaving.current = "ready";
       let list = mine ?? districts;
       // a paper sent from another app may stand on the lab's street before the map has one
       if (!list.some((d) => d.id === LAB) && (await loadStreet(LAB).catch(() => EMPTY_STREET)).stations.length > 0) {
         list = [...list, { ...LAB_DISTRICT, hexCoord: computeFrontierHexes(list, 1)[0] ?? [0, 1] }];
       }
-      if (alive) setDistricts(ensureDistrictCoords(list));
-      if (!mine) await api("/api/courses/mine", "PUT", { districts: list });
+      const normalized = ensureDistrictCoords(list);
+      const serialized = JSON.stringify(normalized);
+      lastSavedDistrictsJson.current = serialized;
+      courseSaving.current = "ready";
+      if (alive) setDistricts(normalized);
+      if (!mine) await api("/api/courses/mine", "PUT", { districts: normalized });
     }).catch(() => { /* the list on this computer stays */ });
     return () => { alive = false; };
   }, []);
   useEffect(() => {
     store(DISTRICTS_STORAGE_KEY, districts);
     if (courseSaving.current !== "ready") return;
-    const t = window.setTimeout(() => void api("/api/courses/mine", "PUT", { districts }).catch((e) => setToast(`課程清單沒有存下來：${messageOf(e)}`)), 300);
+    const serialized = JSON.stringify(districts);
+    if (serialized === lastSavedDistrictsJson.current) return;
+    const t = window.setTimeout(() => {
+      lastSavedDistrictsJson.current = serialized;
+      void api("/api/courses/mine", "PUT", { districts }).catch((e) => setToast(`課程清單沒有存下來：${messageOf(e)}`));
+    }, 300);
     return () => window.clearTimeout(t);
   }, [districts]);
   useEffect(() => store(CHRON_KEY, chronPlanByDistrict), [chronPlanByDistrict]);

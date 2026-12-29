@@ -169,6 +169,7 @@ const PCFrame = (() => {
           { icon: "openWord", label: "開啟 Word…", run: () => PCOpen.word(picker()) },
           { icon: "openTxt", label: "開啟 TXT…", run: () => PCOpen.txt(picker()) },
           { icon: "plus", label: "新論文", run: () => PCNew.open() },
+          { icon: "link", label: "連結 L-Chron 專案…", run: () => window.PCResearch?.openBindings?.(), get disabled() { return !state.paper || word() || txt(); } },
           { icon: "save", label: "另存新檔…", run: saveAs, get disabled() { return !state.paper || word() || txt(); } },
           { icon: "trash", get label() { return state.paper?.path ? "從清單移除" : "刪除論文…"; }, run: () => PCHome.removePaper(state.paper.name, picker()), get disabled() { return !state.paper || word() || txt(); } },
         ],
