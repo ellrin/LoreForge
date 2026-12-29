@@ -3,7 +3,18 @@
 "use strict";
 
 window.LoreEchoTasks = (() => {
-  const APP_NAME = { ls: "L-Shelf", lb: "L-Lab", ch: "L-Chron" };
+  const APP_NAME = {
+    ls: "L-Shelf",
+    lb: "L-Lab",
+    ch: "L-Chron",
+    pc: "L-Paper",
+    sc: "L-Slide",
+    crs: "L-Course",
+    lr: "L-Reader",
+    kb: "L-Brain",
+    lc: "L-Council",
+    ct: "L-Control",
+  };
   const TASK_STATUS = {
     awaiting_confirm: "待確認",
     running: "執行中",
@@ -27,9 +38,29 @@ window.LoreEchoTasks = (() => {
     const hasPath = /(?:^|[\s"'`（(])(?:\/|~\/)[^\s"'`），。]+/.test(text);
     const shelfCue = /(shuff|l-shelf|shelf|書架|歸檔|整理資料夾|搬資料夾|搬移|downloads|下載資料夾)/.test(lower);
     const labCue = /(l-lab|實驗室|建立研究|開研究|開實驗|實驗設計|設計實驗|inspect-file|from-folder)/.test(lower);
+    const paperCue = /(l-paper|papercomposer|寫論文|寫一篇論文|改論文|開論文|做成論文|建論文|latex)/.test(lower);
+    const slideCue = /(l-slide|slidecomposer|投影片|簡報|做成簡報|做投影片|做成投影片|pptx|todeck)/.test(lower);
+    const courseCue = /(l-course|lorecourse|製作成課程|做成課程|建立課程|建課程|開課程|做成教材|轉成課程)/.test(lower);
+    const readerCue = /(l-reader|lorereader|閱讀器|閱讀庫|匯入閱讀|讀論文)/.test(lower);
+    const brainCue = /(待審卡|待審區|建知識卡|做成知識卡|存到 l-brain|送到 l-brain|打開 l-brain|開 l-brain|lore-kb:\/\/)/.test(lower);
+    const councilCue = /(開會議|開專家會議|召開會議|專家討論|開討論會|打開 l-council|開 l-council|lore-lc:\/\/)/.test(lower);
+    const controlCue = /(l-control|控制中心|設定中心|備份設定|模型設定|外觀設定|lore-ct:\/\/)/.test(lower) && /(打開|開|看|檢查|查看|前往|open|lore-ct:\/\/)/.test(lower);
     const chronCue = /(l-chron|chron|建立專案|建專案|排里程碑|時程|里程碑)/.test(lower);
     const chromeSched = /\bchrome\b/.test(lower) && /(時程|進度|專案|里程碑|排程|整理|實驗)/.test(lower);
-    return (hasPath && /(搬|整理|歸檔|移|分類|研究|實驗|專案|標籤)/.test(lower)) || shelfCue || labCue || chromeSched || (chronCue && hasPath);
+    return (
+      (hasPath && /(搬|整理|歸檔|移|分類|研究|實驗|專案|標籤|論文|投影片|簡報|課程|閱讀)/.test(lower))
+      || shelfCue
+      || labCue
+      || paperCue
+      || slideCue
+      || courseCue
+      || readerCue
+      || brainCue
+      || councilCue
+      || controlCue
+      || chromeSched
+      || (chronCue && hasPath)
+    );
   }
 
   function renderCard(task) {

@@ -1,4 +1,4 @@
-//! Machine-local atomic task persistence and deterministic multi-step execution (Steps 2–3).
+//! Machine-local atomic task persistence and deterministic multi-step execution (Steps 2–5).
 //!
 //! Tasks are stored in `<OS data dir>/LoreEcho/tasks/<id>.json` (configurable for tests via
 //! [`TaskManager::set_dir`]). They are NEVER written into `private/LoreEcho/` because step
@@ -77,6 +77,18 @@ pub struct TaskOutputs {
     pub study_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chron_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub course_district_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_imported: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_pending_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council_meeting_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,10 +381,441 @@ async fn execute_step(s: &Shared, step: &TaskStep, outputs: &mut TaskOutputs) ->
         ("ls", "shelf.tag") => exec_shelf_tag(s, &step.args, outputs).await,
         ("lb", "lab.from_folder") => exec_lab_from_folder(s, &step.args, outputs).await,
         ("lb", "lab.inspect_file") => exec_lab_inspect_file(s, &step.args, outputs).await,
-        ("ch", "chron.create_project") | ("ch", "chron.project") => exec_chron_create_project(s, &step.args, outputs).await,
+        ("pc", "paper.from_folder") => exec_paper_from_folder(s, &step.args, outputs).await,
+        ("sc", "slide.from_folder") => exec_slide_from_folder(s, &step.args, outputs).await,
+        ("crs", "course.from_folder") => exec_course_from_folder(s, &step.args, outputs).await,
+        ("lr", "reader.import_folder") => exec_reader_import_folder(s, &step.args, outputs).await,
+        ("ch", "chron.create_project") | ("ch", "chron.project") | ("ch", "chron.plan") => {
+            exec_chron_create_project(s, &step.args, outputs).await
+        }
         ("ch", "chron.add_milestone") | ("ch", "chron.milestone") => exec_chron_add_milestone(s, &step.args, outputs).await,
+        ("kb", "brain.pending") => exec_brain_pending(s, &step.args, outputs).await,
+        ("kb", "brain.open") => exec_brain_open(&step.args, outputs),
+        ("lc", "council.meeting") => exec_council_meeting(s, &step.args, outputs).await,
+        ("lc", "council.open") => exec_council_open(&step.args, outputs),
+        ("ct", "control.open") => exec_control_open(&step.args, outputs),
         (app, action) => Err(format!("不支援的步驟動作：{app}/{action}")),
     }
+}
+
+fn resolve_folder_arg(args: &Value, outputs: &TaskOutputs, action: &str) -> Result<String, String> {
+    let raw = args
+        .get("folder_path")
+        .or_else(|| args.get("folder"))
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str);
+    let path = substitute_str(raw, "$folder_path", outputs.folder_path.as_deref())
+        .ok_or_else(|| format!("{action} 缺少 folder_path"))?;
+    Ok(expand_tilde(&path))
+}
+
+fn valid_deeplink_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 128
+        && !seg.contains("..")
+        && seg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_deeplink_url(url: &str, prefix: &str) -> bool {
+    url.starts_with(prefix) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Strictly validate and normalize read-only `lore-ct://` deep links.
+/// Only `lore-ct://`, `lore-ct://apps`, `lore-ct://apps/<known_id>`, `lore-ct://ai`,
+/// `lore-ct://backup`, and `lore-ct://look` are permitted.
+pub fn normalize_control_url(args: &Value) -> Result<String, String> {
+    const KNOWN_APPS: &[&str] = &["pc", "sc", "kb", "lr", "le", "ls", "ch", "lc", "crs", "lb"];
+
+    if let Some(raw_url) = args.get("url").and_then(Value::as_str).map(str::trim).filter(|u| !u.is_empty()) {
+        if !valid_deeplink_url(raw_url, "lore-ct://") {
+            return Err("L-Control 僅允許唯讀深層連結 lore-ct://apps|ai|backup|look".into());
+        }
+        let rest = raw_url.strip_prefix("lore-ct://").unwrap_or("").trim_matches('/');
+        if rest.is_empty() {
+            return Ok("lore-ct://".into());
+        }
+        let parts: Vec<&str> = rest.split('/').collect();
+        return match parts.as_slice() {
+            ["apps"] => Ok("lore-ct://apps".into()),
+            ["ai"] => Ok("lore-ct://ai".into()),
+            ["backup"] => Ok("lore-ct://backup".into()),
+            ["look"] => Ok("lore-ct://look".into()),
+            ["apps" | "app", id] if KNOWN_APPS.contains(id) => Ok(format!("lore-ct://apps/{id}")),
+            _ => Err("L-Control 僅允許唯讀開啟 apps / ai / backup / look，不支援其他路徑".into()),
+        };
+    }
+
+    let tab = args
+        .get("tab")
+        .or_else(|| args.get("section"))
+        .or_else(|| args.get("page"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "apps".into());
+
+    match tab.as_str() {
+        "apps" => {
+            if let Some(app_id) = args.get("app").or_else(|| args.get("target_app")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                if KNOWN_APPS.contains(&app_id) {
+                    Ok(format!("lore-ct://apps/{app_id}"))
+                } else {
+                    Err(format!("L-Control 沒有這個 App 代號：{app_id}"))
+                }
+            } else {
+                Ok("lore-ct://apps".into())
+            }
+        }
+        "ai" | "backup" | "look" => Ok(format!("lore-ct://{tab}")),
+        _ => Err("L-Control 僅允許唯讀開啟 apps / ai / backup / look，不會靜默修改設定".into()),
+    }
+}
+
+async fn exec_paper_from_folder(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let base = s.tasks.resolve_app_url("pc").await?;
+    let folder_path = resolve_folder_arg(args, outputs, "paper.from_folder")?;
+
+    let mut payload = args.as_object().cloned().unwrap_or_default();
+    payload.remove("folder");
+    payload.remove("path");
+    payload.insert("folder_path".into(), json!(folder_path));
+
+    let resp = http_client()
+        .post(format!("{base}/api/papers/from-folder"))
+        .json(&Value::Object(payload))
+        .send()
+        .await
+        .map_err(|e| format!("無法連到 L-Paper：{e}"))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(response_error(status, &body, "L-Paper 開啟或匯入資料夾失敗"));
+    }
+
+    if let Some(paper) = body.get("paper").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        outputs.paper = Some(paper.to_string());
+    }
+    if let Some(url) = body.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        outputs.url = Some(url.to_string());
+    }
+    Ok(body)
+}
+
+async fn exec_slide_from_folder(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let base = s.tasks.resolve_app_url("sc").await?;
+    let folder_path = resolve_folder_arg(args, outputs, "slide.from_folder")?;
+
+    let mut payload = args.as_object().cloned().unwrap_or_default();
+    payload.remove("folder");
+    payload.remove("path");
+    payload.insert("folder_path".into(), json!(folder_path));
+    if let Some(research) = substitute_str(
+        payload.get("research").and_then(Value::as_str),
+        "$chron_project_id",
+        outputs.chron_project_id.as_deref(),
+    ) {
+        payload.insert("research".into(), json!(research));
+    } else {
+        payload.remove("research");
+    }
+
+    let resp = http_client()
+        .post(format!("{base}/api/decks/from-folder"))
+        .json(&Value::Object(payload))
+        .send()
+        .await
+        .map_err(|e| format!("無法連到 L-Slide：{e}"))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(response_error(status, &body, "L-Slide 建立或開啟投影片失敗"));
+    }
+
+    if let Some(deck) = body
+        .get("name")
+        .or_else(|| body.pointer("/job/id"))
+        .or_else(|| body.get("id"))
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty())
+    {
+        outputs.deck = Some(deck.to_string());
+    }
+    if let Some(url) = body.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        outputs.url = Some(url.to_string());
+    }
+    Ok(body)
+}
+
+async fn exec_course_from_folder(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let base = s.tasks.resolve_app_url("crs").await?;
+    let folder_path = resolve_folder_arg(args, outputs, "course.from_folder")?;
+
+    let mut payload = args.as_object().cloned().unwrap_or_default();
+    payload.remove("folder_path");
+    payload.remove("path");
+    payload.insert("folder".into(), json!(folder_path));
+    if payload.contains_key("topic") {
+        payload.remove("title");
+    }
+    if payload.contains_key("districtId") {
+        payload.remove("district_id");
+    }
+    if payload.contains_key("maxFiles") {
+        payload.remove("max_files");
+    }
+
+    let resp = http_client()
+        .post(format!("{base}/api/courses/from-folder"))
+        .json(&Value::Object(payload))
+        .send()
+        .await
+        .map_err(|e| format!("無法連到 L-Course：{e}"))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(response_error(status, &body, "L-Course 從資料夾建立課程失敗"));
+    }
+
+    if let Some(did) = body.pointer("/place/districtId").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+        outputs.course_district_id = Some(did.to_string());
+    }
+    if let Some(url) = body.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        outputs.url = Some(url.to_string());
+    }
+    Ok(body)
+}
+
+async fn exec_reader_import_folder(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let base = s.tasks.resolve_app_url("lr").await?;
+    let folder_path = resolve_folder_arg(args, outputs, "reader.import_folder")?;
+
+    let mut payload = args.as_object().cloned().unwrap_or_default();
+    payload.remove("folder_path");
+    payload.remove("path");
+    payload.insert("folder".into(), json!(folder_path));
+
+    let resp = http_client()
+        .post(format!("{base}/api/papers/import-folder"))
+        .json(&Value::Object(payload))
+        .send()
+        .await
+        .map_err(|e| format!("無法連到 L-Reader：{e}"))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(response_error(status, &body, "L-Reader 匯入資料夾失敗"));
+    }
+
+    if let Some(count) = body.get("imported").and_then(Value::as_u64) {
+        outputs.reader_imported = Some(count as usize);
+    }
+    if let Some(url) = body.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        outputs.url = Some(url.to_string());
+    }
+    Ok(body)
+}
+
+async fn exec_brain_pending(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let base = s.tasks.resolve_app_url("kb").await?;
+
+    let mut cards: Vec<Value> = if let Some(arr) = args.get("cards").and_then(Value::as_array) {
+        arr.clone()
+    } else if let Some(title) = args.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        let mut card = serde_json::Map::new();
+        card.insert("title".into(), json!(title));
+        for key in ["kind", "aliases", "domains", "tags", "summary", "body", "links", "source"] {
+            if let Some(v) = args.get(key) {
+                card.insert(key.into(), v.clone());
+            }
+        }
+        vec![Value::Object(card)]
+    } else {
+        Vec::new()
+    };
+
+    for card in &mut cards {
+        if let Some(obj) = card.as_object_mut() {
+            let has_source = obj.get("source").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+            if !has_source {
+                obj.insert("source".into(), json!("LoreEcho"));
+            }
+        }
+    }
+    cards.retain(|c| c.get("title").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()));
+    if cards.is_empty() {
+        return Err("brain.pending 缺少待審卡片標題（cards）".into());
+    }
+
+    let mut payload = json!({ "cards": cards });
+    if let Some(space) = args.get("space").and_then(Value::as_str).map(str::trim).filter(|sp| !sp.is_empty()) {
+        payload["space"] = json!(space);
+    }
+
+    let resp = http_client()
+        .post(format!("{base}/api/pending"))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("無法連到 L-Brain：{e}"))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(response_error(status, &body, "L-Brain 送入待審區失敗"));
+    }
+
+    let ids: Vec<String> = body
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default();
+    let url = ids
+        .first()
+        .map(|id| format!("lore-kb://pending/{id}"))
+        .unwrap_or_else(|| "lore-kb://".into());
+    if !ids.is_empty() {
+        outputs.brain_pending_ids = Some(ids);
+    }
+    outputs.url = Some(url.clone());
+    Ok(json!({ "space": body.get("space"), "ids": body.get("ids"), "url": url }))
+}
+
+fn exec_brain_open(args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let url = if let Some(u) = args.get("url").and_then(Value::as_str).map(str::trim).filter(|u| !u.is_empty()) {
+        if !valid_deeplink_url(u, "lore-kb://") {
+            return Err("brain.open 的網址必須以 lore-kb:// 開頭".into());
+        }
+        u.to_string()
+    } else if let Some(node_id) = args.get("node_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        if !valid_deeplink_segment(node_id) {
+            return Err("brain.open 的 node_id 不合法".into());
+        }
+        format!("lore-kb://node/{node_id}")
+    } else if let Some(pid) = substitute_str(
+        args.get("pending_id").and_then(Value::as_str),
+        "$brain_pending_id",
+        outputs.brain_pending_ids.as_ref().and_then(|v| v.first()).map(String::as_str),
+    ) {
+        if !valid_deeplink_segment(&pid) {
+            return Err("brain.open 的 pending_id 不合法".into());
+        }
+        format!("lore-kb://pending/{pid}")
+    } else {
+        "lore-kb://".to_string()
+    };
+
+    outputs.url = Some(url.clone());
+    Ok(json!({ "ok": true, "readonly": true, "url": url }))
+}
+
+async fn exec_council_meeting(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let base = s.tasks.resolve_app_url("lc").await?;
+
+    let mut payload = args.as_object().cloned().unwrap_or_default();
+    let has_topic = payload.get("topic").is_some_and(|v| !v.is_null());
+    let purpose = payload
+        .get("purpose")
+        .or_else(|| payload.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if purpose.is_empty() && !has_topic {
+        return Err("council.meeting 缺少會議議題（purpose）".into());
+    }
+    payload.remove("title");
+    if !purpose.is_empty() {
+        payload.insert("purpose".into(), json!(purpose));
+    }
+
+    // L-Council requires 2..=4 experts. Provide sensible defaults when omitted so composed plans succeed.
+    let mut experts: Vec<Value> = payload
+        .get("experts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if experts.len() < 2 {
+        let defaults = [
+            json!({ "name": "方法審稿專家", "field": "研究方法與實驗設計" }),
+            json!({ "name": "領域專家", "field": "相關文獻與實務應用" }),
+        ];
+        for d in defaults {
+            if experts.len() >= 2 {
+                break;
+            }
+            experts.push(d);
+        }
+    }
+    experts.truncate(4);
+    payload.insert("experts".into(), Value::Array(experts));
+
+    // Expand `~/` in any optional content file paths (pure string prefix math, zero FS reads).
+    if let Some(arr) = payload.get_mut("contents").and_then(Value::as_array_mut) {
+        for item in arr {
+            if let Some(p) = item.get("path").and_then(Value::as_str).map(String::from) {
+                let resolved = substitute_str(Some(&p), "$folder_path", outputs.folder_path.as_deref()).unwrap_or(p);
+                item["path"] = json!(expand_tilde(&resolved));
+            }
+        }
+    }
+
+    let resp = http_client()
+        .post(format!("{base}/api/meetings"))
+        .json(&Value::Object(payload))
+        .send()
+        .await
+        .map_err(|e| format!("無法連到 L-Council：{e}"))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(response_error(status, &body, "L-Council 建立會議失敗"));
+    }
+
+    let mid = body
+        .pointer("/meeting/id")
+        .or_else(|| body.get("id"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    if let Some(id) = mid {
+        let url = format!("lore-lc://meeting/{id}");
+        outputs.council_meeting_id = Some(id);
+        outputs.url = Some(url);
+    }
+    Ok(body)
+}
+
+fn exec_council_open(args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    let url = if let Some(u) = args.get("url").and_then(Value::as_str).map(str::trim).filter(|u| !u.is_empty()) {
+        if !valid_deeplink_url(u, "lore-lc://") {
+            return Err("council.open 的網址必須以 lore-lc:// 開頭".into());
+        }
+        u.to_string()
+    } else if let Some(mid) = substitute_str(
+        args.get("meeting_id").and_then(Value::as_str),
+        "$council_meeting_id",
+        outputs.council_meeting_id.as_deref(),
+    ) {
+        if !valid_deeplink_segment(&mid) {
+            return Err("council.open 的 meeting_id 不合法".into());
+        }
+        format!("lore-lc://meeting/{mid}")
+    } else {
+        "lore-lc://".to_string()
+    };
+
+    outputs.url = Some(url.clone());
+    Ok(json!({ "ok": true, "readonly": true, "url": url }))
+}
+
+fn exec_control_open(args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {
+    // Reject any attempt to smuggle mutating settings payloads into `control.open`.
+    for forbidden in ["theme", "overrides", "tiers", "settings", "model", "mutate", "write"] {
+        if args.get(forbidden).is_some_and(|v| !v.is_null()) {
+            return Err("L-Control 僅提供唯讀開啟，不會靜默修改設定".into());
+        }
+    }
+    let url = normalize_control_url(args)?;
+    outputs.url = Some(url.clone());
+    Ok(json!({ "ok": true, "readonly": true, "url": url }))
 }
 
 async fn exec_shelf_move(s: &Shared, args: &Value, outputs: &mut TaskOutputs) -> Result<Value, String> {

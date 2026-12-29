@@ -1,4 +1,4 @@
-//! Hybrid structured JSON multi-step planner (Steps 2–3).
+//! Hybrid structured JSON multi-step planner across all 12 LoreForge apps (Steps 2–5).
 //!
 //! Uses `lore_llm::json::complete_json` on task `le-plan` (cloud-first `tier:balanced`, NEVER
 //! forcing or invoking a local LLM) with clean deterministic guardrails and fallback:
@@ -10,10 +10,12 @@
 //!   queries `GET /api/filing/tags` (and `GET /api/filing/inspect` only when redistributing),
 //!   proposes target folder + tags, persists an `awaiting_confirm` task, and lets confirm execute
 //!   deterministically with zero extra LLM calls.
-//! - Step 3 (Shelf -> Lab -> Chron loop): chains moved `folder_path` into L-Lab
-//!   `POST /api/studies/from-folder`, supports explicit user-authorized single-file inspection
-//!   via `POST /api/studies/{sid}/inspect-file` ONLY when the user names a specific file, and
-//!   chains into L-Chron for project/milestones.
+//! - Steps 3–5 (composable building blocks): chains Shelf's moved `folder_path` output into ANY of
+//!   L-Lab (`lab.from_folder`), L-Paper (`paper.from_folder`), L-Slide (`slide.from_folder`),
+//!   L-Course (`course.from_folder`), and L-Reader (`reader.import_folder`), plus L-Chron
+//!   (`chron.plan` / `chron.create_project` / `chron.add_milestone`), L-Brain (`brain.pending` /
+//!   `brain.open`), L-Council (`council.meeting` / `council.open`), and read-only L-Control
+//!   (`control.open` via `lore-ct://apps|ai|backup|look`).
 
 use std::time::Duration;
 
@@ -79,9 +81,19 @@ pub struct ParsedIntent {
     pub shelf_mode: Option<ShelfMode>,
     pub project_name: Option<String>,
     pub want_lab: bool,
+    pub want_paper: bool,
+    pub want_slide: bool,
+    pub want_course: bool,
+    pub want_reader: bool,
     pub want_chron: bool,
+    pub want_brain_pending: bool,
+    pub want_brain_open: bool,
+    pub want_council_meeting: bool,
+    pub want_council_open: bool,
+    pub want_control_open: Option<String>,
     pub inspect_file: Option<String>,
     pub milestones: Vec<String>,
+    pub goal_text: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -297,6 +309,7 @@ pub fn parse_intent(messages: &[Turn]) -> ParsedIntent {
     let combined = user_texts.join("\n");
     let lower = combined.to_lowercase();
     let mut intent = ParsedIntent::default();
+    intent.goal_text = user_texts.last().cloned().unwrap_or_default();
 
     let mentions_shelf = ["l-shelf", "shelf", "書架", "歸檔", "整理資料夾", "搬資料夾", "搬移", "downloads", "下載資料夾", "貼標籤", "加標籤"]
         .iter()
@@ -312,18 +325,88 @@ pub fn parse_intent(messages: &[Turn]) -> ParsedIntent {
         intent.apps.push("ls");
     }
 
-    intent.want_lab = ["l-lab", "lab", "實驗室", "建研究", "建立研究", "開一個研究", "開研究", "開實驗", "實驗設計", "設計實驗", "study", "from-folder", "inspect"]
+    intent.want_lab = ["l-lab", "lab", "實驗室", "建研究", "建立研究", "開一個研究", "開研究", "開實驗", "實驗設計", "設計實驗", "study", "lab.from_folder", "inspect"]
         .iter()
         .any(|k| lower.contains(k));
     if intent.want_lab {
         intent.apps.push("lb");
     }
 
-    intent.want_chron = ["l-chron", "chron", "時程", "里程碑", "排程", "專案進度", "建立專案", "建專案", "milestone", "schedule"]
+    intent.want_paper = ["l-paper", "papercomposer", "寫論文", "寫一篇論文", "改論文", "開論文", "論文寫作", "論文草稿", "做成論文", "建論文", "latex", "paper.from_folder"]
+        .iter()
+        .any(|k| lower.contains(k));
+    if intent.want_paper {
+        intent.apps.push("pc");
+    }
+
+    intent.want_slide = ["l-slide", "slidecomposer", "投影片", "簡報", "做成簡報", "做投影片", "做成投影片", "slides", "pptx", "slide.from_folder", "todeck"]
+        .iter()
+        .any(|k| lower.contains(k));
+    if intent.want_slide {
+        intent.apps.push("sc");
+    }
+
+    intent.want_course = ["l-course", "lorecourse", "製作成課程", "做成課程", "建立課程", "建課程", "開課程", "做成教材", "排課程", "變課程", "轉成課程", "上課用", "course.from_folder"]
+        .iter()
+        .any(|k| lower.contains(k));
+    if intent.want_course {
+        intent.apps.push("crs");
+    }
+
+    intent.want_reader = ["l-reader", "lorereader", "閱讀器", "閱讀庫", "匯入閱讀", "讀論文", "放進 reader", "加到 reader", "reader.import_folder"]
+        .iter()
+        .any(|k| lower.contains(k));
+    if intent.want_reader {
+        intent.apps.push("lr");
+    }
+
+    intent.want_chron = ["l-chron", "chron", "時程", "里程碑", "排程", "專案進度", "建立專案", "建專案", "milestone", "schedule", "chron.plan"]
         .iter()
         .any(|k| lower.contains(k));
     if intent.want_chron {
         intent.apps.push("ch");
+    }
+
+    intent.want_brain_pending = ["待審卡", "待審區", "建知識卡", "做成知識卡", "存到 l-brain", "送到 l-brain", "存進知識庫", "brain.pending"]
+        .iter()
+        .any(|k| lower.contains(k));
+    intent.want_brain_open = !intent.want_brain_pending
+        && ["打開 l-brain", "開 l-brain", "打開知識庫", "看知識庫", "brain.open", "lore-kb://"]
+            .iter()
+            .any(|k| lower.contains(k));
+    if intent.want_brain_pending || intent.want_brain_open {
+        intent.apps.push("kb");
+    }
+
+    intent.want_council_meeting = ["開會議", "開專家會議", "召開會議", "開一場會議", "專家討論", "開討論會", "開會討論", "l-council 討論", "council.meeting"]
+        .iter()
+        .any(|k| lower.contains(k));
+    intent.want_council_open = !intent.want_council_meeting
+        && ["打開 l-council", "開 l-council", "打開議會", "council.open", "lore-lc://"]
+            .iter()
+            .any(|k| lower.contains(k));
+    if intent.want_council_meeting || intent.want_council_open {
+        intent.apps.push("lc");
+    }
+
+    let mentions_control = ["l-control", "控制中心", "設定中心", "系統設定", "備份設定", "模型設定", "外觀設定", "control.open", "lore-ct://"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let asks_open_view = ["打開", "開", "看", "檢查", "查看", "前往", "open", "control.open", "lore-ct://"]
+        .iter()
+        .any(|k| lower.contains(k));
+    if mentions_control && asks_open_view {
+        let tab = if lower.contains("備份") || lower.contains("backup") {
+            "backup"
+        } else if lower.contains("模型") || lower.contains("ai") || lower.contains("引擎") || lower.contains("金鑰") {
+            "ai"
+        } else if lower.contains("外觀") || lower.contains("主題") || lower.contains("字型") || lower.contains("look") || lower.contains("theme") {
+            "look"
+        } else {
+            "apps"
+        };
+        intent.want_control_open = Some(tab.to_string());
+        intent.apps.push("ct");
     }
 
     for t in &user_texts {
@@ -344,7 +427,23 @@ pub fn parse_intent(messages: &[Turn]) -> ParsedIntent {
 /// Fast check: is this conversation turn clearly casual chat (no task/app/path cues)?
 pub fn looks_like_task(messages: &[Turn]) -> bool {
     let intent = parse_intent(messages);
-    intent.shelf_organize || intent.want_lab || (intent.want_chron && (intent.folder_path.is_some() || intent.apps.len() > 1 || messages.iter().any(|t| t.role == "user" && (t.text.contains("建立專案") || t.text.contains("建專案") || t.text.contains("里程碑")))))
+    intent.shelf_organize
+        || intent.want_lab
+        || intent.want_paper
+        || intent.want_slide
+        || intent.want_course
+        || intent.want_reader
+        || intent.want_brain_pending
+        || intent.want_brain_open
+        || intent.want_council_meeting
+        || intent.want_council_open
+        || intent.want_control_open.is_some()
+        || (intent.want_chron
+            && (intent.folder_path.is_some()
+                || intent.apps.len() > 1
+                || messages
+                    .iter()
+                    .any(|t| t.role == "user" && (t.text.contains("建立專案") || t.text.contains("建專案") || t.text.contains("里程碑")))))
 }
 
 fn sanitize_segment(raw: &str) -> String {
@@ -422,7 +521,7 @@ pub fn plan_schema() -> Value {
                     "type": "object",
                     "properties": {
                         "step_id": { "type": "string" },
-                        "app": { "type": "string", "enum": ["ls", "lb", "ch"] },
+                        "app": { "type": "string", "enum": ["ls", "lb", "pc", "sc", "crs", "lr", "ch", "kb", "lc", "ct"] },
                         "action": {
                             "type": "string",
                             "enum": [
@@ -430,8 +529,18 @@ pub fn plan_schema() -> Value {
                                 "shelf.tag",
                                 "lab.from_folder",
                                 "lab.inspect_file",
+                                "paper.from_folder",
+                                "slide.from_folder",
+                                "course.from_folder",
+                                "reader.import_folder",
+                                "chron.plan",
                                 "chron.create_project",
-                                "chron.add_milestone"
+                                "chron.add_milestone",
+                                "brain.pending",
+                                "brain.open",
+                                "council.meeting",
+                                "council.open",
+                                "control.open"
                             ]
                         },
                         "label": { "type": "string" },
@@ -477,8 +586,18 @@ fn planner_system_prompt(tags: Option<&ShelfTagsMeta>, inspect: Option<&ShelfIns
          2. 整理 L-Shelf 資料夾時，如果使用者還沒說明「整個資料夾直接搬還是重新分配」或「屬於什麼專案」，\
             回 kind=\"ask\"，ask 必須問：「整個資料夾直接搬，還是裡面的檔案要重新分配？這是什麼專案？」。\n\
          3. 絕不讀取檔案內容；lab.inspect_file 只能在使用者明確點名特定單一檔名時才加入，且 args.authorized=true。\n\
-         4. 步驟之間可用 \"$folder_path\"、\"$study_id\"、\"$chron_project_id\" 串接前一步輸出。\n\
-         5. 可用動作：ls/shelf.move, ls/shelf.tag, lb/lab.from_folder, lb/lab.inspect_file, ch/chron.create_project, ch/chron.add_milestone。\n\
+         4. 步驟之間可用 \"$folder_path\"（可串接至 lab/paper/slide/course/reader）、\"$study_id\"、\"$chron_project_id\"、\"$brain_pending_id\"、\"$council_meeting_id\" 串接前一步輸出。\n\
+         5. 可用積木動作（全 12 個 App 可自由組合）：\n\
+            - ls: shelf.move, shelf.tag（歸檔整理與貼標籤）\n\
+            - lb: lab.from_folder, lab.inspect_file（建立研究與點名檢視單一檔案）\n\
+            - pc: paper.from_folder（開啟 LaTeX 論文資料夾或匯入研究素材寫論文）\n\
+            - sc: slide.from_folder（從資料夾/論文建立或開啟投影片）\n\
+            - crs: course.from_folder（把資料夾內的 PDF 論文匯入製作成課程）\n\
+            - lr: reader.import_folder（把資料夾內的 PDF 論文匯入 L-Reader 閱讀庫）\n\
+            - ch: chron.plan（或 chron.create_project）, chron.add_milestone（建立專案與里程碑）\n\
+            - kb: brain.pending（送待審知識卡）, brain.open（唯讀開啟 lore-kb://）\n\
+            - lc: council.meeting（建立專家會議）, council.open（唯讀開啟 lore-lc://）\n\
+            - ct: control.open（唯讀深層連結 lore-ct://apps|ai|backup|look，絕不靜默修改任何設定）\n\
          6. L-Shelf 搬移規則：整包搬進「已存在」的專案資料夾 <matched_rel> 時，target 必須是 <matched_rel>/<來源資料夾名稱>（否則會 409 衝突）；重新分配個別檔案才用 target=<matched_rel>；全新專案資料夾用 Projects/<專案名>。\n\
          7. 語音別名：shuff=L-Shelf(ls)，排程/專案語境的 chrome=L-Chron(ch)。",
     );
@@ -519,6 +638,7 @@ fn planner_system_prompt(tags: Option<&ShelfTagsMeta>, inspect: Option<&ShelfIns
 /// Sanitize LLM-produced steps so security invariants always hold:
 /// - `lab.inspect_file` is dropped unless the user explicitly named that file, and `authorized` is
 ///   forced to match the explicit user-named file only.
+/// - `ct` (L-Control) only permits strictly read-only `control.open` deep links (`lore-ct://apps|ai|backup|look`).
 fn sanitize_steps(raw: Vec<LlmStep>, intent: &ParsedIntent) -> Vec<TaskStep> {
     let mut out = Vec::new();
     for (i, st) in raw.into_iter().enumerate() {
@@ -532,6 +652,15 @@ fn sanitize_steps(raw: Vec<LlmStep>, intent: &ParsedIntent) -> Vec<TaskStep> {
                 args["path"] = json!(allowed_file);
             }
             args["authorized"] = json!(true);
+        }
+        if st.app == "ct" {
+            if st.action != "control.open" {
+                continue;
+            }
+            let Ok(clean_url) = crate::tasks::normalize_control_url(&args) else {
+                continue;
+            };
+            args = json!({ "url": clean_url });
         }
         out.push(TaskStep {
             step_id: if st.step_id.trim().is_empty() { format!("s{}", i + 1) } else { st.step_id },
@@ -549,7 +678,19 @@ fn sanitize_steps(raw: Vec<LlmStep>, intent: &ParsedIntent) -> Vec<TaskStep> {
 
 /// Build a clean deterministic fallback plan when no cloud model is configured (or as baseline).
 fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: Option<&ShelfInspectMeta>) -> PlanResponse {
-    if !intent.shelf_organize && !intent.want_lab && !intent.want_chron {
+    let any_intent = intent.shelf_organize
+        || intent.want_lab
+        || intent.want_paper
+        || intent.want_slide
+        || intent.want_course
+        || intent.want_reader
+        || intent.want_chron
+        || intent.want_brain_pending
+        || intent.want_brain_open
+        || intent.want_council_meeting
+        || intent.want_council_open
+        || intent.want_control_open.is_some();
+    if !any_intent {
         return PlanResponse { kind: PlanKind::Chat, say: String::new(), ask: None, steps: None, task: None };
     }
 
@@ -564,7 +705,11 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
         return PlanResponse { kind: PlanKind::Ask, say: ask.clone(), ask: Some(ask), steps: None, task: None };
     }
 
-    let proj = intent.project_name.clone().unwrap_or_else(|| "ResearchProject".into());
+    let proj = intent
+        .project_name
+        .clone()
+        .or_else(|| intent.folder_path.as_deref().and_then(path_basename))
+        .unwrap_or_else(|| "ResearchProject".into());
     let seg = sanitize_segment(&proj);
     let mut steps: Vec<TaskStep> = Vec::new();
     let mut step_idx = 1usize;
@@ -644,12 +789,13 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
         step_idx += 1;
     }
 
+    let folder_arg = if intent.shelf_organize {
+        "$folder_path".to_string()
+    } else {
+        intent.folder_path.clone().unwrap_or_else(|| "~/Downloads".to_string())
+    };
+
     if intent.want_lab {
-        let folder_arg = if intent.shelf_organize {
-            "$folder_path".to_string()
-        } else {
-            intent.folder_path.clone().unwrap_or_else(|| "$folder_path".to_string())
-        };
         steps.push(TaskStep {
             step_id: format!("s{step_idx}"),
             app: "lb".into(),
@@ -677,6 +823,62 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
         }
     }
 
+    if intent.want_paper {
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "pc".into(),
+            action: "paper.from_folder".into(),
+            label: format!("L-Paper 匯入或開啟〈{proj}〉論文資料夾"),
+            args: json!({ "folder_path": folder_arg, "title": proj }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
+    if intent.want_slide {
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "sc".into(),
+            action: "slide.from_folder".into(),
+            label: format!("L-Slide 建立或開啟〈{proj}〉投影片"),
+            args: json!({ "folder_path": folder_arg, "name": proj }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
+    if intent.want_course {
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "crs".into(),
+            action: "course.from_folder".into(),
+            label: format!("L-Course 從資料夾建立〈{proj}〉課程"),
+            args: json!({ "folder_path": folder_arg, "topic": proj }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
+    if intent.want_reader {
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "lr".into(),
+            action: "reader.import_folder".into(),
+            label: format!("L-Reader 批次匯入〈{proj}〉資料夾 PDF"),
+            args: json!({ "folder_path": folder_arg }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
     if intent.want_chron {
         steps.push(TaskStep {
             step_id: format!("s{step_idx}"),
@@ -688,6 +890,84 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
                 "tags": suggested_tags,
                 "milestones": if intent.milestones.is_empty() { vec!["資料整理完成", "基線實驗"] } else { intent.milestones.iter().map(String::as_str).collect() }
             }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
+    if intent.want_brain_pending {
+        let summary = if intent.goal_text.is_empty() { proj.clone() } else { intent.goal_text.clone() };
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "kb".into(),
+            action: "brain.pending".into(),
+            label: format!("L-Brain 送入待審卡片〈{proj}〉"),
+            args: json!({
+                "cards": [{ "title": proj, "summary": summary, "tags": suggested_tags, "source": "LoreEcho" }]
+            }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    } else if intent.want_brain_open {
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "kb".into(),
+            action: "brain.open".into(),
+            label: "打開 L-Brain 知識庫".into(),
+            args: json!({ "url": "lore-kb://" }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
+    if intent.want_council_meeting {
+        let purpose = if intent.goal_text.is_empty() { format!("討論 {proj}") } else { intent.goal_text.clone() };
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "lc".into(),
+            action: "council.meeting".into(),
+            label: format!("L-Council 建立〈{proj}〉專家會議"),
+            args: json!({
+                "scene": "talk",
+                "purpose": purpose,
+                "experts": [
+                    { "name": "方法審稿專家", "field": "研究方法與實驗設計" },
+                    { "name": "領域專家", "field": proj }
+                ]
+            }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    } else if intent.want_council_open {
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "lc".into(),
+            action: "council.open".into(),
+            label: "打開 L-Council 專家議會".into(),
+            args: json!({ "url": "lore-lc://" }),
+            status: StepStatus::AwaitingConfirm,
+            result: None,
+            error: None,
+        });
+        step_idx += 1;
+    }
+
+    if let Some(tab) = &intent.want_control_open {
+        let url = format!("lore-ct://{tab}");
+        steps.push(TaskStep {
+            step_id: format!("s{step_idx}"),
+            app: "ct".into(),
+            action: "control.open".into(),
+            label: format!("唯讀開啟 L-Control（{tab}）"),
+            args: json!({ "url": url }),
             status: StepStatus::AwaitingConfirm,
             result: None,
             error: None,
@@ -846,5 +1126,28 @@ mod tests {
         assert!(!looks_like_task(&[u("什麼是注意力機制？")]));
         assert!(looks_like_task(&[u("幫我把 ~/Downloads/gait_raw 整理到 shuff")]));
         assert!(looks_like_task(&[u("幫我在 L-Lab 建立研究並在 chrome 排里程碑")]));
+        assert!(looks_like_task(&[u("把下載資料夾整理一下，我要寫論文")]));
+        assert!(looks_like_task(&[u("幫我把下載資料夾整理做成投影片")]));
+        assert!(looks_like_task(&[u("我下載了一些論文，幫我製作成課程")]));
+        assert!(looks_like_task(&[u("幫我把資料夾裡的 PDF 匯入 L-Reader")]));
+        assert!(looks_like_task(&[u("幫我打開 L-Control 看備份設定")]));
+    }
+
+    #[test]
+    fn intent_distinguishes_paper_slide_course_reader_and_control() {
+        let p = parse_intent(&[u("把下載資料夾整理一下，我要寫論文")]);
+        assert!(p.shelf_organize && p.want_paper && !p.want_course && !p.want_reader);
+
+        let c = parse_intent(&[u("我下載了一些論文，幫我製作成課程")]);
+        assert!(c.want_course && !c.want_paper && !c.want_slide);
+
+        let s = parse_intent(&[u("幫我把 ~/Downloads/deck 整理做成投影片")]);
+        assert!(s.shelf_organize && s.want_slide && !s.want_paper);
+
+        let r = parse_intent(&[u("幫我把 ~/Downloads/pdfs 整理並匯入 L-Reader 閱讀")]);
+        assert!(r.shelf_organize && r.want_reader && !r.want_paper);
+
+        let ct = parse_intent(&[u("打開 L-Control 看備份設定")]);
+        assert_eq!(ct.want_control_open.as_deref(), Some("backup"));
     }
 }
