@@ -225,6 +225,7 @@ impl Host for SlideHost {
 #[derive(Debug, Deserialize)]
 pub struct DeckFromFolderReq {
     /// Local folder or `.pptx` file path (supports `~/...`).
+    #[serde(alias = "folder", alias = "path")]
     pub folder_path: String,
     /// Optional deck name override (for import or create).
     #[serde(default)]
@@ -250,6 +251,26 @@ pub struct DeckFromFolderReq {
     /// Optional L-Chron project id (`research` param for todeck job).
     #[serde(default)]
     pub research: Option<String>,
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn deck_url(name: &str) -> String {
+    format!("lore-sc://deck/{}", percent_encode(name))
+}
+
+fn job_url(id: &str) -> String {
+    format!("lore-sc://job/{}", percent_encode(id))
 }
 
 fn expand_local_path(raw: &str) -> Result<PathBuf, (StatusCode, String)> {
@@ -345,7 +366,7 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
                     "action": "imported_pptx",
                     "name": deck_name,
                     "source_path": pptx,
-                    "url": format!("lore-sc://deck/{deck_name}"),
+                    "url": deck_url(&deck_name),
                 }))
                 .into_response(),
                 Err(e) => crate::ApiError::from(e).into_response(),
@@ -360,7 +381,7 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
                 "action": "opened_pptx",
                 "name": deck_name,
                 "source_path": pptx,
-                "url": format!("lore-sc://deck/{deck_name}"),
+                "url": deck_url(&deck_name),
             }))
             .into_response(),
             Ok(Err(e)) => crate::ApiError::from(e).into_response(),
@@ -395,7 +416,7 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
                 let mut v = crate::todeck::view_with_id(&s, &job);
                 v["action"] = json!("todeck_job");
                 v["source_path"] = json!(path);
-                v["url"] = json!(format!("lore-sc://todeck/{}", job.id));
+                v["url"] = json!(job_url(&job.id));
                 (StatusCode::CREATED, Json(v)).into_response()
             }
             Err(r) => r,
@@ -428,7 +449,7 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
                 "action": "created_deck",
                 "name": deck_name,
                 "source_path": path,
-                "url": format!("lore-sc://deck/{deck_name}"),
+                "url": deck_url(&deck_name),
             }))
             .into_response(),
             Err(e) => crate::ApiError::from(e).into_response(),
@@ -467,5 +488,14 @@ mod tests {
         std::fs::write(d.path().join("b.pptx"), b"b").unwrap();
         std::fs::write(d.path().join("a.pptx"), b"a").unwrap();
         assert_eq!(first_pptx_in(d.path()).unwrap().file_name().unwrap(), "a.pptx");
+    }
+
+    #[test]
+    fn deep_link_urls_percent_encode_and_use_job_host() {
+        assert_eq!(deck_url("週報 01"), "lore-sc://deck/%E9%80%B1%E5%A0%B1%2001");
+        assert_eq!(job_url("abc-123"), "lore-sc://job/abc-123");
+        let a: DeckFromFolderReq = serde_json::from_value(json!({ "folder": "/tmp/x" })).unwrap();
+        let b: DeckFromFolderReq = serde_json::from_value(json!({ "path": "/tmp/y" })).unwrap();
+        assert_eq!((a.folder_path.as_str(), b.folder_path.as_str()), ("/tmp/x", "/tmp/y"));
     }
 }

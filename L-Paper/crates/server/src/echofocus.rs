@@ -659,6 +659,7 @@ impl Host for PaperHost {
 #[derive(Debug, Deserialize)]
 pub struct PaperFromFolderReq {
     /// Local folder (or file) path on disk (supports `~/...`).
+    #[serde(alias = "folder", alias = "path")]
     pub folder_path: String,
     /// Optional target paper name (reuses existing paper if found, otherwise creates new).
     #[serde(default)]
@@ -675,6 +676,22 @@ pub struct PaperFromFolderReq {
     /// Optional note text saved into `notes/` (checked via `guard.rs` + global notation).
     #[serde(default)]
     pub note: Option<String>,
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn paper_open_url(dir: &Path) -> String {
+    format!("lore-pc://open?path={}", percent_encode(&dir.to_string_lossy()))
 }
 
 fn expand_local_path(raw: &str) -> Result<PathBuf, (StatusCode, String)> {
@@ -763,7 +780,7 @@ async fn paper_from_folder(
                     "source_path": path,
                     "records_added": [],
                     "skipped": [],
-                    "url": format!("lore-pc://paper/{id}"),
+                    "url": paper_open_url(&path),
                 }))
                 .into_response(),
                 Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -908,7 +925,7 @@ async fn paper_from_folder(
         "records_added": records_added,
         "skipped": skipped,
         "note_id": note_id,
-        "url": format!("lore-pc://paper/{target_name}"),
+        "url": paper_open_url(&target_dir),
     }))
     .into_response()
 }
@@ -1197,7 +1214,8 @@ mod tests {
         let new_paper = v["paper"].as_str().unwrap().to_string();
         assert_eq!(v["records_added"].as_array().unwrap().len(), 2);
         assert!(v["note_id"].as_str().is_some());
-        assert_eq!(v["url"], format!("lore-pc://paper/{new_paper}"));
+        assert_eq!(v["url"], paper_open_url(&ws.join("papers").join(&new_paper)));
+        assert!(v["url"].as_str().unwrap().starts_with("lore-pc://open?path="));
         let sess = pc_core::draft::session::Session::load(&ws.join("papers").join(&new_paper)).unwrap();
         assert_eq!(sess.records.len(), 2);
 
@@ -1245,7 +1263,14 @@ mod tests {
         assert_eq!(v["action"], "opened_latex");
         assert_eq!(v["paper"], "demo");
         assert_eq!(v["created"], false);
+        assert_eq!(v["url"], paper_open_url(&ws.join("papers/demo").canonicalize().unwrap()));
         assert_eq!(std::fs::read_to_string(ws.join("papers/demo/notation.tex")).unwrap(), notation_tex);
+
+        // Verify `folder` / `path` serde aliases work too.
+        let alias_req: PaperFromFolderReq = serde_json::from_value(json!({ "folder": "/tmp/a" })).unwrap();
+        assert_eq!(alias_req.folder_path, "/tmp/a");
+        let alias_req2: PaperFromFolderReq = serde_json::from_value(json!({ "path": "/tmp/b" })).unwrap();
+        assert_eq!(alias_req2.folder_path, "/tmp/b");
 
         // 4. Missing folder -> 400 error.
         let (code, _) = resp_json(

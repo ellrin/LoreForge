@@ -156,19 +156,20 @@ async fn echofocus_deck_from_folder_dispatch() {
     let opened_name = opened["name"].as_str().unwrap().to_string();
     assert_eq!(opened["url"], format!("lore-sc://deck/{opened_name}"));
 
-    // 2. Folder containing a .pptx with mode="import" -> imports into workspace decks.
+    // 2. Folder containing a .pptx with mode="import" -> imports into workspace decks (percent-encoded URL).
     let (st, imported) = call(
         &app,
         "POST",
         "/api/decks/from-folder",
-        Some(json!({ "folder_path": pptx_dir, "mode": "import", "name": "imported-weekly", "style": "test" })),
+        Some(json!({ "folder": pptx_dir, "mode": "import", "name": "weekly 週報", "style": "test" })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{imported}");
     assert_eq!(imported["action"], "imported_pptx");
-    assert_eq!(imported["name"], "imported-weekly");
+    assert_eq!(imported["name"], "weekly 週報");
+    assert_eq!(imported["url"], "lore-sc://deck/weekly%20%E9%80%B1%E5%A0%B1");
 
-    // 3. LaTeX paper folder -> creates native todeck job (201 Created).
+    // 3. LaTeX paper folder -> creates native todeck job (201 Created, lore-sc://job/<id>).
     let paper_dir = shelf.path().join("my-paper");
     std::fs::create_dir_all(&paper_dir).unwrap();
     std::fs::write(
@@ -180,14 +181,15 @@ async fn echofocus_deck_from_folder_dispatch() {
         &app,
         "POST",
         "/api/decks/from-folder",
-        Some(json!({ "folder_path": paper_dir, "style": "test" })),
+        Some(json!({ "path": paper_dir, "style": "test" })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{job}");
     assert_eq!(job["action"], "todeck_job");
-    assert!(job["job"].as_str().is_some_and(|s| !s.is_empty()));
-    // Stop the background job cleanly so it never lingers.
     let jid = job["job"].as_str().unwrap();
+    assert!(!jid.is_empty());
+    assert_eq!(job["url"], format!("lore-sc://job/{jid}"));
+    // Stop the background job cleanly so it never lingers.
     let _ = call(&app, "POST", &format!("/api/todeck/jobs/{jid}/stop"), Some(json!({}))).await;
 
     // 4. Empty folder without mode="create" -> 422 refusal; with mode="create" -> creates blank deck.
