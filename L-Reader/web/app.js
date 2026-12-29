@@ -345,13 +345,45 @@ async function drawThumb(frame) {
 /** 貼上路徑: a small form (the browser has no real file path). */
 async function pathDialog() {
   let inp;
-  await LoreShell.form({
+  const choice = await LoreShell.form({
     title: "貼上路徑",
     build: (body) => { inp = h("input", { class: "np-input", placeholder: "PDF 的完整路徑", "aria-label": "PDF 路徑", autocomplete: "off" }); body.append(inp); },
-    actions: [{ label: "加入", primary: true, run: async () => {
-      const path = inp.value.trim();
-      if (!path) return false;
-      try { const r = await api("/api/papers/import", { body: { path } }); go(r.paper.sha256, 1); } catch (x) { fail(x); return false; }
+    actions: [
+      { id: "folder", label: "匯入資料夾…" },
+      { label: "加入", primary: true, run: async () => {
+        const path = inp.value.trim();
+        if (!path) return false;
+        try { const r = await api("/api/papers/import", { body: { path } }); go(r.paper.sha256, 1); } catch (x) { fail(x); return false; }
+      } },
+    ],
+  });
+  if (choice === "folder") return importFolderDialog();
+}
+
+/** 匯入資料夾: compact form for POST /api/papers/import-folder (100% standalone, zero AI). */
+async function importFolderDialog() {
+  let inp, rec;
+  await LoreShell.form({
+    title: "匯入資料夾",
+    build: (body) => {
+      inp = h("input", { class: "np-input", placeholder: "資料夾完整路徑（例：~/Downloads/papers）", "aria-label": "資料夾路徑", autocomplete: "off" });
+      rec = h("input", { type: "checkbox", checked: true });
+      body.append(
+        inp,
+        h("label", { style: "display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;color:var(--muted)" }, rec, "包含子資料夾"),
+      );
+    },
+    actions: [{ label: "匯入", primary: true, run: async () => {
+      const folder = inp.value.trim();
+      if (!folder) return false;
+      try {
+        const r = await api("/api/papers/import-folder", { body: { folder, recursive: rec.checked } });
+        const skipNote = r.skipped?.length ? `，略過 ${r.skipped.length} 個` : "";
+        toast(`已匯入 ${r.imported} 篇（新增 ${r.created} 篇${skipNote}）`);
+        const first = r.papers?.[0]?.paper;
+        if (first?.sha256) go(first.sha256, 1);
+        else if (!S.sha) showHome();
+      } catch (x) { fail(x); return false; }
     } }],
   });
 }
@@ -2773,7 +2805,6 @@ function chatPane() {
     h("button", { type: "button", "aria-pressed": S.chatScope !== "para" ? "true" : "false", onclick: () => { S.chatScope = "all"; renderSide(); } }, "全部"),
     h("button", { type: "button", "aria-pressed": S.chatScope === "para" ? "true" : "false", disabled: !cur, title: cur ? `p.${cur.page} ${cur.text.slice(0, 40)}…` : "先在「段落」選一段", onclick: () => { S.chatScope = "para"; renderSide(); } }, cur ? `這段（p.${cur.page}）` : "這段"));
   const head = h("div", { class: "pane-head" }, scope, h("span", { style: "flex:1" }),
-    h("button", { type: "button", class: "btn small", id: "actInvokeEcho", title: "開啟 L-Echo 討論這篇論文", onclick: () => invokeEcho("ask") }, h("span", { "data-icon": "spark" }), "問 Echo"),
     S.chat.length ? h("button", { class: "ico small", "aria-label": "清除全部對話", "data-icon": "trash", onclick: async () => { try { await api(`/api/papers/${S.sha}/chat`, { method: "DELETE" }); S.chat = []; renderSide(); } catch (e) { fail(e); } } }) : null);
   const shown = S.chatScope === "para" && cur ? S.chat.filter((m) => m.paragraph === cur.id) : S.chat;
   const msgs = shown.map((m) => h("div", { class: `msg ${m.role}` },
@@ -3169,6 +3200,7 @@ function mountShell() {
       recent: recentPapers,
       actions: [
         { icon: "upload", label: "加入 PDF…", run: () => $("#openFile").click() },
+        { icon: "folder", label: "匯入資料夾…", run: () => importFolderDialog() },
         { icon: "external", label: "新增視窗", kbd: "⌘N", run: () => openInNewWindow(null) },
         { icon: "layers", label: "合併 PDF…", run: () => mergeDialog().catch(fail) },
         { icon: "pen", label: "改標題…", run: () => { if (S.paper) renameDialog(S.paper); } },
@@ -3178,7 +3210,18 @@ function mountShell() {
     },
     status: { onClick: () => saveNotes(statusAnchor()) },
     primary: [{ id: "actFind", icon: "search", label: "搜尋 ⌘F", run: openFind }],
-    ai: { id: "actAsk", icon: "spark", label: "問答紀錄", run: () => setTab("chat") },
+    ai: {
+      id: "actAsk",
+      icon: "spark",
+      label: "AI",
+      menu: () => [
+        { icon: "spark", label: "請 L-Echo 討論這篇", run: () => invokeEcho("ask") },
+        { icon: "languages", label: "請 L-Echo 翻譯這頁", run: () => invokeEcho("translate") },
+        { icon: "book", label: "請 L-Echo 摘要這頁", run: () => invokeEcho("summary") },
+        "-",
+        { icon: "chat", label: "檢視問答紀錄", run: () => setTab("chat") },
+      ],
+    },
     notation: () => openNotation(),
     export: [
       { icon: "save", label: "另存新檔（含筆記）…", run: () => saveNotes(null, { ask: false }) },

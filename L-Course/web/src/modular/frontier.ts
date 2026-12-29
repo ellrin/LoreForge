@@ -50,6 +50,16 @@ export const previewReference = (reference: string) => api<Preview>("/api/fronti
 export const previewPdf = (file: File) => api<Preview>(`/api/frontier/pdf?name=${encodeURIComponent(file.name)}`, "POST", file);
 export const addPapers = (body: { paper?: Paper; topic?: string; papers?: Paper[]; mode?: "quick" | "full"; districtId?: string }) =>
   api<{ stations: Paper[]; ripe: string[] }>("/api/frontier/add", "POST", body);
+export interface FolderImportResult {
+  ok: boolean;
+  folder: string;
+  topic: string;
+  place: { districtId: string; title: string };
+  imported: number;
+  skipped: Array<{ file: string; error: string }>;
+}
+export const importFolderPapers = (body: { folder: string; topic?: string; mode?: "quick" | "full"; recursive?: boolean; districtId?: string }) =>
+  api<FolderImportResult>("/api/courses/from-folder", "POST", body);
 export const openStation = (id: string) => api<Opened>(`/api/frontier/${encodeURIComponent(id)}/open`, "POST", {});
 
 /** What someone pastes outside a text field when they mean a paper. */

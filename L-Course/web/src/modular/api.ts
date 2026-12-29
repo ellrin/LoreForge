@@ -32,3 +32,15 @@ export async function openLink(link: string): Promise<void> {
   if (/^https?:/.test(link)) { window.open(link, "_blank", "noopener"); return; }
   await api("/api/lore/open", "POST", { link });
 }
+
+/** Explicitly invoke L-Echo via the shared LoreShell.focus.invoke / LoreFocus.invoke contract. */
+export async function invokeEcho(opts: { function?: string; prompt?: string; launch?: boolean } = {}): Promise<boolean> {
+  const w = window as unknown as {
+    LoreShell?: { focus?: { invoke?: (o?: object) => Promise<{ ok?: boolean }> } };
+    LoreFocus?: { invoke?: (o?: object) => Promise<{ ok?: boolean }> };
+  };
+  const fn = w.LoreShell?.focus?.invoke ?? w.LoreFocus?.invoke;
+  if (!fn) return false;
+  const res = await fn({ launch: true, ...opts });
+  return Boolean(res?.ok);
+}

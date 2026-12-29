@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, messageOf, openLink } from "./api";
-import { actName, addPapers, byline, previewPdf, previewReference, type Paper, type Preview, type Syllabus } from "./frontier";
+import { actName, addPapers, byline, importFolderPapers, previewPdf, previewReference, type Paper, type Preview, type Syllabus } from "./frontier";
 
 interface Props {
   /** Prefilled by a paste or a dropped file; looked up at once. */
@@ -24,6 +24,11 @@ export function AddModal({ start, onAdded, onCourse, onTemplate, onClose }: Prop
   const [picked, setPicked] = useState<string[]>([]);
   const [draft, setDraft] = useState<{ syllabus: Syllabus; searchWords: string[] } | null>(null);
   const [query, setQuery] = useState("");
+  const [folderMode, setFolderMode] = useState(false);
+  const [folderPath, setFolderPath] = useState("");
+  const [folderTopic, setFolderTopic] = useState("");
+  const [folderPack, setFolderPack] = useState<"full" | "quick">("full");
+  const [folderRecursive, setFolderRecursive] = useState(true);
   const pdf = useRef<HTMLInputElement | null>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -50,6 +55,17 @@ export function AddModal({ start, onAdded, onCourse, onTemplate, onClose }: Prop
     await addPapers(body);
     onAdded(found!.place.districtId, found!.place.title);
   });
+  const importFolder = () => run("正在匯入資料夾論文", async () => {
+    const folder = folderPath.trim();
+    if (!folder) return;
+    const r = await importFolderPapers({
+      folder,
+      topic: folderTopic.trim() || undefined,
+      mode: folderPack,
+      recursive: folderRecursive,
+    });
+    if (alive.current) onAdded(r.place.districtId, r.place.title);
+  });
   const plan = () => run("正在排大綱，大約一分鐘", async () => {
     const r = await api<{ syllabus: Syllabus; searchWords: string[] }>("/api/curriculum/draft", "POST", { field: text, papers: reviews!.filter((p) => picked.includes(p.id)) });
     if (alive.current) setDraft(r);
@@ -63,7 +79,7 @@ export function AddModal({ start, onAdded, onCourse, onTemplate, onClose }: Prop
     await openLink(r.link);
   });
 
-  const heading = draft ? draft.syllabus.title : reviews ? "選 1 到 3 篇回顧論文" : "新增";
+  const heading = draft ? draft.syllabus.title : reviews ? "選 1 到 3 篇回顧論文" : folderMode ? "從資料夾匯入論文" : "新增";
   return (
     <>
       <div className="panel-scrim" onClick={onClose} aria-hidden="true" />
@@ -91,6 +107,23 @@ export function AddModal({ start, onAdded, onCourse, onTemplate, onClose }: Prop
               );
             })}
           </ul>
+        ) : folderMode ? (
+          <form className="folder-import-form" onSubmit={(e) => { e.preventDefault(); if (folderPath.trim() && busy === null) void importFolder(); }}>
+            <input type="text" className="text-input" value={folderPath} autoFocus placeholder="資料夾完整路徑（例：~/Downloads/papers）" aria-label="資料夾路徑"
+              onChange={(e) => setFolderPath(e.target.value)} />
+            <input type="text" className="text-input" value={folderTopic} placeholder="主題名稱（可留空，預設使用資料夾名稱）" aria-label="主題名稱"
+              onChange={(e) => setFolderTopic(e.target.value)} />
+            <div className="folder-import-opts">
+              <div className="folder-mode-seg" role="group" aria-label="排課方式">
+                <button type="button" className={folderPack === "full" ? "sub-pill active" : "sub-pill"} aria-pressed={folderPack === "full"} onClick={() => setFolderPack("full")}>一篇一站</button>
+                <button type="button" className={folderPack === "quick" ? "sub-pill active" : "sub-pill"} aria-pressed={folderPack === "quick"} onClick={() => setFolderPack("quick")}>一課看懂</button>
+              </div>
+              <label className="folder-check">
+                <input type="checkbox" checked={folderRecursive} onChange={(e) => setFolderRecursive(e.target.checked)} />
+                包含子資料夾
+              </label>
+            </div>
+          </form>
         ) : (
           <>
             <form className="add-row" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void look(text.trim()); }}>
@@ -134,6 +167,11 @@ export function AddModal({ start, onAdded, onCourse, onTemplate, onClose }: Prop
               <button type="button" className="secondary-btn" disabled={busy !== null} onClick={() => setReviews(null)}>← 回去</button>
               <button type="button" className="primary-btn" disabled={busy !== null || picked.length === 0} onClick={() => void plan()}>排出大綱</button>
             </>
+          ) : folderMode ? (
+            <>
+              <button type="button" className="secondary-btn" disabled={busy !== null} onClick={() => { setError(null); setFolderMode(false); }}>← 回去</button>
+              <button type="button" className="primary-btn" disabled={busy !== null || !folderPath.trim()} onClick={() => void importFolder()}>匯入資料夾</button>
+            </>
           ) : found?.kind === "paper" ? (
             <button type="button" className="primary-btn" disabled={busy !== null} onClick={() => void add({ paper: found.paper, districtId: found.place.districtId })}>{found.already ? "放回街上" : "加入"}</button>
           ) : found?.kind === "topic" ? (() => {
@@ -146,7 +184,12 @@ export function AddModal({ start, onAdded, onCourse, onTemplate, onClose }: Prop
                 <button type="button" className="primary-btn" disabled={off} onClick={() => void add({ topic: found.topic, papers, mode: "quick" })}>一課看懂</button>
               </>
             );
-          })() : onTemplate && <button type="button" className="secondary-btn" onClick={onTemplate}>從範本建立特區</button>}
+          })() : (
+            <>
+              <button type="button" className="secondary-btn" disabled={busy !== null} onClick={() => { setError(null); setFolderMode(true); }}>從資料夾匯入</button>
+              {onTemplate && <button type="button" className="secondary-btn" onClick={onTemplate}>從範本建立特區</button>}
+            </>
+          )}
         </div>
       </section>
     </>

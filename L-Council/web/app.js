@@ -339,6 +339,10 @@
       for (const w of [...S.warnings, ...prepLines]) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
       if (!list.children.length) list.append(el("div", "empty", "還沒有記錄"));
     } else if (open === "refs") {
+      const shareBtn = el("button", "btn", "分享檔案…");
+      shareBtn.type = "button";
+      shareBtn.title = "從本機選擇檔案分享給全場席位";
+      shareBtn.onclick = () => shareFileFlow();
       const bibA = el("a", "btn", "匯出 Zotero (.bib)");
       bibA.href = refsUrl(S.meeting.id);
       bibA.download = "";
@@ -350,7 +354,7 @@
         if (!bib.trim()) { LoreShell.toast("目前還沒有可匯出的文獻"); return; }
         navigator.clipboard?.writeText(bib).then(() => LoreShell.toast("已複製 BibTeX（可在 Zotero 用「從剪貼簿匯入」）"), () => LoreShell.toast("複製失敗", { err: true }));
       };
-      head.append(copyBtn, bibA);
+      head.append(shareBtn, copyBtn, bibA);
       if (!refsData) {
         list.append(el("div", "empty", "正在整理文獻…"));
       } else if (!(refsData.references || []).length) {
