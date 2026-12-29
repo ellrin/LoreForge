@@ -204,6 +204,19 @@ mod tests {
     }
 
     #[test]
+    fn plan_task_is_cloud_first_with_label_and_json() {
+        let t = Llm::task_table(None).unwrap();
+        let plan = &t.task[crate::planner::TASK_PLAN];
+        assert!(plan.label.as_deref().is_some_and(|l| !l.trim().is_empty()));
+        assert_eq!(plan.default, "tier:balanced");
+        assert_eq!(plan.fallback.as_deref(), Some("tier:fallback-balanced"));
+        assert_eq!(plan.class, Some(lore_llm::TaskClass::Tidy));
+        assert_eq!(plan.offline, Some(false));
+        assert!(plan.needs.json);
+        assert!(plan.agy);
+    }
+
+    #[test]
     fn fixing_a_card_is_claude_haiku_with_the_web_and_never_local() {
         let t = Llm::task_table(None).unwrap();
         let fix = &t.task[crate::fix::TASK_FIX];

@@ -626,3 +626,135 @@ async fn app_turn_carries_short_cross_app_memory_when_switching_apps() {
     assert!(sys.contains("L-Reader（A Paper）"), "{sys}");
     assert!(sys.contains("可以先刪掉開頭的鋪陳"));
 }
+
+#[tokio::test]
+async fn invoke_updates_focus_seats_into_room_emits_desktop_event_and_pushes_sse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../private-example/LoreEcho"),
+        &root.join("private-example/LoreEcho"),
+    );
+    std::fs::create_dir_all(root.join("private")).unwrap();
+
+    let events_seen: Arc<Mutex<Vec<le_server::DesktopEvent>>> = Arc::default();
+    let ev_sink = events_seen.clone();
+    let hook: le_server::DesktopHook = Arc::new(move |ev| ev_sink.lock().unwrap().push(ev));
+    let shared = AppState::new(lore_home::Home::at(&root), root.join("web"), Llm::none(), Some(hook));
+    shared.focus.with_link(Link {
+        brief: Arc::new(|_, _| Err((500, "unused".into()))),
+        turn: Arc::new(|_, _| Ok(())),
+        act: Arc::new(|_, _| Ok(())),
+        alive: Arc::new(|_| true),
+    });
+
+    // Place window initially over `clear` so invoke must seat it into `room`.
+    shared
+        .save_window(&le_server::store::WindowPatch {
+            x: Some(700.0 + 620.0 - 64.0),
+            y: Some(180.0 + 620.0 - 64.0),
+            expanded: Some(false),
+            w: Some(620.0),
+            h: Some(620.0),
+        })
+        .unwrap();
+
+    let app = le_server::router_isolated(shared.clone());
+    // Subscribe to SSE before invoking.
+    let sse_res = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/focus/events").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sse_res.status(), StatusCode::OK);
+    let mut sse_body = sse_res.into_body();
+
+    let invoke_payload = json!({
+        "app": "ch",
+        "port": 7888,
+        "name": "L-Chron",
+        "doc": "p_gait",
+        "title": "Gait Study",
+        "state": { "view": "overview" },
+        "functions": [
+            { "id": "discuss", "label": "討論排程", "kind": "talk", "typed": true }
+        ],
+        "function": "discuss",
+        "prompt": "幫我排這個專案的里程碑",
+        "clear": { "x": 0.0, "y": 0.0, "w": 1000.0, "h": 800.0 },
+        "room": { "x": 1000.0, "y": 0.0, "w": 340.0, "h": 800.0 }
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/invoke")
+        .header("content-type", "application/json")
+        .body(Body::from(invoke_payload.to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["ok"], true);
+    let seq = body["seq"].as_u64().unwrap();
+    assert!(seq >= 1);
+
+    // Focus updated via InvokeForward::to_focus_report().
+    let cur = shared.focus.current().expect("focus updated");
+    assert_eq!((cur.app.as_str(), cur.doc.as_str(), cur.title.as_str()), ("ch", "p_gait", "Gait Study"));
+
+    // Window expanded and seated inside `room` without covering `clear`.
+    let win = shared.window();
+    assert!(win.expanded);
+    let (ww, wh) = win.size();
+    let left = win.x.unwrap() + 64.0 - ww;
+    assert!(left >= 1000.0 - 1.0, "window seated inside room without covering clear: left={left}, w={ww}, h={wh}");
+    assert!(events_seen.lock().unwrap().contains(&le_server::DesktopEvent::Expanded(true)));
+
+    // Pending invoke available via GET /api/invoke and pushed on SSE `invoke`.
+    let get_inv = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/invoke").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let inv_json: Value = serde_json::from_slice(&get_inv.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(inv_json["pending"]["app"], "ch");
+    assert_eq!(inv_json["pending"]["function"], "discuss");
+    assert_eq!(inv_json["pending"]["prompt"], "幫我排這個專案的里程碑");
+
+    let mut collected = String::new();
+    let mut got_invoke = None;
+    for _ in 0..8 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), sse_body.frame())
+            .await
+            .expect("sse event in time")
+            .expect("stream open")
+            .unwrap();
+        if let Ok(d) = frame.into_data() {
+            collected.push_str(&String::from_utf8_lossy(&d));
+            if let Some((_, payload)) = sse(collected.as_bytes()).into_iter().find(|(n, _)| n == "invoke") {
+                got_invoke = Some(payload);
+                break;
+            }
+        }
+    }
+    let got_invoke = got_invoke.expect("received invoke SSE event");
+    assert_eq!(got_invoke["seq"], seq);
+    assert_eq!(got_invoke["function"], "discuss");
+    assert_eq!(got_invoke["prompt"], "幫我排這個專案的里程碑");
+
+    // Acknowledge clears pending invoke.
+    let ack_req = Request::builder()
+        .method("POST")
+        .uri("/api/invoke/ack")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "seq": seq }).to_string()))
+        .unwrap();
+    let ack_res = app.clone().oneshot(ack_req).await.unwrap();
+    assert_eq!(ack_res.status(), StatusCode::OK);
+    let after = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/invoke").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let after_json: Value = serde_json::from_slice(&after.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(after_json["pending"].is_null());
+}

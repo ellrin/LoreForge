@@ -46,11 +46,13 @@ pub mod know;
 pub mod llm;
 pub mod open;
 pub mod page;
+pub mod planner;
 pub mod research;
 mod paper;
 pub mod selection;
 pub mod shelfctx;
 pub mod store;
+pub mod tasks;
 pub mod voice;
 
 use std::net::SocketAddr;
@@ -104,6 +106,8 @@ pub struct AppState {
     pub chron: chronctx::Chron,
     /// Opening the other Lore apps, and L-Paper's list of papers ([`open`]).
     pub opening: open::Opening,
+    /// Multi-step task persistence and execution (`dirs::data_dir()/LoreEcho/tasks/`, [`tasks`]).
+    pub tasks: tasks::TaskManager,
     /// L-Paper, for 整理成筆記 / 記下靈感 ([`actions`]).
     pub pc: actions::Pc,
     /// Listening and speaking (lore-voice; unavailable in tests unless a fake is given).
@@ -129,7 +133,7 @@ impl AppState {
                 None
             }
         };
-        Arc::new(AppState { home, dir, web, llm, hook, kb: kbctx::Kb::default(), shelf: std::sync::atomic::AtomicBool::new(false), find: find::Finder::default(), selection: selection::Selector::default(), page: page::Pager::default(), focus: focus::Focuser::default(), pc: actions::Pc::default(), opening: open::Opening::default(), chron: chronctx::Chron::default(), voice, write: Mutex::new(()) })
+        Arc::new(AppState { home, dir, web, llm, hook, kb: kbctx::Kb::default(), shelf: std::sync::atomic::AtomicBool::new(false), find: find::Finder::default(), selection: selection::Selector::default(), page: page::Pager::default(), focus: focus::Focuser::default(), pc: actions::Pc::default(), opening: open::Opening::default(), tasks: tasks::TaskManager::default(), chron: chronctx::Chron::default(), voice, write: Mutex::new(()) })
     }
 
     /// The real engines (`private/LoreEcho/tasks.toml` may override the task's model) and the
@@ -142,6 +146,7 @@ impl AppState {
         s.pc.use_system();
         s.chron.use_system();
         s.opening.use_system();
+        s.tasks.use_system();
         s.shelf.store(true, std::sync::atomic::Ordering::Relaxed);
         s
     }
@@ -212,7 +217,7 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, perms: lore_shell
     }
     let voice = voice::routes(&shared);
     let at = lore_chron::research_http::At::home(&shared.home);
-    lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at))).merge(api::routes()).merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(axum::middleware::from_fn(log_http_errors)).layer(cors)
+    lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at))).merge(api::routes()).merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).merge(tasks::routes()).merge(planner::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(axum::middleware::from_fn(log_http_errors)).layer(cors)
 }
 
 fn format_http_error(method: &Method, path: &str, status: axum::http::StatusCode, ms: u128, body: Option<&[u8]>) -> String {

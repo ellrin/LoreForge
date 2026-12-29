@@ -5,7 +5,7 @@
 "use strict";
 
 window.LoreEchoFocus = (() => {
-  const F = { cur: null, key: "", typedOn: true, draft: null, draftAt: null };
+  const F = { cur: null, key: "", typedOn: true, pickedFn: null, lastInvokeSeq: 0, draft: null, draftAt: null };
   const box = () => $("box");
   const fxBar = () => $("fxBar");
   const fns = () => F.cur?.functions ?? [];
@@ -22,7 +22,7 @@ window.LoreEchoFocus = (() => {
     const prev = F.cur;
     const appChanged = (prev?.app ?? "") !== (next?.app ?? "");
     const docChanged = (prev?.doc ?? "") !== (next?.doc ?? "");
-    if (appChanged || docChanged) F.typedOn = true;
+    if (appChanged || docChanged) { F.typedOn = true; F.pickedFn = null; }
     F.cur = next; F.key = key;
     if (appChanged) {
       if (window.LoreEchoSel?.active() && window.LoreEchoSel.app?.() !== (next?.app ?? null)) {
@@ -41,10 +41,39 @@ window.LoreEchoFocus = (() => {
     window.LoreEchoSel?.repaint?.();
   }
 
+  async function handleInvoke(inv) {
+    if (!inv || !inv.seq || inv.seq <= F.lastInvokeSeq) return;
+    F.lastInvokeSeq = inv.seq;
+    api("POST", "/api/invoke/ack", { seq: inv.seq }).catch(() => {});
+    try {
+      const fresh = await api("GET", "/api/focus");
+      apply(fresh);
+    } catch { /* keep current focus */ }
+    window.LoreEcho?.show?.();
+    if (inv.function) {
+      const matched = fns().find((f) => f.id === inv.function && f.kind === "talk");
+      if (matched) {
+        if (matched.typed) { F.typedOn = true; F.pickedFn = null; }
+        else { F.pickedFn = matched.id; }
+      }
+      paint();
+    }
+    if (inv.prompt) {
+      const box = $("text");
+      if (box) {
+        box.value = inv.prompt;
+        box.dispatchEvent(new Event("input"));
+      }
+    }
+    $("text")?.focus();
+  }
+
   function follow() {
     api("GET", "/api/focus").then(apply).catch(() => {});
+    api("GET", "/api/invoke").then((r) => { if (r?.pending) handleInvoke(r.pending); }).catch(() => {});
     const es = new EventSource("/api/focus/events");
     es.addEventListener("focus", (e) => { try { apply(JSON.parse(e.data)); } catch { /* not ours */ } });
+    es.addEventListener("invoke", (e) => { try { handleInvoke(JSON.parse(e.data)); } catch { /* not ours */ } });
   }
 
   function paint() {
@@ -84,6 +113,7 @@ window.LoreEchoFocus = (() => {
             f.label,
           );
           if (isMode) b.setAttribute("aria-pressed", String(F.typedOn));
+          else if (F.pickedFn === f.id) b.setAttribute("aria-pressed", "true");
           return b;
         };
         for (const f of modes) bar.append(renderBtn(f, true));
@@ -132,6 +162,12 @@ window.LoreEchoFocus = (() => {
 
   function take() {
     if (!F.cur) return null;
+    if (F.pickedFn) {
+      const fn = F.pickedFn;
+      F.pickedFn = null;
+      paint();
+      return { function: fn, blank: false };
+    }
     const t = typed();
     return t && F.typedOn ? { function: t.id, blank: false } : null;
   }
@@ -199,6 +235,7 @@ window.LoreEchoFocus = (() => {
     draft,
     escape: () => { if (!F.draft || F.draft.style.display) return false; api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); return true; },
     start: () => { if (!started) { started = true; follow(); } },
+    hasTake: () => !!(F.cur && (F.pickedFn || (typed() && F.typedOn))),
     take,
     refresh: () => paint(),
     talks: (app) => !!F.cur && F.cur.app === app && fns().some((f) => f.kind === "talk"),

@@ -13,7 +13,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use le_server::store::{DEFAULT_WIN_H, DEFAULT_WIN_W, MAX_WIN, MIN_WIN, WindowPatch};
@@ -96,6 +96,24 @@ struct Desk {
     /// Bumped by every user move; a save runs only if no newer move came.
     moves: AtomicU64,
     shortcut: Mutex<Option<Shortcut>>,
+    /// Deferred when launched with `--background`: asked once the window is actually shown.
+    perms_asked: AtomicBool,
+}
+
+/// `--background` starts L-Echo hidden without auto-expanding or triggering OS permission prompts.
+fn has_background_arg<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|a| a.as_ref() == "--background")
+}
+
+/// Ask first-launch permissions at most once, when the window first becomes visible.
+fn ensure_permissions_asked(app: &AppHandle) {
+    if !app.state::<Desk>().perms_asked.swap(true, Ordering::SeqCst) {
+        lore_shell::permissions::ask_at_launch();
+    }
 }
 
 fn shared(app: &AppHandle) -> Option<Shared> {
@@ -225,6 +243,7 @@ fn toggle(app: &AppHandle) {
 
 /// Bring the bubble or the open window to the front (also out of the Dock when minimised).
 fn show(app: &AppHandle) {
+    ensure_permissions_asked(app);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -309,7 +328,8 @@ fn on_desktop_event(app: &AppHandle, e: DesktopEvent) {
         DesktopEvent::Expanded(on) => {
             if let Some(w) = app2.get_webview_window("main") {
                 if on {
-                    // 搜尋檔案 may ask while the window is hidden from the tray or minimised
+                    ensure_permissions_asked(&app2);
+                    // 搜尋檔案 or reverse invoke may ask while the window is hidden from the tray, --background, or minimised
                     let _ = w.unminimize();
                     let _ = w.show();
                 }
@@ -407,12 +427,14 @@ fn main() {
                 *desk.addr.lock().unwrap() = Some(addr);
             }
 
+            let background = has_background_arg(std::env::args());
             let url = url::Url::parse(&format!("http://{addr}/"))?;
             let b = bubble_place(app.handle());
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Echo")
                 .inner_size(BUBBLE, BUBBLE)
                 .position(b.0, b.1)
+                .visible(!background)
                 .decorations(false)
                 .transparent(true)
                 .shadow(false)
@@ -422,11 +444,12 @@ fn main() {
                 .minimizable(true)
                 .resizable(false)
                 .build()?;
-            // the first launch asks every permission the app needs, once, in the background
-            // (answered ones are never asked again; later changes: 設定 → 一般 → 權限)
-            lore_shell::permissions::ask_at_launch();
-            if state.expanded {
-                place(&win, true);
+            // With `--background`, defer OS permission prompts and expansion until the window is actually shown.
+            if !background {
+                ensure_permissions_asked(app.handle());
+                if state.expanded {
+                    place(&win, true);
+                }
             }
             let w2 = win.clone();
             win.on_window_event(move |ev| {
@@ -458,6 +481,15 @@ mod tests {
     use super::*;
 
     const SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1440.0, h: 875.0 };
+
+    #[test]
+    fn background_flag_is_detected() {
+        assert!(has_background_arg(["loreecho", "--background"]));
+        assert!(has_background_arg(["loreecho", "--foo", "--background"]));
+        assert!(!has_background_arg(["loreecho"]));
+        assert!(!has_background_arg(["--background"]));
+        assert!(!has_background_arg(["loreecho", "--bg"]));
+    }
 
     #[test]
     fn default_place_is_the_bottom_right_corner() {

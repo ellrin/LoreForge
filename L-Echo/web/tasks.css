@@ -1,0 +1,29 @@
+/* Multi-step task plan preview cards (tasks.js): uses shared theme.css tokens only. */
+.task-msg { width: 100%; }
+.task-card {
+  width: 100%; display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line-strong);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent-text) 22%, transparent);
+}
+.task-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-goal { font-size: 13.5px; font-weight: 700; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; flex: none; }
+.task-badge.st-awaiting_confirm { color: var(--accent-text); border-color: var(--accent-text); background: var(--accent-soft); }
+.task-badge.st-done { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent-text) 45%, transparent); }
+.task-badge.st-failed { color: var(--err); border-color: var(--err); }
+
+.task-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.task-step { padding: 6px 8px; border-radius: 7px; background: color-mix(in srgb, var(--bg) 75%, transparent); border-left: 2px solid var(--line-strong); }
+.task-step.st-done { border-left-color: var(--accent-text); }
+.task-step.st-failed { border-left-color: var(--err); }
+.task-step-row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.task-step-app { font-size: 12px; font-weight: 600; color: var(--accent-text); flex: none; }
+.task-step-label { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.task-step-st { font-size: 12px; color: var(--muted); flex: none; }
+.task-step-st.st-done { color: var(--accent-text); }
+.task-step-st.st-failed { color: var(--err); font-weight: 600; }
+.task-step-err { margin-top: 4px; font-size: 12.5px; color: var(--err); line-height: 1.45; }
+
+.task-acts { display: flex; justify-content: flex-end; gap: 6px; padding-top: 2px; }
