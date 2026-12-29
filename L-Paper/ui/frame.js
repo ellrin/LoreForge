@@ -28,6 +28,71 @@ const PCFrame = (() => {
     }))];
   }
 
+  /** 從資料夾開啟／建立…: open a LaTeX paper folder in-place or ingest records from a local folder (POST /api/papers/from-folder). */
+  function openFromFolder() {
+    LoreShell.form({
+      title: "從資料夾開啟／建立",
+      build(body) {
+        const pathIn = el("input", "set-input");
+        pathIn.id = "pcFolderPath";
+        pathIn.placeholder = "~/Papers/my-paper 或實驗資料夾路徑";
+        pathIn.spellcheck = false;
+        pathIn.autocomplete = "off";
+
+        const nameIn = el("input", "set-input");
+        nameIn.id = "pcFolderPaperName";
+        nameIn.placeholder = "留空自動依資料夾判斷或命名";
+        nameIn.autocomplete = "off";
+
+        const f1 = el("label", "field");
+        f1.append(el("span", "", "資料夾路徑"), pathIn);
+        const f2 = el("label", "field");
+        f2.append(el("span", "", "論文名稱（選填）"), nameIn);
+
+        const err = el("p", "set-err");
+        err.id = "pcFolderErr";
+        err.setAttribute("role", "alert");
+
+        body.append(f1, f2, err);
+      },
+      actions: [
+        { label: "取消" },
+        {
+          label: "開啟／建立",
+          primary: true,
+          run: async (_dlg, body) => {
+            const folderPath = body.querySelector("#pcFolderPath").value.trim();
+            const paperName = body.querySelector("#pcFolderPaperName").value.trim();
+            const err = body.querySelector("#pcFolderErr");
+            err.textContent = "";
+            if (!folderPath) {
+              err.textContent = "請輸入資料夾路徑";
+              body.querySelector("#pcFolderPath").focus();
+              return false;
+            }
+            try {
+              const payload = { folder_path: folderPath };
+              if (paperName) payload.paper_name = paperName;
+              const r = await api("/api/papers/from-folder", payload);
+              state.workspace = await api("/api/workspace").catch(() => state.workspace);
+              if (r?.paper) await openPaper(r.paper);
+              if (window.PCHome?.refresh) PCHome.refresh();
+              const added = Array.isArray(r?.records_added) ? r.records_added.length : 0;
+              if (r?.action === "opened_latex") {
+                LoreShell.toast(`已開啟論文「${r.paper}」`);
+              } else {
+                LoreShell.toast(added ? `已匯入 ${added} 份紀錄至「${r.paper}」` : `已建立論文「${r.paper}」`);
+              }
+            } catch (e) {
+              err.textContent = e.message || "無法開啟資料夾";
+              return false;
+            }
+          },
+        },
+      ],
+    });
+  }
+
   /** 另存新檔…: a copy beside the original (shell.rs), then the copy is open. */
   function saveAs() {
     if (!state.paper) return;
@@ -168,6 +233,7 @@ const PCFrame = (() => {
           { icon: "openLatex", label: "開啟 LaTeX…", run: () => PCOpen.latex(picker()) },
           { icon: "openWord", label: "開啟 Word…", run: () => PCOpen.word(picker()) },
           { icon: "openTxt", label: "開啟 TXT…", run: () => PCOpen.txt(picker()) },
+          { icon: "folder", label: "從資料夾開啟／建立…", run: () => openFromFolder() },
           { icon: "plus", label: "新論文", run: () => PCNew.open() },
           { icon: "link", label: "連結 L-Chron 專案…", run: () => window.PCResearch?.openBindings?.(), get disabled() { return !state.paper || word() || txt(); } },
           { icon: "save", label: "另存新檔…", run: saveAs, get disabled() { return !state.paper || word() || txt(); } },
@@ -179,9 +245,17 @@ const PCFrame = (() => {
         { id: "actDb", icon: "database", label: "資料庫", menu: DB_TABLES },
         { id: "actTpl", icon: "layout", label: "模板", run: () => openWindow("dlgTpl") },
         { id: "actNotes", icon: "notebook", label: "筆記", run: () => PCNotes.open() },
-        { id: "actEcho", icon: "chat", label: "Echo", run: () => invokeEcho() },
       ],
-      ai: { id: "actDraft", icon: "spark", label: "討論草稿", run: () => PCDraft.open() },
+      ai: {
+        id: "actDraft",
+        icon: "spark",
+        label: "AI",
+        menu: [
+          { icon: "pen", label: "討論草稿", run: () => PCDraft.open() },
+          "-",
+          { icon: "spark", label: "喚起 L-Echo", run: () => invokeEcho() },
+        ],
+      },
       notation: () => PCNotation.open(),
       // Word mode (docx/view.js): PDF beside the file, the LaTeX version, the file in Finder
       export: [
@@ -311,15 +385,17 @@ const PCFrame = (() => {
     return shell;
   }
 
-  /** P0-2: 討論草稿 as icon + short label, clear tooltips on icon-only buttons, and visual group separators. */
+  /** P0-2: AI menu trigger as compact icon + label, clear tooltips on icon-only buttons, and visual group separators. */
   function decorateTopBar(top) {
     if (!top) return;
     const draftBtn = top.querySelector("#actDraft");
     if (draftBtn && !draftBtn.querySelector(".lbl")) {
       draftBtn.classList.remove("ico");
       draftBtn.classList.add("btn", "pc-draft-btn");
-      draftBtn.title = "討論草稿";
-      draftBtn.append(el("span", "lbl", "討論草稿"));
+      draftBtn.title = "AI";
+      const caret = icon("chevron");
+      caret.classList.add("caret");
+      draftBtn.append(el("span", "lbl", "AI"), caret);
     }
     const primary = top.querySelector(".slot-primary");
     const aiAnchor = primary?.querySelector("#actDeck") ?? draftBtn;
@@ -340,7 +416,6 @@ const PCFrame = (() => {
       actDb: "資料庫",
       actTpl: "模板",
       actNotes: "筆記",
-      actEcho: "喚起 L-Echo",
       actDeck: "做成簡報",
       actNotation: "符號對照表",
       actExport: "匯出",

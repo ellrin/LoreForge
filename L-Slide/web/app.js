@@ -3134,6 +3134,76 @@ async function invokeEcho(fn, prompt) {
   return r;
 }
 
+/** 從資料夾匯入／建立…: open/import a .pptx folder, run todeck on a LaTeX paper folder, or create a blank deck via POST /api/decks/from-folder. */
+function openFromFolder() {
+  LoreShell.form({
+    title: "從資料夾匯入／建立",
+    build(body) {
+      const pathIn = h("input", {
+        class: "set-input",
+        id: "scFolderPath",
+        placeholder: "~/Slides/talk 或含 .pptx / main.tex 的資料夾",
+        spellcheck: "false",
+        autocomplete: "off",
+      });
+      const modeSel = h("select", { class: "set-input", id: "scFolderMode" },
+        h("option", { value: "" }, "自動判斷（開啟 .pptx 或從論文建立）"),
+        h("option", { value: "import" }, "匯入 .pptx 副本至工作區"),
+        h("option", { value: "create" }, "建立空白簡報"),
+      );
+      const nameIn = h("input", {
+        class: "set-input",
+        id: "scFolderName",
+        placeholder: "留空自動使用檔案或資料夾名稱",
+        autocomplete: "off",
+      });
+      const err = h("p", { class: "set-err", id: "scFolderErr", role: "alert" });
+      body.append(
+        h("label", { class: "field" }, h("span", {}, "資料夾或 .pptx 路徑"), pathIn),
+        h("label", { class: "field" }, h("span", {}, "方式"), modeSel),
+        h("label", { class: "field" }, h("span", {}, "簡報名稱（選填）"), nameIn),
+        err,
+      );
+    },
+    actions: [
+      { label: "取消" },
+      {
+        label: "執行",
+        primary: true,
+        run: async (_dlg, body) => {
+          const folderPath = $("#scFolderPath", body).value.trim();
+          const mode = $("#scFolderMode", body).value;
+          const name = $("#scFolderName", body).value.trim();
+          const err = $("#scFolderErr", body);
+          err.textContent = "";
+          if (!folderPath) {
+            err.textContent = "請輸入資料夾或檔案路徑";
+            $("#scFolderPath", body).focus();
+            return false;
+          }
+          try {
+            const payload = { folder_path: folderPath };
+            if (mode) payload.mode = mode;
+            if (name) payload.name = name;
+            const r = await api("/api/decks/from-folder", { body: payload });
+            if (r?.action === "todeck_job") {
+              const jid = r.job || r.id;
+              if (jid && typeof TDJ !== "undefined" && TDJ.open) TDJ.open(jid);
+              toast("已開始從論文資料夾建立簡報");
+            } else if (r?.name) {
+              openByName(r.name);
+              toast(r.action === "imported_pptx" ? `已匯入「${r.name}」` : r.action === "created_deck" ? `已建立「${r.name}」` : `已開啟「${r.name}」`);
+            }
+          } catch (e) {
+            err.textContent = e.message || "無法開啟資料夾";
+            return false;
+          }
+        },
+      },
+    ],
+  });
+}
+
 let shell, fontChip;
 /** The top bar, gear, drawers, ⌘F / ⌘S / ⌘, — the shared Lore shell (commons/ui/shell.js). */
 function mountShell() {
@@ -3141,6 +3211,7 @@ function mountShell() {
     app: "sc", resize: { left: "#sorter", right: "#side", defaults: { left: 248, right: 300 } }, brand: "L/SLIDE", home: goHome, host: $("header.top"),
     picker: { icon: "cards", name: "", recent: deckRecent, actions: [
       { icon: "folder", label: "開啟…", kbd: "⌘O", run: openFile },
+      { icon: "layers", label: "從資料夾匯入／建立…", run: openFromFolder },
       { icon: "link", label: "連結 L-Chron 專案…", run: () => window.SCResearch?.openBindings?.(), get disabled() { return !S.name; } },
       { icon: "save", label: "另存新檔…", kbd: "⇧⌘S", run: saveAs },
       { icon: "plus", label: "新簡報", run: openNewDeck },
