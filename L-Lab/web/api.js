@@ -45,6 +45,8 @@ window.LabApi = (() => {
     // Studies
     studies: () => req("GET", "/api/studies"),
     createStudy: (body) => req("POST", "/api/studies", body),
+    createStudyFromFolder: (body) => req("POST", "/api/studies/from-folder", body),
+    inspectStudyFile: (sid, body) => req("POST", `/api/studies/${encodeURIComponent(sid)}/inspect-file`, body),
     updateStudy: (sid, body) => req("PUT", `/api/studies/${encodeURIComponent(sid)}`, body),
     deleteStudy: (sid) => req("DELETE", `/api/studies/${encodeURIComponent(sid)}`),
     study: (sid) => req("GET", `/api/studies/${encodeURIComponent(sid)}`),

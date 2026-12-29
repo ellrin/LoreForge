@@ -25,6 +25,7 @@ mod chat;
 mod clis;
 mod cors;
 mod council;
+mod folder_study;
 mod research;
 mod results;
 mod sources;
@@ -37,6 +38,32 @@ pub const APP_ID: &str = "lb";
 pub const SERVICE: &str = "LoreLab";
 pub const DEFAULT_PORT: u16 = 7920;
 pub const TASKS: &str = include_str!("../tasks.toml");
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LaunchFlags {
+    pub mock: bool,
+    pub background: bool,
+}
+
+/// Parse desktop CLI flags (`--mock`, `--demo`, `--background`) alongside `LORELAB_MOCK`.
+pub fn parse_launch_flags<I, S>(args: I, mock_env: Option<&str>) -> LaunchFlags
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut flags = LaunchFlags {
+        mock: mock_env.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+        background: false,
+    };
+    for arg in args {
+        match arg.as_ref() {
+            "--mock" | "--demo" => flags.mock = true,
+            "--background" => flags.background = true,
+            _ => {}
+        }
+    }
+    flags
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerminalEntry {
@@ -74,6 +101,12 @@ impl ApiError {
     pub(crate) fn bad(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
+            message: msg.into(),
+        }
+    }
+    pub(crate) fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
             message: msg.into(),
         }
     }
@@ -299,7 +332,15 @@ pub fn router(shared: Shared) -> Router {
     shell_files(api)
         .merge(lore_chron::research_http::router(at.clone()))
         .merge(research::routes().layer(axum::Extension(at)))
-        .merge(chat::routes().merge(clis::routes()).merge(term::routes()).merge(uploads::routes()).layer(axum::middleware::from_fn(cors::own_page)))
+        .merge(
+            chat::routes()
+                .merge(clis::routes())
+                .merge(term::routes())
+                .merge(uploads::routes())
+                .merge(folder_study::inspect_routes())
+                .layer(axum::middleware::from_fn(cors::own_page)),
+        )
+        .merge(folder_study::routes())
         .merge(council::routes())
         .merge(results::routes())
         .merge(theme)
@@ -745,7 +786,7 @@ async fn datasets_list(State(s): State<Shared>) -> Res<Value> {
     })))
 }
 
-async fn datasets_upsert(State(s): State<Shared>, Json(mut ds): Json<Dataset>) -> Res<Dataset> {
+pub(crate) async fn datasets_upsert(State(s): State<Shared>, Json(mut ds): Json<Dataset>) -> Res<Dataset> {
     if ds.id.trim().is_empty() {
         ds.id = format!("ds_{}", chrono::Utc::now().timestamp() % 100000);
     }
@@ -755,7 +796,7 @@ async fn datasets_upsert(State(s): State<Shared>, Json(mut ds): Json<Dataset>) -
     Ok(Json(s.store.upsert_dataset(ds)?))
 }
 
-async fn dataset_add_location(
+pub(crate) async fn dataset_add_location(
     State(s): State<Shared>,
     AxPath(dataset_id): AxPath<String>,
     Json(mut loc): Json<DatasetLocation>,
@@ -916,28 +957,28 @@ async fn studies_list(State(s): State<Shared>) -> Res<Vec<Study>> {
 }
 
 #[derive(Deserialize)]
-struct CreateStudyReq {
-    name: String,
+pub(crate) struct CreateStudyReq {
+    pub name: String,
     #[serde(default)]
-    summary: String,
+    pub summary: String,
     #[serde(default)]
-    default_host_id: Option<String>,
+    pub default_host_id: Option<String>,
     #[serde(default)]
-    work_dir: Option<String>,
+    pub work_dir: Option<String>,
     #[serde(default)]
-    paper_name: Option<String>,
+    pub paper_name: Option<String>,
     #[serde(default)]
-    chron_project_id: Option<String>,
+    pub chron_project_id: Option<String>,
     #[serde(default)]
-    notes_markdown: Option<String>,
+    pub notes_markdown: Option<String>,
     #[serde(default)]
-    initial_exp_title: Option<String>,
+    pub initial_exp_title: Option<String>,
     #[serde(default)]
-    initial_experiments: Option<Vec<String>>,
+    pub initial_experiments: Option<Vec<String>>,
     #[serde(default)]
-    primary_metric: Option<String>,
+    pub primary_metric: Option<String>,
     #[serde(default)]
-    primary_unit: Option<String>,
+    pub primary_unit: Option<String>,
 }
 
 /// `study_<seconds>`, moved on when that one is taken: a second study must not overwrite the first.
@@ -949,7 +990,7 @@ fn new_study_id(s: &AppState) -> String {
     format!("study_{n}")
 }
 
-async fn studies_create(State(s): State<Shared>, Json(req): Json<CreateStudyReq>) -> Res<StudyBundle> {
+pub(crate) async fn studies_create(State(s): State<Shared>, Json(req): Json<CreateStudyReq>) -> Res<StudyBundle> {
     if req.name.trim().is_empty() {
         return Err(ApiError::bad("請輸入研究名稱"));
     }
@@ -1582,13 +1623,13 @@ async fn study_sync_chron(
 }
 
 #[derive(Deserialize)]
-struct ChronBindReq {
+pub(crate) struct ChronBindReq {
     #[serde(default)]
-    project_id: Option<String>,
+    pub project_id: Option<String>,
     #[serde(default)]
-    create_name: Option<String>,
+    pub create_name: Option<String>,
     #[serde(default)]
-    sync: Option<bool>,
+    pub sync: Option<bool>,
 }
 
 fn chron_bindings(s: &AppState) -> Option<lore_chron::bindings::Bindings> {
@@ -1649,7 +1690,7 @@ fn upsert_study_repo_binding(
 /// Bind a study to ANY L-Chron project (existing or newly created) in both `Study.chron_project_id`
 /// and `projects/<pid>/bindings.json` (`lore_chron::bindings`), and optionally sync immediately.
 /// Fixes LB-5 by providing a single clean flow from the inline picker.
-async fn study_chron_bind(
+pub(crate) async fn study_chron_bind(
     State(s): State<Shared>,
     AxPath(sid): AxPath<String>,
     Json(req): Json<ChronBindReq>,
@@ -1793,7 +1834,7 @@ async fn study_chron_bind(
     })))
 }
 
-fn expand_local_path(p: &str) -> PathBuf {
+pub(crate) fn expand_local_path(p: &str) -> PathBuf {
     if p == "~" {
         dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"))
     } else if let Some(rest) = p.strip_prefix("~/") {
