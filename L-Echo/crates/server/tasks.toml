@@ -92,3 +92,14 @@ default = "tier:fast"
 fallback = "tier:fallback-fast"
 offline = true
 max_tokens = 1200
+
+# 跨 App 任務規劃（Steps 2–3）：將自然語言轉成結構化多步驟計畫，預設雲端平衡模型，絕不強制本機模型。
+[task.le-plan]
+label = "L-Echo 任務規劃"
+agy = true
+class = "tidy"
+needs = { json = true, context = 16000 }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+offline = false
+max_tokens = 2500

@@ -1,0 +1,543 @@
+//! Offline integration tests for Steps 2–3:
+//! - Structured JSON multi-step planner (`POST /api/plan`) with cloud mock LLM
+//! - Machine-local atomic task persistence (`GET/POST /api/tasks/*`, never inside `private/LoreEcho/`)
+//! - Mid-chain failure + `resume` skipping already-done steps (idempotent, zero duplicate move/study)
+//! - Full Shelf -> Lab -> Chron happy path with mock HTTP servers (and direct `lore-chron` Store)
+//! - Hard invariant: during Shelf organize/move, file-content read count == 0 AND local LLM call count == 0
+//! - Explicit user-authorized `inspect-file` passes ONLY the user-named file to L-Lab and never reads others
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use http_body_util::BodyExt;
+use le_server::llm::Llm;
+use le_server::{AppState, Shared};
+use lore_llm::MockProvider;
+use lore_llm::router::MockFactory;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+struct Harness {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    tasks_dir: PathBuf,
+    shared: Shared,
+}
+
+impl Harness {
+    fn new(llm: Llm) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../private-example/LoreEcho"),
+            &root.join("private-example/LoreEcho"),
+        );
+        std::fs::create_dir_all(root.join("private")).unwrap();
+        let tasks_dir = root.join("local-data/LoreEcho/tasks");
+        let shared = AppState::new(lore_home::Home::at(&root), root.join("web"), llm, None);
+        shared.tasks.set_dir(tasks_dir.clone());
+        Self { _tmp: tmp, root, tasks_dir, shared }
+    }
+
+    async fn json(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = le_server::router_isolated(self.shared.clone())
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let st = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+}
+
+#[derive(Default)]
+struct MockCalls {
+    shelf_tags: AtomicUsize,
+    shelf_inspect: AtomicUsize,
+    shelf_move: AtomicUsize,
+    shelf_tag: AtomicUsize,
+    lab_from_folder: AtomicUsize,
+    lab_inspect_file: AtomicUsize,
+    chron_create_project: AtomicUsize,
+    inspected_paths: Mutex<Vec<String>>,
+    moved_rows: Mutex<Vec<Value>>,
+    lab_folder_paths: Mutex<Vec<String>>,
+    fail_chron: AtomicBool,
+}
+
+async fn spawn_mock_ecosystem(moved_dest: String) -> (String, String, String, Arc<MockCalls>) {
+    let calls = Arc::new(MockCalls::default());
+
+    // ── Mock L-Shelf ──
+    let c_tags = calls.clone();
+    let c_ins = calls.clone();
+    let c_move = calls.clone();
+    let c_tag = calls.clone();
+    let dest_for_move = moved_dest.clone();
+    let shelf_router = Router::new()
+        .route(
+            "/api/filing/tags",
+            get(move || {
+                let c = c_tags.clone();
+                async move {
+                    c.shelf_tags.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "root": "/Users/ellrin/Documents/LoreArchive",
+                        "finder_tags": ["Research", "Gait", "Clinical"],
+                        "labels": ["dataset"],
+                        "topics": ["GaitAnalysis"],
+                        "folders": [
+                            { "name": "GaitAnalysis", "path": "/Users/ellrin/Documents/LoreArchive/Projects/GaitAnalysis", "tags": ["Research", "Gait"] }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/filing/inspect",
+            get(move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                let c = c_ins.clone();
+                async move {
+                    c.shelf_inspect.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "path": q.get("path").cloned().unwrap_or_default(),
+                        "is_dir": true,
+                        "name": "gait_raw",
+                        "item_count": 2,
+                        "items": [
+                            { "name": "annotations.json", "is_dir": false, "size": 1024, "ext": "json" },
+                            { "name": "secret_notes.txt", "is_dir": false, "size": 512, "ext": "txt" }
+                        ],
+                        "truncated": false
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/filing/move",
+            post(move |Json(b): Json<Value>| {
+                let c = c_move.clone();
+                let dest = dest_for_move.clone();
+                async move {
+                    c.shelf_move.fetch_add(1, Ordering::SeqCst);
+                    c.moved_rows.lock().unwrap().push(b.clone());
+                    let from = b["rows"][0]["from"].as_str().unwrap_or("").to_string();
+                    Json(json!({
+                        "moved": [{ "from": from, "to": dest }],
+                        "skipped": []
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/filing/tag",
+            post(move |Json(b): Json<Value>| {
+                let c = c_tag.clone();
+                async move {
+                    c.shelf_tag.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "ok": true, "path": b["path"], "tags": b["tags"] }))
+                }
+            }),
+        );
+
+    let shelf_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let shelf_url = format!("http://{}", shelf_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(shelf_listener, shelf_router).await.unwrap() });
+
+    // ── Mock L-Lab ──
+    let c_lab = calls.clone();
+    let c_lab_ins = calls.clone();
+    let lab_router = Router::new()
+        .route(
+            "/api/studies/from-folder",
+            post(move |Json(b): Json<Value>| {
+                let c = c_lab.clone();
+                async move {
+                    c.lab_from_folder.fetch_add(1, Ordering::SeqCst);
+                    if let Some(fp) = b["folder_path"].as_str() {
+                        c.lab_folder_paths.lock().unwrap().push(fp.to_string());
+                    }
+                    Json(json!({
+                        "study": { "study": { "id": "st_gait_01", "name": b["name"] } },
+                        "dataset_id": "ds_01",
+                        "location_id": "loc_01",
+                        "url": "lore-lb://study/st_gait_01"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/studies/{sid}/inspect-file",
+            post(move |axum::extract::Path(sid): axum::extract::Path<String>, Json(b): Json<Value>| {
+                let c = c_lab_ins.clone();
+                async move {
+                    c.lab_inspect_file.fetch_add(1, Ordering::SeqCst);
+                    let path = b["path"].as_str().unwrap_or("").to_string();
+                    c.inspected_paths.lock().unwrap().push(path.clone());
+                    Json(json!({
+                        "study_id": sid,
+                        "path": path,
+                        "kind": "json",
+                        "size": 256,
+                        "truncated": false,
+                        "schema": { "keys": ["images", "annotations", "categories"] }
+                    }))
+                }
+            }),
+        );
+
+    let lab_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lab_url = format!("http://{}", lab_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(lab_listener, lab_router).await.unwrap() });
+
+    // ── Mock L-Chron ──
+    let c_ch = calls.clone();
+    let chron_router = Router::new().route(
+        "/api/projects",
+        post(move |Json(b): Json<Value>| {
+            let c = c_ch.clone();
+            async move {
+                c.chron_create_project.fetch_add(1, Ordering::SeqCst);
+                if c.fail_chron.load(Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "L-Chron 暫時忙碌" })));
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "project": { "id": "p_gait_99", "name": b["name"] },
+                        "url": "lore-ch://project/p_gait_99"
+                    })),
+                )
+            }
+        }),
+    );
+
+    let chron_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let chron_url = format!("http://{}", chron_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(chron_listener, chron_router).await.unwrap() });
+
+    (shelf_url, lab_url, chron_url, calls)
+}
+
+#[tokio::test]
+async fn shelf_organize_asks_when_unspecified_and_enforces_zero_content_reads_and_zero_local_llm() {
+    // Prepare a real temporary folder containing an unreadable file (chmod 000 on unix) + secret file.
+    // If L-Echo ever tried to open/read any file content during Shelf organize, we would know immediately.
+    let data_tmp = tempfile::tempdir().unwrap();
+    let src_folder = data_tmp.path().join("gait_raw");
+    std::fs::create_dir_all(&src_folder).unwrap();
+    let secret_file = src_folder.join("patient_notes.txt");
+    std::fs::write(&secret_file, "CONFIDENTIAL_SHOULD_NEVER_BE_READ").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let moved_dest = data_tmp.path().join("Archive/Projects/GaitAnalysis").display().to_string();
+
+    let (shelf_url, lab_url, chron_url, calls) = spawn_mock_ecosystem(moved_dest.clone()).await;
+
+    // Register BOTH a local mock provider and a cloud mock provider.
+    // Invariant: local provider MUST receive 0 calls across planning and confirmation!
+    let local_mock = Arc::new(MockProvider::new(vec!["SHOULD_NEVER_RUN".into()]).named("local:qwen3.5-9b-q8"));
+    let cloud_reply = json!({
+        "kind": "plan",
+        "say": "已為 GaitAnalysis 安排搬移與標籤，確認後就會執行。",
+        "goal": "整理 gait_raw 到 GaitAnalysis",
+        "steps": [
+            {
+                "step_id": "s1",
+                "app": "ls",
+                "action": "shelf.move",
+                "label": "搬移整個資料夾到 Projects/GaitAnalysis",
+                "args": { "rows": [{ "from": src_folder.display().to_string(), "target": "Projects/GaitAnalysis" }] }
+            },
+            {
+                "step_id": "s2",
+                "app": "ls",
+                "action": "shelf.tag",
+                "label": "套用標籤 Research、Gait",
+                "args": { "path": "$folder_path", "tags": ["Research", "Gait"] }
+            }
+        ]
+    })
+    .to_string();
+    let cloud_mock = Arc::new(MockProvider::new(vec![cloud_reply]).named("agy:gemini-4-hydrogen-medium"));
+    let factory = MockFactory::default()
+        .with("local:current", local_mock.clone())
+        .with("agy:gemini-4-hydrogen-medium", cloud_mock.clone());
+    let h = Harness::new(Llm::with_factory(factory));
+    h.shared.tasks.set_app_url("ls", shelf_url);
+    h.shared.tasks.set_app_url("lb", lab_url);
+    h.shared.tasks.set_app_url("ch", chron_url);
+
+    // Turn 1: ambiguous Shelf organize request (spoken alias "shuff", no mode/project) -> MUST ask!
+    let (st, ask_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{ "role": "user", "text": format!("幫我用 shuff 整理 {}", src_folder.display()) }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ask_res["kind"], "ask", "{ask_res}");
+    assert!(ask_res["ask"].as_str().unwrap_or("").contains("整個資料夾直接搬"), "{ask_res}");
+    assert_eq!(calls.shelf_inspect.load(Ordering::SeqCst), 0, "never inspect before user specifies mode");
+
+    // Turn 2: user specifies whole folder + project -> queries /api/filing/tags ONLY, proposes plan.
+    let (st, plan_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [
+                    { "role": "user", "text": format!("幫我用 shuff 整理 {}", src_folder.display()) },
+                    { "role": "assistant", "text": ask_res["ask"].as_str().unwrap() },
+                    { "role": "user", "text": "整個資料夾直接搬，這是 GaitAnalysis 專案" }
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(plan_res["kind"], "plan", "{plan_res}");
+    let task_id = plan_res["task"]["id"].as_str().unwrap().to_string();
+    assert_eq!(plan_res["task"]["status"], "awaiting_confirm");
+    assert_eq!(calls.shelf_tags.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.shelf_inspect.load(Ordering::SeqCst), 0, "whole-folder mode must not call /api/filing/inspect");
+    assert_eq!(calls.shelf_move.load(Ordering::SeqCst), 0, "nothing executed before confirm");
+
+    // Verify cloud prompt NEVER contained file contents.
+    let cloud_calls_before_confirm = cloud_mock.seen.lock().unwrap().len();
+    for req in cloud_mock.seen.lock().unwrap().iter() {
+        assert!(!req.system.contains("CONFIDENTIAL_SHOULD_NEVER_BE_READ"));
+        for m in &req.messages {
+            assert!(!m.text().contains("CONFIDENTIAL_SHOULD_NEVER_BE_READ"));
+        }
+    }
+
+    // Confirm executes move + tag deterministically with ZERO extra LLM calls!
+    let (st, done_res) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(done_res["task"]["status"], "done");
+    assert_eq!(done_res["task"]["outputs"]["folder_path"], moved_dest);
+    assert_eq!(calls.shelf_move.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.shelf_tag.load(Ordering::SeqCst), 1);
+
+    // HARD INVARIANTS:
+    // 1. Local LLM call count == 0
+    assert_eq!(local_mock.seen.lock().unwrap().len(), 0, "local LLM must NEVER be called during Shelf organize/move");
+    // 2. Zero extra LLM calls on confirm
+    assert_eq!(cloud_mock.seen.lock().unwrap().len(), cloud_calls_before_confirm, "confirm must make zero LLM calls");
+    // 3. Task persisted under machine-local tasks dir, NEVER inside private/LoreEcho/
+    assert!(h.tasks_dir.join(format!("{task_id}.json")).is_file());
+    assert!(!h.root.join("private/LoreEcho/tasks").exists());
+
+    // Restore permissions so tempdir cleanup succeeds cleanly on unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
+#[tokio::test]
+async fn full_shelf_lab_chron_happy_path_and_mid_chain_resume_skips_done_steps() {
+    let moved_dest = "/Users/ellrin/Documents/LoreArchive/Projects/GaitAnalysis".to_string();
+    let (shelf_url, lab_url, chron_url, calls) = spawn_mock_ecosystem(moved_dest.clone()).await;
+
+    // Make Chron fail on the first confirm attempt to prove mid-chain recovery!
+    calls.fail_chron.store(true, Ordering::SeqCst);
+
+    // Deterministic fallback path (Llm::none()) also works seamlessly offline.
+    let h = Harness::new(Llm::none());
+    h.shared.tasks.set_app_url("ls", shelf_url);
+    h.shared.tasks.set_app_url("lb", lab_url);
+    h.shared.tasks.set_app_url("ch", chron_url);
+
+    // User requests Shelf + Lab + Chron in one turn (using spoken alias "chrome" in project/schedule context).
+    let (st, plan_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 /Users/ellrin/Downloads/gait_raw 整個資料夾直接搬，這是「GaitAnalysis」專案，順便在 L-Lab 建立研究，並在 chrome 排里程碑"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(plan_res["kind"], "plan", "{plan_res}");
+    let task_id = plan_res["task"]["id"].as_str().unwrap().to_string();
+    let steps = plan_res["task"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4, "shelf.move -> shelf.tag -> lab.from_folder -> chron.create_project: {steps:?}");
+
+    // Confirm: Shelf move, Shelf tag, Lab from-folder succeed; Chron fails!
+    let (st, partial) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(partial["task"]["status"], "failed");
+    assert_eq!(partial["task"]["steps"][0]["status"], "done");
+    assert_eq!(partial["task"]["steps"][1]["status"], "done");
+    assert_eq!(partial["task"]["steps"][2]["status"], "done");
+    assert_eq!(partial["task"]["steps"][3]["status"], "failed");
+    assert_eq!(partial["task"]["outputs"]["folder_path"], moved_dest);
+    assert_eq!(partial["task"]["outputs"]["study_id"], "st_gait_01");
+    assert_eq!(calls.lab_folder_paths.lock().unwrap().as_slice(), &[moved_dest.clone()]);
+
+    // Verify persisted state on disk reflects partial completion.
+    let (st, fetched) = h.json("GET", &format!("/api/tasks/{task_id}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fetched["status"], "failed");
+    assert_eq!(fetched["outputs"]["study_id"], "st_gait_01");
+
+    // Chron recovers -> call resume!
+    calls.fail_chron.store(false, Ordering::SeqCst);
+    let (st, resumed) = h.json("POST", &format!("/api/tasks/{task_id}/resume"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resumed["task"]["status"], "done");
+    assert_eq!(resumed["task"]["steps"][3]["status"], "done");
+    assert_eq!(resumed["task"]["outputs"]["chron_project_id"], "p_gait_99");
+
+    // Idempotency proof: already-done steps were NEVER re-executed!
+    assert_eq!(calls.shelf_move.load(Ordering::SeqCst), 1, "no duplicate move on resume");
+    assert_eq!(calls.shelf_tag.load(Ordering::SeqCst), 1, "no duplicate tag on resume");
+    assert_eq!(calls.lab_from_folder.load(Ordering::SeqCst), 1, "no duplicate study on resume");
+    assert_eq!(calls.chron_create_project.load(Ordering::SeqCst), 2, "only Chron retried once");
+
+    // GET /api/tasks lists the completed task.
+    let (st, list) = h.json("GET", "/api/tasks", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn explicit_authorized_inspect_file_passes_only_the_user_named_file_to_lab() {
+    let moved_dest = "/Users/ellrin/Documents/LoreArchive/Projects/GaitAnalysis".to_string();
+    let (shelf_url, lab_url, chron_url, calls) = spawn_mock_ecosystem(moved_dest.clone()).await;
+
+    let h = Harness::new(Llm::none());
+    h.shared.tasks.set_app_url("ls", shelf_url);
+    h.shared.tasks.set_app_url("lb", lab_url);
+    h.shared.tasks.set_app_url("ch", chron_url);
+
+    // User explicitly names ONLY `annotations.json` for experiment design.
+    let (st, plan_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 /Users/ellrin/Downloads/gait_raw 整個資料夾直接搬，這是「GaitAnalysis」專案，在 L-Lab 建立研究並幫我看 annotations.json 來設計實驗"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(plan_res["kind"], "plan");
+    let task_id = plan_res["task"]["id"].as_str().unwrap().to_string();
+
+    let (st, done) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(done["task"]["status"], "done");
+    assert_eq!(calls.lab_inspect_file.load(Ordering::SeqCst), 1);
+
+    let inspected = calls.inspected_paths.lock().unwrap().clone();
+    assert_eq!(
+        inspected,
+        vec![format!("{moved_dest}/annotations.json")],
+        "ONLY the explicitly user-named file is passed to L-Lab inspect-file"
+    );
+    assert_eq!(calls.shelf_inspect.load(Ordering::SeqCst), 0, "no extra folder scan performed");
+}
+
+#[tokio::test]
+async fn chron_direct_store_writes_project_and_milestones_without_chron_http() {
+    let moved_dest = "/Users/ellrin/Documents/LoreArchive/Projects/DirectChron".to_string();
+    let (shelf_url, lab_url, _unused_chron_url, _calls) = spawn_mock_ecosystem(moved_dest).await;
+
+    // Do NOT configure `ch` HTTP URL so executor writes directly via `lore-chron` under `Store::lock`.
+    let h = Harness::new(Llm::none());
+    h.shared.tasks.set_app_url("ls", shelf_url);
+    h.shared.tasks.set_app_url("lb", lab_url);
+
+    let (st, plan_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 /Users/ellrin/Downloads/raw 整個資料夾直接搬，這是「DirectChron」專案，在 L-Lab 建立研究並在 chrome 排里程碑"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let task_id = plan_res["task"]["id"].as_str().unwrap().to_string();
+
+    let (st, done) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(done["task"]["status"], "done", "{done}");
+    let pid = done["task"]["outputs"]["chron_project_id"].as_str().expect("chron project created");
+
+    let store = lore_chron::store::Store::open(&h.root.join("private/LoreChron")).unwrap();
+    let proj = store.project(pid).unwrap();
+    assert_eq!(proj.name, "DirectChron");
+    let milestones = store.milestones(pid).unwrap();
+    assert!(!milestones.is_empty(), "milestones persisted directly in lore-chron");
+}
+
+#[tokio::test]
+async fn cancel_task_prevents_execution() {
+    let h = Harness::new(Llm::none());
+    let (st, plan_res) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我用 shuff 把 /Users/ellrin/Downloads/raw 整個資料夾直接搬，這是「CancelDemo」專案"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let task_id = plan_res["task"]["id"].as_str().unwrap().to_string();
+
+    let (st, cancelled) = h.json("POST", &format!("/api/tasks/{task_id}/cancel"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cancelled["task"]["status"], "cancelled");
+
+    let (st, confirm_res) = h.json("POST", &format!("/api/tasks/{task_id}/confirm"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{confirm_res}");
+}

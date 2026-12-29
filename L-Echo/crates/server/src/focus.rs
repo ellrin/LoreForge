@@ -18,6 +18,7 @@
 
 
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +29,8 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use lore_shell::focus::{Area, Act, Brief, BriefRequest, FocusReport, Kind, MAX_FUNCTIONS, Picked, Refusal, TurnDone};
+use lore_shell::focus::{Act, Area, Brief, BriefRequest, FocusReport, InvokeForward, Kind, MAX_BRIEF, MAX_FUNCTIONS, Picked, Refusal, TurnDone};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Shared;
@@ -79,6 +81,21 @@ pub struct Pending {
 /// The longest answer `keep` accepts, in characters.
 const KEEP_MAX: usize = 8000;
 
+/// A reverse-invoke request pushed from another Lore app (`POST /api/invoke`), kept until the
+/// page acknowledges it so even a cold-launched `--background` L-Echo picks it up on load.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingInvoke {
+    pub seq: u64,
+    pub app: String,
+    pub name: String,
+    pub doc: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
 /// The app in front.
 pub struct Focuser {
     pending: Mutex<Option<Pending>>,
@@ -86,11 +103,22 @@ pub struct Focuser {
     link: Mutex<Link>,
     /// Counts changes of the report (events wake on it).
     changed: tokio::sync::watch::Sender<u64>,
+    invoke_seq: AtomicU64,
+    pending_invoke: Mutex<Option<PendingInvoke>>,
+    invokes: tokio::sync::broadcast::Sender<PendingInvoke>,
 }
 
 impl Default for Focuser {
     fn default() -> Focuser {
-        Focuser { pending: Mutex::new(None), current: Mutex::new(None), link: Mutex::new(Link::default()), changed: tokio::sync::watch::channel(0).0 }
+        Focuser {
+            pending: Mutex::new(None),
+            current: Mutex::new(None),
+            link: Mutex::new(Link::default()),
+            changed: tokio::sync::watch::channel(0).0,
+            invoke_seq: AtomicU64::new(0),
+            pending_invoke: Mutex::new(None),
+            invokes: tokio::sync::broadcast::channel(16).0,
+        }
     }
 }
 
@@ -159,10 +187,49 @@ impl Focuser {
     pub async fn record(&self, report: FocusReport, done: TurnDone) {
         send_turn(self.link().turn, report, done).await;
     }
+
+    /// Record and broadcast an explicit reverse-invoke from another Lore app.
+    pub fn record_invoke(&self, fwd: &InvokeForward) -> PendingInvoke {
+        let seq = self.invoke_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let inv = PendingInvoke {
+            seq,
+            app: fwd.app.clone(),
+            name: fwd.name.clone(),
+            doc: fwd.doc.clone(),
+            title: fwd.title.clone(),
+            function: fwd.function.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+            prompt: fwd.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+        };
+        *self.pending_invoke.lock().unwrap() = Some(inv.clone());
+        let _ = self.invokes.send(inv.clone());
+        inv
+    }
+
+    /// Unacknowledged invoke waiting for the page, if any.
+    pub fn pending_invoke(&self) -> Option<PendingInvoke> {
+        self.pending_invoke.lock().unwrap().clone()
+    }
+
+    /// Acknowledge a pending invoke by sequence number.
+    pub fn ack_invoke(&self, seq: u64) -> bool {
+        let mut cur = self.pending_invoke.lock().unwrap();
+        if cur.as_ref().is_some_and(|p| p.seq <= seq) {
+            *cur = None;
+            return true;
+        }
+        false
+    }
 }
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route("/api/focus", post(focus_post).get(focus_get)).route("/api/focus/events", get(events)).route("/api/focus/act", post(act_post)).route("/api/focus/keep", post(keep_post)).route("/api/focus/drop", post(drop_post))
+    Router::new()
+        .route("/api/focus", post(focus_post).get(focus_get))
+        .route("/api/focus/events", get(events))
+        .route("/api/focus/act", post(act_post))
+        .route("/api/focus/keep", post(keep_post))
+        .route("/api/focus/drop", post(drop_post))
+        .route("/api/invoke", post(invoke_post).get(invoke_get))
+        .route("/api/invoke/ack", post(invoke_ack))
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {
@@ -221,6 +288,71 @@ async fn focus_post(State(s): State<Shared>, Json(r): Json<FocusReport>) -> Resp
     Json(json!({ "ok": true })).into_response()
 }
 
+/// Explicit reverse invoke from another Lore app (`POST /api/invoke`, frozen `InvokeForward` contract):
+/// updates focus, seats Echo into `room` without covering `clear`, expands/shows the desktop window,
+/// and pushes a `PendingInvoke` to the page via SSE + `GET /api/invoke`.
+async fn invoke_post(State(s): State<Shared>, Json(fwd): Json<InvokeForward>) -> Response {
+    if fwd.function.as_deref().is_some_and(|f| f.chars().count() > 128) {
+        return err(StatusCode::BAD_REQUEST, "功能名稱太長");
+    }
+    if fwd.prompt.as_deref().is_some_and(|p| p.chars().count() > MAX_BRIEF) {
+        return err(StatusCode::BAD_REQUEST, "提示太長");
+    }
+    let report = fwd.to_focus_report();
+    if let Some(e) = invalid(&report) {
+        return err(StatusCode::BAD_REQUEST, e);
+    }
+    if s.selection.current().is_some_and(|x| x.app != report.app) {
+        s.selection.end_now();
+    }
+    if s.page.app().is_some_and(|a| a != report.app) {
+        s.page.end_now();
+    }
+    seat_for_invoke(&s, &report);
+    s.focus.set(report);
+    let inv = s.focus.record_invoke(&fwd);
+    if s.dir.is_some() {
+        let _ = s.save_window(&crate::store::WindowPatch { expanded: Some(true), ..Default::default() });
+    }
+    s.tell(crate::DesktopEvent::Expanded(true));
+    Json(json!({ "ok": true, "seq": inv.seq, "app": inv.app })).into_response()
+}
+
+async fn invoke_get(State(s): State<Shared>) -> Json<Value> {
+    Json(json!({ "pending": s.focus.pending_invoke() }))
+}
+
+#[derive(Deserialize)]
+struct AckBody {
+    seq: u64,
+}
+
+async fn invoke_ack(State(s): State<Shared>, Json(b): Json<AckBody>) -> Json<Value> {
+    Json(json!({ "ok": s.focus.ack_invoke(b.seq) }))
+}
+
+/// Seat an invoked Echo window into `room` without covering `clear` even before a saved position exists.
+fn seat_for_invoke(s: &Shared, r: &FocusReport) {
+    let w = s.window();
+    if open_rect(&w).is_some() {
+        seat(s, r, true);
+        return;
+    }
+    let (Some(room), true) = (r.room, s.dir.is_some()) else { return };
+    let (dw, dh) = w.size();
+    let ww = dw.min(room.w).max(crate::store::MIN_WIN);
+    let wh = dh.min(room.h).max(crate::store::MIN_WIN);
+    let to = Area { x: room.x + room.w - ww, y: room.y + room.h - wh, w: ww, h: wh };
+    let patch = crate::store::WindowPatch {
+        x: Some(to.x + to.w - BUBBLE),
+        y: Some(to.y + to.h - BUBBLE),
+        expanded: Some(true),
+        w: Some(to.w),
+        h: Some(to.h),
+    };
+    let _ = s.save_window(&patch);
+}
+
 /// The bubble's side (the open window keeps the bubble's bottom-right corner; `apps/desktop` `BUBBLE`).
 const BUBBLE: f64 = 64.0;
 
@@ -276,19 +408,38 @@ async fn focus_get(State(s): State<Shared>) -> Json<Value> {
 }
 
 /// The view at once, then on every change; the app's liveness is re-checked every few seconds.
+/// Also pushes `invoke` events when another app explicitly calls `POST /api/invoke`.
 async fn events(State(s): State<Shared>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let rx = s.focus.changed.subscribe();
-    let state = (s, rx, tokio::time::interval(ALIVE_EVERY), None::<Value>);
-    let stream = futures_util::stream::unfold(state, |(s, mut rx, mut tick, mut last)| async move {
+    let inv_rx = s.focus.invokes.subscribe();
+    let initial_inv = s.focus.pending_invoke();
+    let state = (s, rx, inv_rx, tokio::time::interval(ALIVE_EVERY), None::<Value>, initial_inv, 0u64);
+    let stream = futures_util::stream::unfold(state, |(s, mut rx, mut inv_rx, mut tick, mut last, mut pending_inv, mut last_inv_seq)| async move {
         loop {
             let v = s.focus.view();
             if last.as_ref() != Some(&v) {
                 let ev = Event::default().event("focus").data(v.to_string());
                 last = Some(v);
-                return Some((Ok(ev), (s, rx, tick, last)));
+                return Some((Ok(ev), (s, rx, inv_rx, tick, last, pending_inv, last_inv_seq)));
+            }
+            if let Some(inv) = pending_inv.take()
+                && inv.seq > last_inv_seq
+            {
+                last_inv_seq = inv.seq;
+                let ev = Event::default().event("invoke").data(json!(inv).to_string());
+                return Some((Ok(ev), (s, rx, inv_rx, tick, last, pending_inv, last_inv_seq)));
             }
             tokio::select! {
                 _ = rx.changed() => {}
+                res = inv_rx.recv() => {
+                    match res {
+                        Ok(inv) => pending_inv = Some(inv),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            pending_inv = s.focus.pending_invoke();
+                        }
+                        Err(_) => return None,
+                    }
+                }
                 _ = tick.tick() => {}
             }
         }

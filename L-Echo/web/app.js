@@ -80,6 +80,7 @@ async function boot() {
   window.LoreEchoSel?.start();                   // selected text from another app (selected.js)
   window.LoreEchoPage?.start();                  // a deck's page(s) from another app (page.js)
   window.LoreEchoFocus?.start();                 // the Lore app in front and its functions (infront.js)
+  window.LoreEchoTasks?.start?.();               // unfinished multi-step tasks (tasks.js)
 }
 
 function applyFigurePos(pos) {
@@ -501,6 +502,7 @@ function newChat() {
   window.LoreEchoActions?.close();
   window.LoreEchoSel?.end();
   window.LoreEchoPage?.end();
+  window.LoreEchoTasks?.reset?.();
   clearStatusLine();
   $("hist").replaceChildren();
   renderEmptyState();
@@ -520,6 +522,8 @@ async function send(engine, again = false, turn = null) {
   if (fresh && $("text").value.trim() && await window.LoreEchoActions?.takeChron($("text").value.trim())) { $("text").value = ""; grow(); return; }
   if (fresh && window.LoreEchoCollect?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
   if (fresh && window.LoreEchoPage?.take()) return;
+  const rawInput = $("text").value.trim();
+  if (fresh && rawInput && !window.LoreEchoFocus?.take?.() && !window.LoreEchoSel?.active?.() && await window.LoreEchoTasks?.tryPlan?.(rawInput)) return;
   const speak = !!window.LoreVoice?.wantsSpeech();
   const focusCur = window.LoreEchoFocus?.current?.() ?? null;
   const turnMeta = focusCur
