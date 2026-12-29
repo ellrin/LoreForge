@@ -5792,6 +5792,24 @@ body,
   cursor: default;
 }
 
+.zen-ask-echo {
+  appearance: none;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--zen-border-strong);
+  background: transparent;
+  color: var(--zen-ink-muted);
+  font-family: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.zen-ask-echo:hover {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+
 .zen-pace-footer {
   display: flex;
   align-items: center;
@@ -6251,6 +6269,34 @@ body,
   display: grid;
   grid-template-columns: 1fr auto auto;
   gap: 10px;
+}
+
+.folder-import-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.folder-import-opts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.folder-mode-seg {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.folder-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--muted);
+  cursor: pointer;
 }
 
 .found-card {

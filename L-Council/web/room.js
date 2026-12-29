@@ -938,20 +938,26 @@
       menu.hidden = !show;
       $("#main header .where")?.setAttribute("aria-expanded", String(!!show));
       if (!show) return;
-      menu.replaceChildren(...r.files.map((f) => {
+      const items = r.files.map((f) => {
         const b = el("button", "", f.title); b.type = "button"; b.title = f.title; b.setAttribute("role", "menuitem");
         b.onclick = () => { fileMenu(false); r.read(f); };
         return b;
-      }));
+      });
+      if (on.shareFile) {
+        const add = el("button", "", "＋ 分享檔案…"); add.type = "button"; add.setAttribute("role", "menuitem");
+        add.onclick = () => { fileMenu(false); on.shareFile(); };
+        items.push(add);
+      }
+      menu.replaceChildren(...items);
     }
     function fillRecord(node, s) {
       node.hidden = false;
       const r = s.record, head = node.querySelector("header"), sheet = node.querySelector(".sheet");
       const words = [el("b", "", "議題"), el("span", "grow")];
-      if (r.files.length) {
+      if (r.files.length || on.shareFile) {
         const where = el("button", "where files"); where.type = "button"; where.setAttribute("aria-haspopup", "menu");
         const more = el("span", "ico-in"); more.dataset.icon = "chevron";
-        where.append(el("b", "", "資料"), el("span", "", String(r.files.length)), more);
+        where.append(el("b", "", "資料"), ...(r.files.length ? [el("span", "", String(r.files.length))] : []), more);
         where.onclick = () => fileMenu($("#main .secs").hidden, r);
         words.push(where);
       }

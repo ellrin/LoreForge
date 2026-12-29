@@ -16,6 +16,7 @@ import { DistrictLandmarkSkyline, HubSpireLandmark } from "./DistrictLandmarks";
 import type { TemplateRoomKind } from "./objectiveResolver";
 import { COURSE_REQUIRED_TAGS, matchFacilitiesForCourse, type FacilityTag } from "./facilityRegistry";
 import type { Road } from "./useWorld";
+import { invokeEcho } from "./api";
 import type { ChronPlanResult } from "./ReviewPanel";
 
 export interface MapCameraState {
@@ -1471,6 +1472,16 @@ export function EchoCompanionModal({
           )}
           <button type="button" className="secondary-btn" onClick={onOpenReview}>
             {dueReviewCount > 0 ? `複習 ${dueReviewCount} 個概念` : "學習分析"}
+          </button>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => {
+              void invokeEcho({ launch: true });
+              onClose();
+            }}
+          >
+            開啟 L-Echo
           </button>
         </div>
       </section>

@@ -17,7 +17,7 @@ import {
 } from "./lectureSeminars";
 import { ProfessorPortrait3D } from "./ProfessorPortrait3D";
 import { DocSchematicVisual } from "./DocSchematicVisual";
-import { openLink } from "./api";
+import { invokeEcho, openLink } from "./api";
 import { lectureKey } from "./concepts";
 import type { SourceRef } from "./lessonAdapter";
 import { PredictCard } from "./PredictCard";
@@ -1440,9 +1440,19 @@ export function DigitalLectureBoard({
                       取消
                     </button>
                   ) : (
-                    <button type="submit" className="zen-ask-send" disabled={!askInput.trim()}>
-                      送出
-                    </button>
+                    <>
+                      <button type="submit" className="zen-ask-send" disabled={!askInput.trim()}>
+                        送出
+                      </button>
+                      <button
+                        type="button"
+                        className="zen-ask-echo"
+                        title="開啟 L-Echo 助教討論這一段"
+                        onClick={() => void invokeEcho({ function: "ask", prompt: askInput.trim() || undefined })}
+                      >
+                        問 Echo
+                      </button>
+                    </>
                   )}
                 </form>
               )}
