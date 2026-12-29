@@ -6,7 +6,7 @@
 // kb-server 沒開（或用到一半斷線）→ 顯示離線；每 pollMinutes 分鐘更新一次，頁面隱藏時暫停。
 // 小尺寸（小工具高度 < 320）：數字縮成一行、按鈕排成一列、不顯示「最近學到」。
 // 預覽（python3 -m http.server）連不到 kb-server 時用 core/mock.js 的假資料；網址加 ?kb=offline 看離線畫面。
-import { h, pad2, injectCSS } from '../core/util.js';
+import { h, pad2, injectCSS, lorePortResolver } from '../core/util.js';
 
 injectCSS('knowledge', `
 :where(.kn) { height: 100%; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
@@ -59,11 +59,11 @@ export default {
   tag: 'KB',
   defaultSize: { w: 360, h: 420 },
   minSize: { w: 240, h: 240 },
-  defaultConfig: { server: 'http://127.0.0.1:7700', recentDays: 7, recentMax: 8, pollMinutes: 5, notify: true, sound: 'Glass' },
+  defaultConfig: { recentDays: 7, recentMax: 8, pollMinutes: 5, notify: true, sound: 'Glass' },
 
   mount(body, ctx) {
     const cfg = ctx.config;
-    const base = () => String(cfg.server || 'http://127.0.0.1:7700').replace(/\/+$/, '');
+    const ports = lorePortResolver(ctx, 'kb', 7700, cfg.server);
     let mock = null, mockP = null;    // 預覽用假 kb-server
     let online = null;                // null = 還不知道
     let stats = null, due = [], recent = [];
@@ -71,12 +71,11 @@ export default {
     let notifyTimes = ['09:00', '21:00'];
     let lastLoad = 0, lastSlot = null, showHelp = false;
 
-    async function api(method, path, body) {
-      if (mock) return mock(method, path, body);
+    async function fetchOnce(baseUrl, method, path, body) {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 6000);
       try {
-        const r = await fetch(base() + path, {
+        const r = await fetch(baseUrl + path, {
           method, signal: ctl.signal,
           headers: body ? { 'content-type': 'application/json' } : {},
           body: body ? JSON.stringify(body) : undefined,
@@ -84,7 +83,28 @@ export default {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { status: r.status });
         return data;
+      } finally { clearTimeout(t); }
+    }
+
+    async function api(method, path, body) {
+      if (mock) return mock(method, path, body);
+      const baseUrl = await ports.resolve();
+      try {
+        return await fetchOnce(baseUrl, method, path, body);
       } catch (e) {
+        if (!e.status) {
+          const next = await ports.resolve(true);
+          if (next !== baseUrl) {
+            try {
+              return await fetchOnce(next, method, path, body);
+            } catch (e2) {
+              if (!e2.status) ports.invalidate();
+              e = e2;
+            }
+          } else {
+            ports.invalidate();
+          }
+        }
         // 瀏覽器預覽：一開始就連不到真的 kb-server 才改用假資料（?kb=offline 可看離線畫面）；
         // 用到一半斷線則顯示離線，不偷偷換成假資料。
         if (!bridged && !e.status && online !== true && qs.get('kb') !== 'offline') {
@@ -93,10 +113,13 @@ export default {
           return mock(method, path, body);
         }
         throw e;
-      } finally { clearTimeout(t); }
+      }
     }
 
-    const open = route => ctx.call('open', `${base()}/#/${route}`).catch(() => {});
+    const open = async route => {
+      const baseUrl = await ports.resolve();
+      ctx.call('open', `${baseUrl}/#/${route}`).catch(() => {});
+    };
 
     // ---------- DOM ----------
     const statsEl = h('div.kn-stats');
@@ -112,6 +135,7 @@ export default {
     async function load() {
       lastLoad = Date.now();
       try {
+        await ports.resolve(online === false);
         const [st, d, r] = await Promise.all([
           api('GET', '/api/stats'),
           api('GET', '/api/recall/due?limit=30'),
@@ -183,7 +207,7 @@ export default {
           h('div.kn-off-row', {},
             h('button.btn', { onclick: () => { note = ''; load(); } }, h('span', {}, '重試')),
             h('button.btn.ghost.kn-help', { onclick: () => { showHelp = !showHelp; render(); }, 'aria-expanded': String(showHelp), 'aria-label': '怎麼啟動知識庫', title: '怎麼啟動知識庫' }, h('span', {}, '?'))),
-          showHelp ? h('span.s', {}, `連不到 ${base()}。在 L-Brain 執行 cargo run -p kb-server，或用 scripts/install-launchd.sh 設定登入時自動啟動。`) : null));
+          showHelp ? h('span.s', {}, `連不到 ${ports.current()}。在 L-Brain 執行 cargo run -p kb-server，或用 scripts/install-launchd.sh 設定登入時自動啟動。`) : null));
         return;
       }
       if (!main.contains(statsEl)) main.replaceChildren(statsEl, h('div', {}, quizHead, quiz), h('div.kn-recent-wrap', {}, recentHead, recentList));

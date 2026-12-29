@@ -1,6 +1,6 @@
 // L-Lab 桌面摘要小工具：顯示連線主機、進行中訓練與異常告警。
-// 透過本機 http://127.0.0.1:7920/api/deck/summary 輪詢（L-Lab 未開時安靜待機）。
-import { h, injectCSS } from '../core/util.js';
+// 透過 `lorePorts` 動態查詢 L-Lab 本機 port（預設 dev 退回 7920）輪詢 /api/deck/summary（未開時安靜待機）。
+import { h, injectCSS, lorePortResolver } from '../core/util.js';
 
 injectCSS('lab', `
 :where(.llab) { height: 100%; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; }
@@ -20,11 +20,11 @@ export default {
   tag: 'LAB',
   defaultSize: { w: 360, h: 190 },
   minSize: { w: 220, h: 120 },
-  defaultConfig: { baseUrl: 'http://127.0.0.1:7920', pollSec: 30 },
+  defaultConfig: { pollSec: 30 },
 
   mount(body, ctx) {
     const cfg = ctx.config;
-    const baseUrl = cfg.baseUrl || 'http://127.0.0.1:7920';
+    const ports = lorePortResolver(ctx, 'lb', 7920, cfg.baseUrl);
     const root = h('div.llab');
     body.append(root);
 
@@ -65,14 +65,31 @@ export default {
       ctx.refreshHits?.();
     }
 
+    async function fetchSummary(url) {
+      const res = await fetch(`${url}/api/deck/summary`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('bad status');
+      return res.json();
+    }
+
     async function load() {
+      const url = await ports.resolve(offline);
       try {
-        const res = await fetch(`${baseUrl}/api/deck/summary`, { cache: 'no-store' });
-        if (!res.ok) throw new Error('bad status');
-        data = await res.json();
+        data = await fetchSummary(url);
         offline = false;
       } catch {
-        offline = true;
+        const next = await ports.resolve(true);
+        if (next !== url) {
+          try {
+            data = await fetchSummary(next);
+            offline = false;
+          } catch {
+            ports.invalidate();
+            offline = true;
+          }
+        } else {
+          ports.invalidate();
+          offline = true;
+        }
       }
       render();
     }

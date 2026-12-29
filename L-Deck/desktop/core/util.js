@@ -137,3 +137,44 @@ export function injectCSS(id, css) {
   if (document.getElementById('css-' + id)) return;
   document.head.prepend(h('style#css-' + id, { textContent: css }));
 }
+
+/**
+ * 動態解析 LoreForge 桌面 App 的本機 HTTP 位址（透過 Swift `lorePorts` 讀 ports.json）。
+ * - 若使用者在 layout.json 設定了非預設網址，尊重該自訂網址。
+ * - 否則優先使用 `lorePorts[app]`，找不到（例如預覽模式或 dev 伺服器）時退回預設 dev port。
+ * - `resolve(true)` 會在連線失敗或離線重試時重新查最新 port（處理 App 重啟換 port）。
+ */
+export function lorePortResolver(ctx, app, defaultPort, configuredUrl = '') {
+  const defaultBase = `http://127.0.0.1:${defaultPort}`;
+  const configured = String(configuredUrl || '').replace(/\/+$/, '');
+  const isDefault = !configured || configured === defaultBase || configured === `http://localhost:${defaultPort}`;
+  const fallback = configured || defaultBase;
+  let current = null;
+  let inflight = null;
+
+  async function query() {
+    try {
+      const ports = await ctx.call('lorePorts');
+      const port = ports && typeof ports === 'object' ? ports[app] : null;
+      if (Number.isInteger(port) && port > 0 && port <= 65535) {
+        return (current = `http://127.0.0.1:${port}`);
+      }
+    } catch { /* fallback */ }
+    return (current = fallback);
+  }
+
+  function resolve(force = false) {
+    if (!isDefault) return Promise.resolve((current = configured));
+    if (!force && current) return Promise.resolve(current);
+    if (!inflight) {
+      inflight = query().finally(() => { inflight = null; });
+    }
+    return inflight;
+  }
+
+  return {
+    resolve,
+    invalidate() { current = null; },
+    current() { return current || fallback; },
+  };
+}

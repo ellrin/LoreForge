@@ -139,6 +139,7 @@ export function createMock(emit) {
         return mockGit;
       }
       case 'pickFolders': return [];
+      case 'lorePorts': return {};
       case 'syncState': return true;
       case 'appIcon': return null;
       case 'pickApps': return [];
