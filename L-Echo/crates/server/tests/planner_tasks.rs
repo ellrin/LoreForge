@@ -1393,3 +1393,144 @@ async fn brain_council_control_and_chron_plan_composable_actions() {
     assert_eq!(ct_plan["task"]["steps"][0]["action"], "control.open");
     assert_eq!(ct_plan["task"]["steps"][0]["args"]["url"], "lore-ct://ai");
 }
+
+#[tokio::test]
+async fn slide_from_folder_plans_and_forwards_brief_slide_count_todeck_mode_and_options() {
+    let payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured = payloads.clone();
+    let sc_router = Router::new().route(
+        "/api/decks/from-folder",
+        post(move |Json(b): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                captured.lock().unwrap().push(b.clone());
+                let mode = b["todeck_mode"].as_str().unwrap_or("review");
+                let jid = format!("job_{mode}_01");
+                (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "action": "todeck_job",
+                        "id": jid,
+                        "job": jid,
+                        "source_path": b["folder_path"],
+                        "url": format!("lore-sc://job/{jid}")
+                    })),
+                )
+            }
+        }),
+    );
+    let sc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sc_url = format!("http://{}", sc_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(sc_listener, sc_router).await.unwrap() });
+
+    let h = Harness::new(Llm::none());
+    h.shared.tasks.set_app_url("sc", sc_url);
+
+    // 1. Direct full-auto presentation generation from a media folder.
+    let (st, direct_plan) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "嘿 Echo，我想要做一份 20 頁介紹 LoreForge 的投影片，素材放在 ~/Downloads/LoreForge-Presentation，直接幫我用 L-Slide 生成"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(direct_plan["kind"], "plan", "{direct_plan}");
+    let direct_step = &direct_plan["task"]["steps"][0];
+    assert_eq!(direct_step["app"], "sc");
+    assert_eq!(direct_step["action"], "slide.from_folder");
+    assert_eq!(direct_step["args"]["slide_count"], 20);
+    assert_eq!(direct_step["args"]["todeck_mode"], "direct");
+    assert!(direct_step["args"]["brief"].as_str().unwrap_or("").contains("LoreForge"));
+
+    let tid_direct = direct_plan["task"]["id"].as_str().unwrap().to_string();
+    let (st, direct_done) = h.json("POST", &format!("/api/tasks/{tid_direct}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(direct_done["task"]["status"], "done", "{direct_done}");
+    assert_eq!(direct_done["task"]["outputs"]["deck"], "job_direct_01");
+    assert_eq!(direct_done["task"]["outputs"]["url"], "lore-sc://job/job_direct_01");
+
+    // 2. Interactive review mode + explicit model request.
+    let (st, review_plan) = h
+        .json(
+            "POST",
+            "/api/plan",
+            Some(json!({
+                "messages": [{
+                    "role": "user",
+                    "text": "幫我做一份 12 頁介紹 LoreForge 的投影片，素材放在 ~/Downloads/LoreForge-Presentation，我想先確認大綱版型，用 claude-sonnet-4-6"
+                }]
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(review_plan["kind"], "plan", "{review_plan}");
+    let review_step = &review_plan["task"]["steps"][0];
+    assert_eq!(review_step["args"]["slide_count"], 12);
+    assert_eq!(review_step["args"]["todeck_mode"], "review");
+    assert_eq!(review_step["args"]["model"], "claude-sonnet-4-6");
+
+    let tid_review = review_plan["task"]["id"].as_str().unwrap().to_string();
+    let (st, review_done) = h.json("POST", &format!("/api/tasks/{tid_review}/confirm"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(review_done["task"]["status"], "done", "{review_done}");
+    assert_eq!(review_done["task"]["outputs"]["deck"], "job_review_01");
+
+    // 3. Executor forwards all optional fields (`brief`, `slide_count`, `todeck_mode`, `engine`, `model`, `style`, `lang`, `notes`).
+    let custom_task = h
+        .shared
+        .tasks
+        .create(
+            "自訂簡報選項".into(),
+            None,
+            vec![le_server::tasks::TaskStep {
+                step_id: "s1".into(),
+                app: "sc".into(),
+                action: "slide.from_folder".into(),
+                label: "L-Slide 自訂參數生成".into(),
+                args: json!({
+                    "folder_path": "~/Downloads/LoreForge-Presentation",
+                    "brief": "介紹 LoreForge 生態系",
+                    "slide_count": "16",
+                    "todeck_mode": "direct",
+                    "engine": "agy",
+                    "model": "gemini-2.5-pro",
+                    "style": "dark-hud",
+                    "lang": "zh",
+                    "notes": "zh"
+                }),
+                status: le_server::tasks::StepStatus::AwaitingConfirm,
+                result: None,
+                error: None,
+            }],
+        )
+        .unwrap();
+    let (st, custom_done) = h.json("POST", &format!("/api/tasks/{}/confirm", custom_task.id), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(custom_done["task"]["status"], "done", "{custom_done}");
+
+    let sent = payloads.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[0]["folder_path"].as_str().unwrap().ends_with("/Downloads/LoreForge-Presentation"));
+    assert_eq!(sent[0]["slide_count"], 20);
+    assert_eq!(sent[0]["todeck_mode"], "direct");
+    assert!(sent[0]["brief"].as_str().unwrap_or("").contains("LoreForge"));
+
+    assert_eq!(sent[1]["slide_count"], 12);
+    assert_eq!(sent[1]["todeck_mode"], "review");
+    assert_eq!(sent[1]["model"], "claude-sonnet-4-6");
+
+    assert_eq!(sent[2]["brief"], "介紹 LoreForge 生態系");
+    assert_eq!(sent[2]["slide_count"], 16);
+    assert_eq!(sent[2]["todeck_mode"], "direct");
+    assert_eq!(sent[2]["engine"], "agy");
+    assert_eq!(sent[2]["model"], "gemini-2.5-pro");
+    assert_eq!(sent[2]["style"], "dark-hud");
+    assert_eq!(sent[2]["lang"], "zh");
+    assert_eq!(sent[2]["notes"], "zh");
+}

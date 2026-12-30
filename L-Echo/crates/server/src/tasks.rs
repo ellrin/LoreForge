@@ -509,6 +509,66 @@ async fn exec_slide_from_folder(s: &Shared, args: &Value, outputs: &mut TaskOutp
     payload.remove("folder");
     payload.remove("path");
     payload.insert("folder_path".into(), json!(folder_path));
+
+    // Normalize optional presentation-generation parameters for `POST /api/decks/from-folder`.
+    if let Some(m) = payload.remove("todeckMode") {
+        payload.entry("todeck_mode").or_insert(m);
+    }
+    if let Some(mode_val) = payload.get("mode").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase())
+        && matches!(mode_val.as_str(), "direct" | "review")
+    {
+        payload.remove("mode");
+        payload.entry("todeck_mode").or_insert_with(|| json!(mode_val));
+    }
+    if let Some(mode) = payload.get("todeck_mode").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(mode.as_str(), "direct" | "review") {
+            payload.insert("todeck_mode".into(), json!(mode));
+        } else {
+            payload.remove("todeck_mode");
+        }
+    } else if payload.get("todeck_mode").is_some_and(Value::is_null) {
+        payload.remove("todeck_mode");
+    }
+
+    if let Some(alt_count) = payload.remove("slides").or_else(|| payload.remove("pages")) {
+        payload.entry("slide_count").or_insert(alt_count);
+    }
+    if let Some(raw_count) = payload.remove("slide_count") {
+        let parsed = raw_count
+            .as_u64()
+            .or_else(|| raw_count.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| (1..=100).contains(&n));
+        if let Some(n) = parsed {
+            payload.insert("slide_count".into(), json!(n));
+        }
+    }
+
+    if let Some(brief_val) = payload.remove("brief") {
+        if let Some(text) = brief_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            payload.insert("brief".into(), json!(text));
+        } else if let Some(arr) = brief_val.as_array() {
+            let lines: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if !lines.is_empty() {
+                payload.insert("brief".into(), json!(lines));
+            }
+        }
+    }
+
+    for key in ["engine", "model", "style", "lang", "notes", "name", "mode", "length", "audience"] {
+        if let Some(val) = payload.remove(key) {
+            if let Some(text) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                payload.insert(key.into(), json!(text));
+            }
+        }
+    }
+
     if let Some(research) = substitute_str(
         payload.get("research").and_then(Value::as_str),
         "$chron_project_id",
@@ -534,6 +594,7 @@ async fn exec_slide_from_folder(s: &Shared, args: &Value, outputs: &mut TaskOutp
     if let Some(deck) = body
         .get("name")
         .or_else(|| body.pointer("/job/id"))
+        .or_else(|| body.get("job"))
         .or_else(|| body.get("id"))
         .and_then(Value::as_str)
         .filter(|d| !d.is_empty())

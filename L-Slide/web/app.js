@@ -3134,7 +3134,7 @@ async function invokeEcho(fn, prompt) {
   return r;
 }
 
-/** 從資料夾匯入／建立…: open/import a .pptx folder, run todeck on a LaTeX paper folder, or create a blank deck via POST /api/decks/from-folder. */
+/** 從資料夾匯入／建立…: open/import a .pptx folder, run todeck on a LaTeX paper or media/GIF folder, or create a blank deck via POST /api/decks/from-folder. */
 function openFromFolder() {
   LoreShell.form({
     title: "從資料夾匯入／建立",
@@ -3142,25 +3142,53 @@ function openFromFolder() {
       const pathIn = h("input", {
         class: "set-input",
         id: "scFolderPath",
-        placeholder: "~/Slides/talk 或含 .pptx / main.tex 的資料夾",
+        placeholder: "~/Downloads/talk 或含 .pptx／論文／圖片素材的資料夾",
         spellcheck: "false",
         autocomplete: "off",
       });
       const modeSel = h("select", { class: "set-input", id: "scFolderMode" },
-        h("option", { value: "" }, "自動判斷（開啟 .pptx 或從論文建立）"),
+        h("option", { value: "" }, "自動判斷（.pptx／論文／素材資料夾）"),
+        h("option", { value: "review" }, "先微調大綱與版型"),
+        h("option", { value: "direct" }, "直接生成"),
         h("option", { value: "import" }, "匯入 .pptx 副本至工作區"),
         h("option", { value: "create" }, "建立空白簡報"),
       );
+      const briefIn = h("textarea", {
+        class: "set-input",
+        id: "scFolderBrief",
+        rows: "2",
+        placeholder: "主題、對象或想強調的重點（選填）",
+        style: "resize:vertical;min-height:48px",
+      });
+      const countIn = h("input", {
+        class: "set-input",
+        id: "scFolderCount",
+        type: "number",
+        min: "1",
+        max: "100",
+        step: "1",
+        placeholder: "自動",
+      });
       const nameIn = h("input", {
         class: "set-input",
         id: "scFolderName",
         placeholder: "留空自動使用檔案或資料夾名稱",
         autocomplete: "off",
       });
+      const genFields = h("div", { id: "scFolderGenFields", style: "display:grid;gap:10px" },
+        h("label", { class: "field" }, h("span", {}, "簡報說明 / 主題（選填）"), briefIn),
+        h("label", { class: "field" }, h("span", {}, "頁數（選填）"), countIn),
+      );
+      const syncGenFields = () => {
+        genFields.hidden = modeSel.value === "import" || modeSel.value === "create";
+      };
+      modeSel.addEventListener("change", syncGenFields);
+      syncGenFields();
       const err = h("p", { class: "set-err", id: "scFolderErr", role: "alert" });
       body.append(
         h("label", { class: "field" }, h("span", {}, "資料夾或 .pptx 路徑"), pathIn),
         h("label", { class: "field" }, h("span", {}, "方式"), modeSel),
+        genFields,
         h("label", { class: "field" }, h("span", {}, "簡報名稱（選填）"), nameIn),
         err,
       );
@@ -3172,7 +3200,9 @@ function openFromFolder() {
         primary: true,
         run: async (_dlg, body) => {
           const folderPath = $("#scFolderPath", body).value.trim();
-          const mode = $("#scFolderMode", body).value;
+          const modeVal = $("#scFolderMode", body).value;
+          const brief = $("#scFolderBrief", body).value.trim();
+          const countRaw = $("#scFolderCount", body).value.trim();
           const name = $("#scFolderName", body).value.trim();
           const err = $("#scFolderErr", body);
           err.textContent = "";
@@ -3183,13 +3213,29 @@ function openFromFolder() {
           }
           try {
             const payload = { folder_path: folderPath };
-            if (mode) payload.mode = mode;
+            if (modeVal === "import" || modeVal === "create") {
+              payload.mode = modeVal;
+            } else if (modeVal === "review" || modeVal === "direct") {
+              payload.todeck_mode = modeVal;
+            }
+            if (modeVal !== "import" && modeVal !== "create") {
+              if (brief) payload.brief = brief;
+              if (countRaw) {
+                const n = Number.parseInt(countRaw, 10);
+                if (!Number.isFinite(n) || n < 1 || n > 100) {
+                  err.textContent = "頁數請輸入 1 到 100 之間的整數";
+                  $("#scFolderCount", body).focus();
+                  return false;
+                }
+                payload.slide_count = n;
+              }
+            }
             if (name) payload.name = name;
             const r = await api("/api/decks/from-folder", { body: payload });
             if (r?.action === "todeck_job") {
               const jid = r.job || r.id;
               if (jid && typeof TDJ !== "undefined" && TDJ.open) TDJ.open(jid);
-              toast("已開始從論文資料夾建立簡報");
+              toast("已開始從資料夾建立簡報");
             } else if (r?.name) {
               openByName(r.name);
               toast(r.action === "imported_pptx" ? `已匯入「${r.name}」` : r.action === "created_deck" ? `已建立「${r.name}」` : `已開啟「${r.name}」`);

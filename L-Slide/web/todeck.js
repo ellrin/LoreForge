@@ -177,7 +177,7 @@ const TD_STAGES = [
   ["source", "讀論文"], ["notation", "對照表"], ["terms", "名詞"], ["profile", "風格"],
   ["outline", "大綱"], ["review", "微調"], ["slides", "投影片"], ["polish", "排版"],
 ];
-const TD_KINDS = { cover: "封面", background: "背景", challenge: "問題", overview: "總覽", method: "方法", loss: "損失", training: "訓練細節", results: "結果", ablation: "消融", visual: "視覺化", opinion: "我的看法", takeaway: "Take home", thanks: "致謝" };
+const TD_KINDS = { cover: "封面", title: "封面", section: "章節", divider: "章節", background: "背景", challenge: "問題", overview: "總覽", method: "方法", loss: "損失", training: "訓練細節", results: "結果", ablation: "消融", visual: "視覺化", content: "內容", demo: "功能", case: "案例", opinion: "我的看法", summary: "總結", takeaway: "Take home", closing: "結尾", thanks: "致謝" };
 
 const TDAPI = {
   async j(path, opt) {
@@ -472,7 +472,9 @@ const TDJ = (() => {
     const snap = J.snap, rv = snap.review ?? { outline: [], figures: [], unknown: [] };
     const root = shellEl();
     const rows = rv.outline.map((r) => ({ ...r, figs: [...(r.figs ?? [])] }));
-    const outlineStruct = (l) => JSON.stringify(l.map((r) => [r.id, r.title, r.figs]));
+    const arrangements = Array.isArray(rv.arrangements) ? rv.arrangements : [];
+    const hasLayouts = arrangements.length > 0 || rows.some((r) => typeof r.layout === "string" || typeof r.takeaway === "string");
+    const outlineStruct = (l) => JSON.stringify(l.map((r) => [r.id, r.title, r.figs, r.layout ?? "", r.takeaway ?? ""]));
     const initOutlineStruct = outlineStruct(rows);
     const hasManualOutlineEdits = () => outlineStruct(rows) !== initOutlineStruct;
     const figs = new Map(rv.figures.map((f) => [f.id, f]));
@@ -495,7 +497,8 @@ const TDJ = (() => {
     const anyCands = briefCands.length > 0 || [...ptCands.values()].some((l) => l.length);
     // 我想補充: the job's lines, or the unsent ones a 長度／語言 redo carried over
     const BRIEF_MAX = 8, BRIEF_LEN = 300;
-    const briefBase = (snap.options?.brief ?? snap.params?.brief ?? []).map(String);
+    const rawBrief = snap.options?.brief ?? snap.params?.brief;
+    const briefBase = (Array.isArray(rawBrief) ? rawBrief : rawBrief ? [rawBrief] : []).map(String);
     let lines = keep?.brief ? [...keep.brief] : [...briefBase];
     const cleanBrief = () => lines.map((x) => x.trim()).filter(Boolean);
     const briefDirty = () => JSON.stringify(cleanBrief()) !== JSON.stringify(briefBase);
@@ -546,6 +549,37 @@ const TDJ = (() => {
             },
           }, `✦ ${cs.length} 個預想選項`);
         }
+        let metaRow = null;
+        if (hasLayouts) {
+          const layoutOpts = [E("option", { value: "" }, "自動版型")];
+          for (const a of arrangements) {
+            layoutOpts.push(E("option", { value: a.id }, a.name || a.id));
+          }
+          if (r.layout && !arrangements.some((a) => a.id === r.layout)) {
+            layoutOpts.push(E("option", { value: r.layout }, r.layout));
+          }
+          const layoutSel = E("select", {
+            class: "tdj-sel tdj-layout",
+            "aria-label": "版型",
+            title: r.focal ? `視覺焦點：${r.focal}` : "選擇版型",
+            style: "min-width:112px;max-width:180px;height:26px;font-size:12px;flex:none",
+            onchange: (e) => { r.layout = e.target.value; },
+          }, ...layoutOpts);
+          layoutSel.value = r.layout ?? "";
+          const tk = E("input", {
+            class: "tk",
+            value: r.takeaway ?? "",
+            placeholder: "底部一句結論（留空則不顯示）",
+            "aria-label": "底部結論",
+            style: "flex:1 1 180px;font-size:12px;color:var(--muted)",
+            oninput: (e) => { r.takeaway = e.target.value; },
+            onchange: (e) => { r.takeaway = e.target.value; },
+          });
+          metaRow = E("div", {
+            class: "tdj-row-meta",
+            style: "grid-column:3 / -2;display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0",
+          }, layoutSel, tk);
+        }
         list.append(E("li", { class: "row" },
           E("span", { class: "mv" },
             E("button", { type: "button", class: "ico tiny", "aria-label": "上移", disabled: i === 0, onclick: () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; paintRows(); } }, ic("up")),
@@ -555,6 +589,7 @@ const TDJ = (() => {
           th,
           E("span", { class: "pw" }, pt, badge, pm),
           E("button", { type: "button", class: "ico tiny", "aria-label": "刪除", onclick: () => { rows.splice(i, 1); paintRows(); } }, ic("trash")),
+          metaRow,
           pc));
       });
       paint(list);
@@ -581,7 +616,7 @@ const TDJ = (() => {
     const usable = (x) => [x.id, x.with, x.to].every((id) => !id || at(id) >= 0);
     function applyS(x) {
       const i = at(x.id), fresh = () => `n${++newId}`;
-      const row = (kind, title, point, fig) => ({ id: fresh(), kind, title: title ?? "", point: point ?? "", figs: fig ? [fig] : [] });
+      const row = (kind, title, point, fig, layout = "") => ({ id: fresh(), kind, title: title ?? "", point: point ?? "", figs: fig ? [fig] : [], ...(hasLayouts ? { layout, takeaway: "" } : {}) });
       switch (x.op) {
         case "add": rows.splice(x.to ? at(x.to) + 1 : 0, 0, row(x.kind, x.title, x.point, x.fig)); break;
         case "remove": rows.splice(i, 1); break;
@@ -596,7 +631,7 @@ const TDJ = (() => {
           break;
         }
         case "merge": { const w = rows[at(x.with)]; if (x.title) rows[i].title = x.title; for (const f of w.figs) if (!rows[i].figs.includes(f)) rows[i].figs.push(f); rows.splice(at(x.with), 1); break; }
-        case "split": rows.splice(i + 1, 0, row(rows[i].kind, x.title, x.point)); break;
+        case "split": rows.splice(i + 1, 0, row(rows[i].kind, x.title, x.point, null, rows[i].layout ?? "")); break;
       }
       x.state = "applied";
       paintRows();
@@ -806,7 +841,13 @@ const TDJ = (() => {
     candSw?.setAttribute("aria-checked", String(pdPref.get("cands", true)));
 
     body.append(strip, ...(wl ? [wl] : []), bB, ...(bS ? [bS] : []), bOut, bQ, bT);
-    const rowsOut = () => rows.map((r) => ({ id: r.id, kind: r.kind, title: r.title, figs: r.figs, point: r.point }));
+    const rowsOut = () => rows.map((r) => {
+      const out = { id: r.id, kind: r.kind, title: r.title, figs: r.figs, point: r.point };
+      if (hasLayouts || r.layout !== undefined) out.layout = (r.layout ?? "").trim();
+      if (hasLayouts || r.takeaway !== undefined) out.takeaway = (r.takeaway ?? "").trim();
+      if (r.focal) out.focal = r.focal;
+      return out;
+    });
     const submit = async (skip) => {
       if (J.busy) return;
       J.busy = true;
