@@ -94,6 +94,11 @@ pub struct ParsedIntent {
     pub inspect_file: Option<String>,
     pub milestones: Vec<String>,
     pub goal_text: String,
+    pub slide_brief: Option<String>,
+    pub slide_count: Option<u32>,
+    pub slide_todeck_mode: Option<&'static str>,
+    pub slide_engine: Option<String>,
+    pub slide_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -298,6 +303,158 @@ fn extract_project_name(text: &str) -> Option<String> {
     None
 }
 
+/// Extract an explicit target slide count such as `"20 頁"`, `"15張"`, `"12 slides"`, `"12-slide"`.
+pub fn extract_slide_count(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num_str = &text[start..i];
+            let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            if left_ok && let Ok(n) = num_str.parse::<u32>() && (1..=100).contains(&n) {
+                let rest = text[i..].trim_start_matches(|c: char| c.is_whitespace() || c == '-');
+                let rest_lower = rest.to_lowercase();
+                let has_unit = rest.starts_with('頁')
+                    || rest.starts_with('張')
+                    || rest_lower.starts_with("slides")
+                    || rest_lower.starts_with("slide")
+                    || rest_lower.starts_with("pages")
+                    || rest_lower.starts_with("page");
+                if has_unit {
+                    return Some(n);
+                }
+            }
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+    }
+    None
+}
+
+/// Detect whether the user wants full-auto `"direct"` generation or interactive `"review"` first.
+pub fn detect_slide_todeck_mode(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if [
+        "先微調", "微調大綱", "我要介入", "手動介入", "挑版型", "選版型", "改版型",
+        "確認大綱", "先確認大綱", "先看大綱", "先確認", "大綱版型", "review",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return Some("review");
+    }
+    if [
+        "直接生成", "直接幫我", "全程自動", "全自動", "幫我直接做完", "直接做完",
+        "直接產生", "直接產出", "一鍵生成", "不用確認", "direct",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return Some("direct");
+    }
+    None
+}
+
+/// Extract optional explicit `engine` and `model` overrides requested for L-Slide generation.
+pub fn extract_slide_engine_model(text: &str) -> (Option<String>, Option<String>) {
+    let lower = text.to_lowercase();
+    let mut engine = None;
+    let mut model = None;
+
+    for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '，' | '。' | '、' | '；' | '（' | '）' | '(' | ')' | '「' | '」' | '"' | '\'' | '`')) {
+        let tok = raw.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.'));
+        if tok.is_empty() || tok.contains('/') {
+            continue;
+        }
+        let tl = tok.to_lowercase();
+        if let Some(v) = tl.strip_prefix("engine=").or_else(|| tl.strip_prefix("engine:")) {
+            if !v.is_empty() {
+                engine = Some(v.to_string());
+            }
+            continue;
+        }
+        if let Some(v) = tok
+            .strip_prefix("model=")
+            .or_else(|| tok.strip_prefix("MODEL="))
+            .or_else(|| tok.strip_prefix("model:"))
+            .or_else(|| tok.strip_prefix("MODEL:"))
+        {
+            if !v.is_empty() {
+                model = Some(v.to_string());
+            }
+            continue;
+        }
+        let looks_like_model_id = (tl.starts_with("claude-")
+            || tl.starts_with("gemini-")
+            || tl.starts_with("gpt-")
+            || tl.starts_with("o3-")
+            || tl.starts_with("o4-")
+            || tl.starts_with("qwen")
+            || tl.starts_with("deepseek-")
+            || tl.starts_with("llama-"))
+            && tok.len() >= 5;
+        if looks_like_model_id && model.is_none() {
+            model = Some(tok.to_string());
+        }
+    }
+
+    if engine.is_none() {
+        if ["本機模型", "本地模型", "用本機", "用本地", "local engine"].iter().any(|k| lower.contains(k)) {
+            engine = Some("local".into());
+        } else if ["用 claude", "claude 引擎", "用claude"].iter().any(|k| lower.contains(k)) {
+            engine = Some("claude".into());
+        } else if ["用 codex", "codex 引擎", "用codex"].iter().any(|k| lower.contains(k)) {
+            engine = Some("codex".into());
+        } else if ["用 agy", "用agy"].iter().any(|k| lower.contains(k)) {
+            engine = Some("agy".into());
+        }
+    }
+
+    (engine, model)
+}
+
+/// Extract a concise presentation brief from the user's request, stripping wake words and raw paths.
+pub fn extract_slide_brief(text: &str, folder_path: Option<&str>) -> Option<String> {
+    let mut s = text.trim().to_string();
+    for prefix in [
+        "嘿 Echo", "嘿 echo", "嗨 Echo", "嗨 echo", "哈囉 Echo", "哈囉 echo",
+        "Hey Echo", "hey echo", "Hi Echo", "hi echo", "Echo", "echo",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start_matches(|c: char| matches!(c, '，' | ',' | '：' | ':' | '！' | '!' | ' ')).to_string();
+            break;
+        }
+    }
+    if let Some(fp) = folder_path.filter(|p| !p.is_empty()) {
+        for pat in [
+            format!("素材放在 {fp}"),
+            format!("素材放在{fp}"),
+            format!("素材在 {fp}"),
+            format!("素材在{fp}"),
+            format!("放在 {fp}"),
+            format!("放在{fp}"),
+            fp.to_string(),
+        ] {
+            if s.contains(&pat) {
+                s = s.replace(&pat, "");
+                break;
+            }
+        }
+    }
+    let cleaned = s
+        .replace("，，", "，")
+        .replace("，。", "。")
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '；' | ';' | '、'))
+        .trim()
+        .to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// Analyze conversation history + newest user turn into a structured intent summary.
 pub fn parse_intent(messages: &[Turn]) -> ParsedIntent {
     let user_texts: Vec<String> = messages
@@ -419,6 +576,33 @@ pub fn parse_intent(messages: &[Turn]) -> ParsedIntent {
         if let Some(f) = extract_explicit_inspect_file(t) {
             intent.inspect_file = Some(f);
         }
+        if intent.want_slide {
+            if let Some(n) = extract_slide_count(t) {
+                intent.slide_count = Some(n);
+            }
+            if let Some(mode) = detect_slide_todeck_mode(t) {
+                intent.slide_todeck_mode = Some(mode);
+            }
+            let (eng, mdl) = extract_slide_engine_model(t);
+            if eng.is_some() {
+                intent.slide_engine = eng;
+            }
+            if mdl.is_some() {
+                intent.slide_model = mdl;
+            }
+        }
+    }
+    if intent.want_slide {
+        let slide_turn = user_texts
+            .iter()
+            .rev()
+            .find(|t| {
+                let tl = t.to_lowercase();
+                ["l-slide", "投影片", "簡報", "slides", "pptx", "todeck"].iter().any(|k| tl.contains(k))
+            })
+            .map(String::as_str)
+            .unwrap_or(intent.goal_text.as_str());
+        intent.slide_brief = extract_slide_brief(slide_turn, intent.folder_path.as_deref());
     }
 
     intent
@@ -591,7 +775,7 @@ fn planner_system_prompt(tags: Option<&ShelfTagsMeta>, inspect: Option<&ShelfIns
             - ls: shelf.move, shelf.tag（歸檔整理與貼標籤）\n\
             - lb: lab.from_folder, lab.inspect_file（建立研究與點名檢視單一檔案）\n\
             - pc: paper.from_folder（開啟 LaTeX 論文資料夾或匯入研究素材寫論文）\n\
-            - sc: slide.from_folder（從資料夾/論文建立或開啟投影片）\n\
+            - sc: slide.from_folder（從資料夾／論文／圖片與 GIF 素材建立或開啟投影片；args 可含 folder_path, name?, brief?, slide_count?, todeck_mode?: \"direct\"|\"review\", engine?, model?, style?, lang?, notes?；使用者說「直接生成／全程自動／幫我直接做完」設 todeck_mode=\"direct\"，說「先微調／我要介入／挑版型／先確認大綱」設 todeck_mode=\"review\"）\n\
             - crs: course.from_folder（把資料夾內的 PDF 論文匯入製作成課程）\n\
             - lr: reader.import_folder（把資料夾內的 PDF 論文匯入 L-Reader 閱讀庫）\n\
             - ch: chron.plan（或 chron.create_project）, chron.add_milestone（建立專案與里程碑）\n\
@@ -652,6 +836,42 @@ fn sanitize_steps(raw: Vec<LlmStep>, intent: &ParsedIntent) -> Vec<TaskStep> {
                 args["path"] = json!(allowed_file);
             }
             args["authorized"] = json!(true);
+        }
+        if st.app == "sc" && st.action == "slide.from_folder" {
+            if let Some(obj) = args.as_object_mut() {
+                // Normalize LLM slip: `mode: "direct" | "review"` belongs in `todeck_mode`.
+                if let Some(m) = obj.get("mode").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase())
+                    && matches!(m.as_str(), "direct" | "review")
+                {
+                    obj.remove("mode");
+                    obj.entry("todeck_mode").or_insert_with(|| json!(m));
+                }
+                if !obj.contains_key("brief")
+                    && let Some(brief) = &intent.slide_brief
+                {
+                    obj.insert("brief".into(), json!(brief));
+                }
+                if !obj.contains_key("slide_count")
+                    && let Some(count) = intent.slide_count
+                {
+                    obj.insert("slide_count".into(), json!(count));
+                }
+                if !obj.contains_key("todeck_mode")
+                    && let Some(mode) = intent.slide_todeck_mode
+                {
+                    obj.insert("todeck_mode".into(), json!(mode));
+                }
+                if !obj.contains_key("engine")
+                    && let Some(engine) = &intent.slide_engine
+                {
+                    obj.insert("engine".into(), json!(engine));
+                }
+                if !obj.contains_key("model")
+                    && let Some(model) = &intent.slide_model
+                {
+                    obj.insert("model".into(), json!(model));
+                }
+            }
         }
         if st.app == "ct" {
             if st.action != "control.open" {
@@ -838,12 +1058,33 @@ fn fallback_plan(intent: &ParsedIntent, tags: Option<&ShelfTagsMeta>, inspect: O
     }
 
     if intent.want_slide {
+        let mut args = json!({ "folder_path": folder_arg, "name": proj });
+        if let Some(brief) = &intent.slide_brief {
+            args["brief"] = json!(brief);
+        }
+        if let Some(count) = intent.slide_count {
+            args["slide_count"] = json!(count);
+        }
+        if let Some(mode) = intent.slide_todeck_mode {
+            args["todeck_mode"] = json!(mode);
+        }
+        if let Some(engine) = &intent.slide_engine {
+            args["engine"] = json!(engine);
+        }
+        if let Some(model) = &intent.slide_model {
+            args["model"] = json!(model);
+        }
+        let mode_note = match intent.slide_todeck_mode {
+            Some("direct") => "（直接生成）",
+            Some("review") => "（先微調大綱與版型）",
+            _ => "",
+        };
         steps.push(TaskStep {
             step_id: format!("s{step_idx}"),
             app: "sc".into(),
             action: "slide.from_folder".into(),
-            label: format!("L-Slide 建立或開啟〈{proj}〉投影片"),
-            args: json!({ "folder_path": folder_arg, "name": proj }),
+            label: format!("L-Slide 建立或開啟〈{proj}〉投影片{mode_note}"),
+            args,
             status: StepStatus::AwaitingConfirm,
             result: None,
             error: None,
@@ -1149,5 +1390,25 @@ mod tests {
 
         let ct = parse_intent(&[u("打開 L-Control 看備份設定")]);
         assert_eq!(ct.want_control_open.as_deref(), Some("backup"));
+    }
+
+    #[test]
+    fn slide_from_folder_extracts_brief_count_mode_and_model() {
+        let direct = parse_intent(&[u(
+            "嘿 Echo，我想要做一份 20 頁介紹 LoreForge 的投影片，素材放在 ~/Downloads/LoreForge-Presentation，直接幫我用 L-Slide 生成",
+        )]);
+        assert!(direct.want_slide && !direct.shelf_organize);
+        assert_eq!(direct.folder_path.as_deref(), Some("~/Downloads/LoreForge-Presentation"));
+        assert_eq!(direct.slide_count, Some(20));
+        assert_eq!(direct.slide_todeck_mode, Some("direct"));
+        assert!(direct.slide_brief.as_deref().unwrap_or("").contains("LoreForge"));
+
+        let review = parse_intent(&[u(
+            "我想做 12 頁 LoreForge 系統架構簡報，素材在 ~/Downloads/LoreForge-Presentation，我想先確認大綱版型，用 claude-sonnet-4-6",
+        )]);
+        assert!(review.want_slide && !review.shelf_organize);
+        assert_eq!(review.slide_count, Some(12));
+        assert_eq!(review.slide_todeck_mode, Some("review"));
+        assert_eq!(review.slide_model.as_deref(), Some("claude-sonnet-4-6"));
     }
 }
