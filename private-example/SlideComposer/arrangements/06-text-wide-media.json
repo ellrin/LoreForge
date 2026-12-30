@@ -1,0 +1,48 @@
+{
+  "id": "06-text-wide-media",
+  "name": "左解說右大圖",
+  "class": "presentation",
+  "composition": "asymmetric-right",
+  "blocks": [
+    {
+      "name": "標題",
+      "role": "title",
+      "rect": [
+        0.04,
+        0.092,
+        0.92,
+        0.078
+      ]
+    },
+    {
+      "name": "精簡解說",
+      "role": "text",
+      "rect": [
+        0.035,
+        0.211,
+        0.315,
+        0.6
+      ]
+    },
+    {
+      "name": "主圖",
+      "role": "image",
+      "rect": [
+        0.37,
+        0.211,
+        0.595,
+        0.6
+      ]
+    },
+    {
+      "name": "一句結論",
+      "role": "takeaway",
+      "rect": [
+        0.035,
+        0.835,
+        0.93,
+        0.085
+      ]
+    }
+  ]
+}

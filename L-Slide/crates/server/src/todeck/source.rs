@@ -282,6 +282,9 @@ pub struct Material {
     /// From L-Lab's record ([`from_lab`]): a study, not a paper.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lab: bool,
+    /// From a media/asset folder ([`from_folder`]): a general presentation, not an academic paper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
 }
 
 /// Width and height of a JPEG (SOFn marker).
@@ -307,13 +310,217 @@ pub fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// Width and height of a GIF (`GIF87a` / `GIF89a` logical screen descriptor).
+pub fn gif_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 10 || (&b[0..6] != b"GIF87a" && &b[0..6] != b"GIF89a") {
+        return None;
+    }
+    let w = u16::from_le_bytes([b[6], b[7]]) as u32;
+    let h = u16::from_le_bytes([b[8], b[9]]) as u32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Width and height of a WebP (`VP8 `, `VP8L`, or `VP8X` chunk).
+pub fn webp_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 30 || &b[0..4] != b"RIFF" || &b[8..12] != b"WEBP" {
+        return None;
+    }
+    match &b[12..16] {
+        b"VP8 " => {
+            if b[23] == 0x9d && b[24] == 0x01 && b[25] == 0x2a {
+                let w = (u16::from_le_bytes([b[26], b[27]]) & 0x3fff) as u32;
+                let h = (u16::from_le_bytes([b[28], b[29]]) & 0x3fff) as u32;
+                (w > 0 && h > 0).then_some((w, h))
+            } else {
+                None
+            }
+        }
+        b"VP8L" => {
+            if b[20] != 0x2f {
+                return None;
+            }
+            let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
+            let w = (bits & 0x3fff) + 1;
+            let h = ((bits >> 14) & 0x3fff) + 1;
+            Some((w, h))
+        }
+        b"VP8X" => {
+            let w = (b[24] as u32 | ((b[25] as u32) << 8) | ((b[26] as u32) << 16)) + 1;
+            let h = (b[27] as u32 | ((b[28] as u32) << 8) | ((b[29] as u32) << 16)) + 1;
+            Some((w, h))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn img_from(bytes: Vec<u8>, ext: &str) -> Option<Img> {
-    let (w, h) = match ext {
+    let ext_low = ext.to_ascii_lowercase();
+    let (w, h) = match ext_low.as_str() {
         "png" => png_size(&bytes)?,
         "jpg" | "jpeg" => jpeg_size(&bytes)?,
+        "gif" => gif_size(&bytes)?,
+        "webp" => webp_size(&bytes)?,
         _ => return None,
     };
-    Some(Img { bytes, file: String::new(), ext: if ext == "jpeg" { "jpg".into() } else { ext.into() }, w, h })
+    let kept_ext = if ext_low == "jpeg" { "jpg".into() } else { ext_low };
+    Some(Img { bytes, file: String::new(), ext: kept_ext, w, h })
+}
+
+/// True for supported raster/animated presentation media files (skipping hidden & lock files).
+pub fn is_media_file(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.') || n.starts_with("~$")) {
+        return false;
+    }
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "gif" | "png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// Deterministically sorted media files inside `dir` (top-level plus immediate standard asset
+/// subdirectories like `assets/`, `images/`, `media/`, `gifs/`, skipping hidden entries).
+pub fn media_files_in(dir: &Path) -> Vec<PathBuf> {
+    if !dir.is_dir() {
+        return vec![];
+    }
+    let mut out = vec![];
+    let mut subdirs = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = entry.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.') || name.starts_with("~$") {
+            continue;
+        }
+        if is_media_file(&p) {
+            out.push(p);
+        } else if p.is_dir() && matches!(name.to_ascii_lowercase().as_str(), "assets" | "images" | "media" | "figures" | "gifs" | "gif") {
+            subdirs.push(p);
+        }
+    }
+    subdirs.sort();
+    for sd in subdirs {
+        let mut sub_hits: Vec<PathBuf> = std::fs::read_dir(sd)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_media_file(p))
+            .collect();
+        sub_hits.sort();
+        out.extend(sub_hits);
+    }
+    out.sort();
+    out
+}
+
+/// True if `dir` is a directory containing at least one presentation media file (`.gif`/`.png`/`.jpg`/`.jpeg`/`.webp`).
+pub fn is_media_folder(dir: &Path) -> bool {
+    !media_files_in(dir).is_empty()
+}
+
+/// A media/asset folder as presentation material: preserves animated GIFs and other raster files
+/// verbatim (never transcoding GIF → PNG), reads real pixel dimensions from headers, and picks up
+/// optional `brief.md`, `outline.md`, `README.md`, or `outline*.json` context files.
+pub fn from_folder(dir: &Path, user_brief: Option<&str>) -> Result<Material, String> {
+    if !dir.is_dir() {
+        return Err(format!("找不到資料夾：{}", dir.display()));
+    }
+    let media = media_files_in(dir);
+    let mut m = Material { folder: true, ..Default::default() };
+
+    // 1. Collect optional context files (`brief.md`, `outline.md`, `README.md`, `outline*.json`).
+    let mut ctx_files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            if !p.is_file() {
+                return false;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return false };
+            if name.starts_with('.') {
+                return false;
+            }
+            let low = name.to_ascii_lowercase();
+            matches!(low.as_str(), "brief.md" | "outline.md" | "readme.md" | "notes.md")
+                || (low.starts_with("outline") && low.ends_with(".json"))
+        })
+        .collect();
+    ctx_files.sort();
+
+    let mut title_from_ctx: Option<String> = None;
+    for path in ctx_files {
+        let fname = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            m.warnings.push(format!("無法讀取參考檔 {fname}"));
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if title_from_ctx.is_none() {
+            if fname.to_ascii_lowercase().ends_with(".json") {
+                if let Ok(v) = serde_json::from_str::<Value>(trimmed)
+                    && let Some(t) = v.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
+                {
+                    title_from_ctx = Some(t.to_string());
+                }
+            } else if let Some(h) = trimmed.lines().find_map(|l| l.trim().strip_prefix("# ").map(str::trim)).filter(|t| !t.is_empty()) {
+                title_from_ctx = Some(h.to_string());
+            }
+        }
+        m.sections.push((fname, trimmed.to_string()));
+    }
+
+    if let Some(ub) = user_brief.map(str::trim).filter(|s| !s.is_empty()) {
+        m.abstract_text = ub.to_string();
+    } else if let Some((_, first)) = m.sections.first() {
+        m.abstract_text = super::plan::clip(first, 1500);
+    }
+
+    // 2. Scan media files preserving raw bytes & real extension (never converting GIF to PNG).
+    let mut used_ids: BTreeSet<String> = BTreeSet::new();
+    for (idx, path) in media.iter().enumerate() {
+        let fname = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                m.warnings.push(format!("{fname} 讀取失敗：{e}"));
+                continue;
+            }
+        };
+        let Some(im) = img_from(bytes, &ext) else {
+            m.warnings.push(format!("{fname} 無法解析圖片尺寸，已略過"));
+            continue;
+        };
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let base_id = safe_name(&stem);
+        let base_id = if base_id == "_" { format!("fig_{:02}", idx + 1) } else { base_id };
+        let mut id = base_id.clone();
+        let mut n = 2usize;
+        while !used_ids.insert(id.clone()) {
+            id = format!("{base_id}_{n}");
+            n += 1;
+        }
+        let label = stem.replace(['_', '-'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let caption = format!("{fname} — {label} ({}, {}×{})", im.ext.to_ascii_uppercase(), im.w, im.h);
+        m.figures.push(Fig { id, caption, image: Some(im), ..Default::default() });
+    }
+
+    if m.figures.is_empty() && m.sections.is_empty() && m.abstract_text.is_empty() {
+        return Err("資料夾裡找不到圖片／GIF 或簡報說明素材".into());
+    }
+
+    m.title = title_from_ctx
+        .or_else(|| dir.file_name().map(|n| n.to_string_lossy().to_string()).filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "Presentation".into());
+    m.slug = slug(&m.title);
+    Ok(m)
 }
 
 /// A figure file of the paper as a picture: PNG / JPEG as they are, a PDF figure's first

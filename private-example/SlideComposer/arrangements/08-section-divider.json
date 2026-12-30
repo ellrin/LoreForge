@@ -1,0 +1,28 @@
+{
+  "id": "08-section-divider",
+  "name": "章節分隔",
+  "class": "presentation",
+  "composition": "section-divider",
+  "blocks": [
+    {
+      "name": "章節標題",
+      "role": "title",
+      "rect": [
+        0.08,
+        0.36,
+        0.84,
+        0.14
+      ]
+    },
+    {
+      "name": "章節副標",
+      "role": "subtitle",
+      "rect": [
+        0.08,
+        0.53,
+        0.84,
+        0.11
+      ]
+    }
+  ]
+}

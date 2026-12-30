@@ -16,9 +16,9 @@ use serde_json::{Map, Value, json};
 
 use super::build::{BuildInput, ModuleBox, build, expand_reveals};
 use super::figparts::{self, FigureParts};
-use super::plan::{Plan, PlanSlide, ROLES, brief_block, brief_missing, brief_problems, brief_warning, check_plan, clean_plan, drop_unusable, enforce_limits, fit_under_tables, number_problems, part_problems, prompt, schema, settle_parts, target_slides, unknown_numbers};
+use super::plan::{Plan, PlanSlide, brief_block, brief_missing, brief_problems, brief_warning, check_folder_plan, check_plan, clean_plan, drop_unusable, enforce_limits, fit_under_tables, folder_prompt, folder_schema, folder_target_range, number_problems, part_problems, prompt, schema, settle_parts, target_slides, unknown_numbers, valid_role};
 use super::profile::{ProfileInput, StyleProfile};
-use super::source::{Material, from_lab, from_latex, from_lorereader, is_paper};
+use super::source::{Material, from_folder, from_lab, from_latex, from_lorereader, is_paper};
 use super::suggest::point_of;
 use super::{interview, outline, polish, profile, suggest, terms};
 use crate::AppState;
@@ -73,6 +73,15 @@ pub struct Params {
     /// The research the deck belongs to (L-Chron's project id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research: Option<String>,
+    /// Target slide count override for folder-to-deck presentations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide_count: Option<u32>,
+    /// Optional deck folder name override (e.g. from `POST /api/decks/from-folder`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_name: Option<String>,
+    /// Optional structured `Plan` JSON override for deterministic layout-driven builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Value>,
 }
 
 /// Cache directory `<ws>/cache/todeck/<key>/verify` for vision results (`extract`, `figparts`).
@@ -80,6 +89,7 @@ fn verify_cache_dir(ws_root: &Path, src: &Source) -> PathBuf {
     let key = match (src.kind.as_str(), &src.sha, &src.path) {
         ("lr", Some(sha), _) if !sha.is_empty() => sha.clone(),
         ("lab", ..) => format!("lab-{:016x}", lore_canvas::fnv(src.bundle.as_ref().map(Value::to_string).unwrap_or_default().as_bytes())),
+        ("folder", _, Some(path)) => format!("folder-{:016x}", lore_canvas::fnv(path.as_bytes())),
         (_, _, Some(path)) => format!("pc-{:016x}", lore_canvas::fnv(path.as_bytes())),
         _ => "default".into(),
     };
@@ -141,8 +151,12 @@ fn material(cx: &StageCx, images: bool) -> Result<Material, StageError> {
     Ok(m)
 }
 
-/// The paper's material (blocking: files, poppler). `cache`: rendered figure PDFs, L-Reader crops.
+/// The paper's or folder's material (blocking: files, poppler). `cache`: rendered figure PDFs, L-Reader crops.
 pub fn read_source(src: &Source, home: &lore_home::Home, cache: &Path) -> Result<Material, String> {
+    read_source_with_brief(src, home, cache, None)
+}
+
+pub(crate) fn read_source_with_brief(src: &Source, home: &lore_home::Home, cache: &Path, brief: Option<&str>) -> Result<Material, String> {
     match src.kind.as_str() {
         "pc" => {
             let p = PathBuf::from(src.path.clone().ok_or("缺少論文資料夾")?);
@@ -157,6 +171,10 @@ pub fn read_source(src: &Source, home: &lore_home::Home, cache: &Path) -> Result
             from_lorereader(&r, &sha, cache)
         }
         "lab" => from_lab(src.bundle.as_ref().unwrap_or(&Value::Null)),
+        "folder" => {
+            let p = PathBuf::from(src.path.clone().ok_or("缺少素材資料夾")?);
+            from_folder(&p, brief)
+        }
         _ => Err("不認得的來源".into()),
     }
 }
@@ -208,7 +226,8 @@ impl Pipeline for PaperDeck {
             let v = match cached {
                 Some(v) => v,
                 None => {
-                    let v = review_view(job);
+                    let app = self.s.upgrade();
+                    let v = review_view(job, app.as_ref().map(|a| &a.ws));
                     self.review_view.lock().unwrap_or_else(|e| e.into_inner()).insert(job.id.clone(), (stamp, v.clone()));
                     v
                 }
@@ -224,8 +243,14 @@ async fn source(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
     let p = params(cx)?;
     let (home, cache, img) = (s.home.clone(), s.ws.root.join("cache/todeck"), cx.dir().join("img"));
     let src = p.source.clone();
+    let brief_joined = (!p.brief.is_empty()).then(|| p.brief.join("\n"));
     let (h2, c2) = (home.clone(), cache.clone());
-    let mut m = tokio::task::spawn_blocking(move || read_source(&src, &h2, &c2).map_err(|e| StageError::new(422, e))).await.map_err(join_err)??;
+    let mut m = tokio::task::spawn_blocking(move || read_source_with_brief(&src, &h2, &c2, brief_joined.as_deref()).map_err(|e| StageError::new(422, e)))
+        .await
+        .map_err(join_err)??;
+    if let Some(dn) = p.deck_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        m.slug = super::source::slug(dn);
+    }
     // an L-Reader PDF: a model looks at every page, confirms every crop and compares every
     // equation's reading with its crop (`extract.rs`); the detector's result is only its proposal
     let mut calls = (0u32, 0u32);
@@ -343,6 +368,11 @@ pub struct NotationOut {
 }
 
 fn notation(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
+    let p = params(cx)?;
+    if p.source.kind == "folder" {
+        cx.counts(json!({ "entries": 0, "skipped": true }));
+        return to_value(&NotationOut::default());
+    }
     let m = material(cx, false)?;
     let global = s.home.shared_dir().map(|d| d.join("notation.json")).and_then(|p| Notation::load(&p).ok()).unwrap_or_default();
     let macros = lore_notation::katex_macros(&Notation::effective(&global, &m.notation));
@@ -356,6 +386,11 @@ fn notation(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
 }
 
 async fn terms_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
+    let p = params(cx)?;
+    if p.source.kind == "folder" {
+        cx.counts(json!({ "terms": 0, "unknown": 0, "skipped": true }));
+        return to_value(&terms::TermsResult::default());
+    }
     let m = material(cx, false)?;
     let n: NotationOut = typed(cx, "notation")?;
     let home = s.home.clone();
@@ -418,9 +453,118 @@ const OUTLINE_TOKENS: u32 = 20_000;
 async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
     let p = params(cx)?;
     let m = material(cx, true)?;
+
+    // Optional direct/structured plan override: skip LLM planning for deterministic layout-driven builds.
+    if let Some(raw_plan) = &p.plan {
+        let plan: Plan = serde_json::from_value(raw_plan.clone()).map_err(|e| StageError::new(400, format!("指定的 plan 格式不正確：{e}")))?;
+        let mut plan = clean_plan(plan, &m);
+        let mut warnings = drop_unusable(&mut plan, &m);
+        if plan.slides.is_empty() {
+            return Err(StageError::new(400, "指定的 plan 沒有任何投影片"));
+        }
+        warnings = uniq(warnings);
+        cx.counts(json!({ "slides": plan.slides.len(), "parts": 0, "suggestions": 0, "calls": 0, "warnings": warnings.len() }));
+        return to_value(&OutlineOut {
+            plan,
+            questions: vec![],
+            boxes: vec![],
+            parts: None,
+            engine: "direct-plan".into(),
+            suggestions: vec![],
+            interview: None,
+            warnings,
+            calls: 0,
+        });
+    }
+
     let prof: StyleProfile = typed(cx, "profile").unwrap_or_default();
     let tr: terms::TermsResult = typed(cx, "terms").unwrap_or_default();
     let llm = super::llm(s);
+
+    // Media-folder presentation path: skip paper-only figparts/interview, inject arrangement catalog & anti-wall-of-text rules.
+    if p.source.kind == "folder" || m.folder {
+        let catalog = super::build::all_arrangements(&s.ws);
+        let layout_ids: Vec<String> = catalog.iter().map(|a| a.id.clone()).collect();
+        let range = folder_target_range(&p.length, p.slide_count);
+        let (mut system, user) = folder_prompt(&m, &catalog, &p.length, p.slide_count, &p.lang, &p.brief);
+        system += &super::plan::notes_rule(&p.notes);
+        system += &super::plan::audience_rule(p.audience.as_deref());
+        let sees = llm.route(TASK_PAPER_DECK, p.engine.as_deref()).await.map(|r| r.provider.capabilities().vision).unwrap_or(false);
+        let shown: Vec<(String, lore_llm::Image)> = if sees {
+            super::plan::pictures(&m)
+                .into_iter()
+                .filter_map(|(id, kind, im)| {
+                    let (bytes, media) = match im.ext.as_str() {
+                        "png" => (lore_docsrc::crop::fit_png(&im.bytes, 1100).ok()?, "image/png"),
+                        "jpg" | "jpeg" => (im.bytes.clone(), "image/jpeg"),
+                        "webp" => (im.bytes.clone(), "image/webp"),
+                        _ => return None, // animated GIFs stay as raw assets
+                    };
+                    Some((format!("{kind} {id}"), lore_llm::Image::from_bytes(media, &bytes)))
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let (system, user) = if shown.is_empty() {
+            (system, user)
+        } else {
+            let list: Vec<String> = shown.iter().enumerate().map(|(i, (what, _))| format!("- image {}: {what}", i + 1)).collect();
+            (system + super::plan::PICTURES_RULE, format!("{user}\n\n## Attached Static Preview Images\n{}", list.join("\n")))
+        };
+        let with_pictures = |mut r: LlmRequest| {
+            for (_, im) in &shown {
+                r = r.image(im.clone());
+            }
+            r
+        };
+        let shape = folder_schema(&layout_ids);
+        let req = with_pictures(LlmRequest::prompt(system.clone(), user.clone()).json(shape.clone()).max_tokens(OUTLINE_TOKENS));
+        cx.chars(0);
+        let mut calls = 1u32;
+        let mut warnings = vec![];
+        let (v, engine) = outline::ask_json(llm, TASK_PAPER_DECK, req, p.engine.as_deref(), &|n| cx.chars(n)).await?;
+        let plan: Plan = serde_json::from_value(v).map_err(|e| StageError::new(502, format!("模型的大綱無法使用：{e}")))?;
+        let mut plan = clean_plan(plan, &m);
+        if plan.slides.is_empty() {
+            return Err(StageError::new(502, "模型的大綱太短"));
+        }
+        let problems = check_folder_plan(&plan, &layout_ids, range);
+        if !problems.is_empty() {
+            let before = cx.job.meta().stages.get("outline").and_then(|s| s.chars).unwrap_or(0);
+            let again = format!(
+                "{user}\n\n## Your previous plan\n{}\n\n## It breaks these rules\n{}\n\nReturn the complete corrected plan (all slides), keeping everything that was fine.",
+                serde_json::to_string(&plan).unwrap_or_default(),
+                problems.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")
+            );
+            calls += 1;
+            let req = with_pictures(LlmRequest::prompt(system, again).json(shape).max_tokens(OUTLINE_TOKENS));
+            if let Ok((v, _)) = outline::ask_json(llm, TASK_PAPER_DECK, req, p.engine.as_deref(), &|n| cx.chars(before + n)).await
+                && let Ok(fixed) = serde_json::from_value::<Plan>(v).map(|x| clean_plan(x, &m))
+                && !fixed.slides.is_empty()
+                && check_folder_plan(&fixed, &layout_ids, range).len() < problems.len()
+            {
+                plan = fixed;
+            }
+        }
+        warnings.extend(drop_unusable(&mut plan, &m));
+        let (lo, hi) = range;
+        if plan.slides.len() < lo || plan.slides.len() > hi {
+            warnings.push(format!("大綱有 {} 頁，不在目標的 {lo}–{hi} 頁內", plan.slides.len()));
+        }
+        cx.counts(json!({ "slides": plan.slides.len(), "parts": 0, "suggestions": 0, "calls": calls, "warnings": warnings.len() }));
+        return to_value(&OutlineOut {
+            plan,
+            questions: vec![],
+            boxes: vec![],
+            parts: None,
+            engine,
+            suggestions: vec![],
+            interview: None,
+            warnings: uniq(warnings),
+            calls,
+        });
+    }
     // first a model looks at the figures: which one is the method's big picture, and in how
     // many parts (and where cut) the talk walks through it — the plan is written for those parts
     // (cached under `<ws>/cache/todeck/<sha>/verify/figparts-<hash>.json` so re-planning for
@@ -457,7 +601,12 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
         super::plan::pictures(&m)
             .into_iter()
             .filter_map(|(id, kind, im)| {
-                let (bytes, media) = if im.ext == "png" { (lore_docsrc::crop::fit_png(&im.bytes, 1100).ok()?, "image/png") } else { (im.bytes.clone(), "image/jpeg") };
+                let (bytes, media) = match im.ext.as_str() {
+                    "png" => (lore_docsrc::crop::fit_png(&im.bytes, 1100).ok()?, "image/png"),
+                    "jpg" | "jpeg" => (im.bytes.clone(), "image/jpeg"),
+                    "webp" => (im.bytes.clone(), "image/webp"),
+                    _ => return None,
+                };
                 Some((format!("{kind} {id}"), lore_llm::Image::from_bytes(media, &bytes)))
             })
             .collect()
@@ -613,75 +762,81 @@ async fn slides(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
     warnings.extend(m.warnings.iter().cloned());
     // 微調: 方法拆幾個模組 (2–5)
     let modules = review["answers"]["modules"].as_u64().filter(|n| (2..=5).contains(n)).map(|n| n as usize);
-    // the main figure's parts: the ones the outline was planned for, unless the author changed
-    // the figure or the number of parts (or an older outline has none) — then a model looks again
-    let main = plan.slides.iter().find(|s| s.role == "overview").map(|s| s.figure.clone()).unwrap_or_default();
     let mut calls = 0u32;
-    let fits = |p: &FigureParts| p.figure == main && modules.is_none_or(|n| p.walk() && p.parts.len() == n);
-    // cut again (another figure, another number of parts): the plan's part numbers name the old parts
-    let recut = !main.is_empty() && !o.parts.as_ref().is_some_and(&fits);
-    let parts = match o.parts {
-        _ if main.is_empty() => None,
-        Some(p) if fits(&p) => Some(p),
-        _ => {
-            let file = cx.dir().join(format!("figparts-{}-{}.json", super::source::safe_name(&main), modules.unwrap_or(0)));
-            // the method slides that explain the figure: the ones that show it; when none does
-            // (the outline showed the figure whole), every method slide without equations
-            if !plan.slides.iter().any(|s| s.role == "method" && s.figure == main) {
-                for sl in plan.slides.iter_mut().filter(|s| s.role == "method" && s.equations.is_empty() && s.figure.is_empty()) {
-                    sl.figure = main.clone();
-                }
-            }
-            let listed: Vec<(String, String)> = plan.slides.iter().filter(|s| s.role == "method" && s.figure == main).map(|s| (s.title.clone(), s.bullets.join(" "))).collect();
-            if listed.is_empty() && modules.is_some() {
-                warnings.push("大綱沒有可以分段講解架構圖的方法頁：「方法拆幾個模組」沒有作用".to_string());
-            }
-            let verify_cache = verify_cache_dir(&s.ws.root, &p.source);
-            let saved: Option<FigureParts> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok());
-            let p = match saved.filter(|p: &FigureParts| p.slides.len() == listed.len() || listed.is_empty()) {
-                Some(p) => Some(p),
-                None => {
-                    let got = figparts::figure_parts(super::llm(s), &m, &figparts::Ask { figure: Some(&main), parts: modules, slides: &listed, cache: Some(&verify_cache) }).await;
-                    calls += got.calls;
-                    warnings.extend(got.notes);
-                    if let Some(p) = &got.parts {
-                        let _ = crate::jobs::write_atomic(&file, &serde_json::to_vec(p).unwrap_or_default());
+    let parts = if m.folder || p.source.kind == "folder" {
+        warnings.extend(drop_unusable(&mut plan, &m));
+        None
+    } else {
+        // the main figure's parts: the ones the outline was planned for, unless the author changed
+        // the figure or the number of parts (or an older outline has none) — then a model looks again
+        let main = plan.slides.iter().find(|s| s.role == "overview").map(|s| s.figure.clone()).unwrap_or_default();
+        let fits = |p: &FigureParts| p.figure == main && modules.is_none_or(|n| p.walk() && p.parts.len() == n);
+        // cut again (another figure, another number of parts): the plan's part numbers name the old parts
+        let recut = !main.is_empty() && !o.parts.as_ref().is_some_and(&fits);
+        let parts = match o.parts {
+            _ if main.is_empty() => None,
+            Some(p) if fits(&p) => Some(p),
+            _ => {
+                let file = cx.dir().join(format!("figparts-{}-{}.json", super::source::safe_name(&main), modules.unwrap_or(0)));
+                // the method slides that explain the figure: the ones that show it; when none does
+                // (the outline showed the figure whole), every method slide without equations
+                if !plan.slides.iter().any(|s| s.role == "method" && s.figure == main) {
+                    for sl in plan.slides.iter_mut().filter(|s| s.role == "method" && s.equations.is_empty() && s.figure.is_empty()) {
+                        sl.figure = main.clone();
                     }
-                    got.parts
                 }
-            };
-            // the method slides go to the parts the model put them on
-            if let Some(p) = p.as_ref().filter(|p| p.walk()) {
-                let mut k = 0;
-                let mut used = BTreeSet::new();
-                for sl in plan.slides.iter_mut().filter(|s| s.role == "method" && s.figure == main) {
-                    sl.module = p.slides.get(k).map_or(sl.module.clamp(1, p.parts.len() as u32), |i| *i as u32 + 1);
-                    used.insert(sl.module as usize);
-                    k += 1;
+                let listed: Vec<(String, String)> = plan.slides.iter().filter(|s| s.role == "method" && s.figure == main).map(|s| (s.title.clone(), s.bullets.join(" "))).collect();
+                if listed.is_empty() && modules.is_some() {
+                    warnings.push("大綱沒有可以分段講解架構圖的方法頁：「方法拆幾個模組」沒有作用".to_string());
                 }
-                for (i, part) in p.parts.iter().enumerate().filter(|(i, _)| k > 0 && !used.contains(&(i + 1))) {
-                    warnings.push(format!("架構圖的第 {} 段（{}）沒有對應的方法頁，沒有講解頁", i + 1, part.label));
+                let verify_cache = verify_cache_dir(&s.ws.root, &p.source);
+                let saved: Option<FigureParts> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                let p = match saved.filter(|p: &FigureParts| p.slides.len() == listed.len() || listed.is_empty()) {
+                    Some(p) => Some(p),
+                    None => {
+                        let got = figparts::figure_parts(super::llm(s), &m, &figparts::Ask { figure: Some(&main), parts: modules, slides: &listed, cache: Some(&verify_cache) }).await;
+                        calls += got.calls;
+                        warnings.extend(got.notes);
+                        if let Some(p) = &got.parts {
+                            let _ = crate::jobs::write_atomic(&file, &serde_json::to_vec(p).unwrap_or_default());
+                        }
+                        got.parts
+                    }
+                };
+                // the method slides go to the parts the model put them on
+                if let Some(p) = p.as_ref().filter(|p| p.walk()) {
+                    let mut k = 0;
+                    let mut used = BTreeSet::new();
+                    for sl in plan.slides.iter_mut().filter(|s| s.role == "method" && s.figure == main) {
+                        sl.module = p.slides.get(k).map_or(sl.module.clamp(1, p.parts.len() as u32), |i| *i as u32 + 1);
+                        used.insert(sl.module as usize);
+                        k += 1;
+                    }
+                    for (i, part) in p.parts.iter().enumerate().filter(|(i, _)| k > 0 && !used.contains(&(i + 1))) {
+                        warnings.push(format!("架構圖的第 {} 段（{}）沒有對應的方法頁，沒有講解頁", i + 1, part.label));
+                    }
+                } else if modules.is_some() && p.is_some() {
+                    warnings.push("模型看圖後認為這張圖不適合分段：「方法拆幾個模組」沒有作用".to_string());
                 }
-            } else if modules.is_some() && p.is_some() {
-                warnings.push("模型看圖後認為這張圖不適合分段：「方法拆幾個模組」沒有作用".to_string());
+                p
             }
-            p
+        };
+        warnings.extend(settle_parts(&mut plan, parts.as_ref(), recut));
+        warnings.extend(enforce_limits(&mut plan));
+        warnings.extend(drop_unusable(&mut plan, &m));
+        warnings.extend(fit_under_tables(&mut plan, &m));
+        let (lo, hi) = target_slides(&p.length);
+        if plan.slides.len() < lo || plan.slides.len() > hi {
+            warnings.retain(|w| !w.starts_with("大綱有 "));
+            warnings.push(format!("大綱有 {} 頁，不在所選長度的 {lo}–{hi} 頁內", plan.slides.len()));
         }
+        parts
     };
-    warnings.extend(settle_parts(&mut plan, parts.as_ref(), recut));
-    warnings.extend(enforce_limits(&mut plan));
-    warnings.extend(drop_unusable(&mut plan, &m));
-    warnings.extend(fit_under_tables(&mut plan, &m));
-    let (lo, hi) = target_slides(&p.length);
-    if plan.slides.len() < lo || plan.slides.len() > hi {
-        warnings.retain(|w| !w.starts_with("大綱有 "));
-        warnings.push(format!("大綱有 {} 頁，不在所選長度的 {lo}–{hi} 頁內", plan.slides.len()));
-    }
     let total = plan.slides.len();
     cx.counts(json!({ "slide": 0, "slides": total }));
     // Run `liveeq::prepare` (LLM + Chrome GIF) concurrently with `build::build` (pandoc + crops),
-    // then attach the GIF to the built deck before saving.
-    let live_off = review["answers"]["liveEq"] == false;
+    // then attach the GIF to the built deck before saving. Skipped for media-folder decks.
+    let live_off = m.folder || p.source.kind == "folder" || review["answers"]["liveEq"] == false;
     let macros_val = serde_json::to_value(&n.macros).unwrap_or_default();
     let live_fut = async {
         if live_off {
@@ -892,12 +1047,14 @@ async fn polish_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageErr
     cx.counts(json!({ "checks": report.checks, "fixes": report.fixes.len() }));
     // what the job could not do as asked is part of the deck's report: the editor shows it
     let mut rep = crate::deckpolish::Report { items: std::mem::take(&mut report.items), notes: job_warnings, ..Default::default() };
-    match crate::deckpolish::suggest_terms(super::llm(s), &deck, p.engine.as_deref()).await {
-        Ok((groups, terms, engine)) => {
-            crate::deckpolish::term_items(&deck, &groups, &terms, &mut rep);
-            rep.engine = engine;
+    if !(p.source.kind == "folder" && p.plan.is_some()) {
+        match crate::deckpolish::suggest_terms(super::llm(s), &deck, p.engine.as_deref()).await {
+            Ok((groups, terms, engine)) => {
+                crate::deckpolish::term_items(&deck, &groups, &terms, &mut rep);
+                rep.engine = engine;
+            }
+            Err(e) => rep.notes.push(format!("用詞一致的建議沒有做：{e}")),
         }
-        Err(e) => rep.notes.push(format!("用詞一致的建議沒有做：{e}")),
     }
     // the deck's own report (`decks/<name>/polish.json`): the editor shows it, 復原 and 套用
     // go through `POST /api/decks/{name}/polish/{item}` (the editor's undo path)
@@ -908,23 +1065,45 @@ async fn polish_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageErr
 
 // ── the review window ────────────────────────────────────────────────────────
 
-/// `review` of the job object while it waits: the outline rows, the paper's figures and
+/// `review` of the job object while it waits: the outline rows (with `layout`, `takeaway`,
+/// `focal`), the available arrangement catalog (`arrangements`), the material's figures and
 /// tables (thumbnails from the job folder) and the unknown terms.
-fn review_view(job: &Job) -> Value {
+fn review_view(job: &Job, ws: Option<&sc_core::Workspace>) -> Value {
     let out: OutlineOut = job.output("outline").and_then(|o| serde_json::from_value(o).ok()).unwrap_or_default();
     let plan = out.plan;
     let m: Material = job.output("source").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let mut outline = suggest::rows(&plan);
+    for (row, slide) in outline.iter_mut().zip(&plan.slides) {
+        if m.folder || !slide.layout.is_empty() || !slide.focal.is_empty() {
+            row["layout"] = json!(slide.layout);
+            row["takeaway"] = json!(slide.takeaway);
+            row["focal"] = json!(slide.focal);
+        }
+    }
     // points the author edited before the outline was redone, on the slides that are still there
     let lost = carry_points(&mut outline, &read_kept(job));
-    let thumb =|f: &super::source::Fig| f.image.as_ref().filter(|im| !im.file.is_empty()).map(|im| format!("/api/todeck/jobs/{}/img/{}", job.id, im.file));
+    let arrangements: Vec<Value> = match ws {
+        Some(w) => super::build::all_arrangements(w),
+        None => super::build::all_arrangements(&sc_core::Workspace::new(&job.dir, None)),
+    }
+    .into_iter()
+    .map(|a| json!({ "id": a.id, "name": a.name, "roles": a.roles() }))
+    .collect();
+    let thumb = |f: &super::source::Fig| f.image.as_ref().filter(|im| !im.file.is_empty()).map(|im| format!("/api/todeck/jobs/{}/img/{}", job.id, im.file));
     let mut figures: Vec<Value> = m.figures.iter().enumerate().map(|(i, f)| json!({ "id": f.id, "label": format!("圖 {}", i + 1), "caption": f.caption, "thumb": thumb(f) })).collect();
     figures.extend(m.tables.iter().enumerate().map(|(i, f)| json!({ "id": f.id, "label": format!("表 {}", i + 1), "caption": f.caption, "thumb": thumb(f) })));
     let terms: terms::TermsResult = job.output("terms").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let unknown: Vec<Value> = terms.terms.iter().filter(|t| t.unfamiliar()).map(|t| json!({ "term": t.text, "n": t.count })).collect();
     // what could not be read or planned as asked so far (shown above the outline)
     let warnings = uniq(m.warnings.iter().chain(&out.warnings).cloned().chain(lost).collect());
-    let mut v = json!({ "outline": outline, "figures": figures, "unknown": unknown, "suggestions": out.suggestions, "warnings": warnings });
+    let mut v = json!({
+        "outline": outline,
+        "arrangements": arrangements,
+        "figures": figures,
+        "unknown": unknown,
+        "suggestions": out.suggestions,
+        "warnings": warnings,
+    });
     if let Some(i) = out.interview {
         v["interview"] = json!(i);
     }
@@ -1044,27 +1223,39 @@ pub fn apply_review(mut plan: Plan, review: &Value, m: &Material) -> Plan {
             let idx = r["id"].as_str().and_then(|x| x.strip_prefix('s')).and_then(|n| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)).filter(|&i| i < plan.slides.len());
             let orig = idx.map(|i| plan.slides[i].clone());
             let mut sl = orig.clone().unwrap_or_else(|| PlanSlide { role: "background".into(), ..Default::default() });
-            if let Some(k) = r["kind"].as_str().filter(|k| ROLES.contains(k)) {
+            if let Some(k) = r["kind"].as_str().filter(|k| valid_role(k, true)) {
                 sl.role = k.to_string();
             }
             if let Some(t) = r["title"].as_str() {
                 sl.title = t.trim().to_string();
+            }
+            if let Some(l) = r.get("layout").and_then(Value::as_str) {
+                sl.layout = l.trim().to_string();
+            }
+            if let Some(f) = r.get("focal").and_then(Value::as_str) {
+                sl.focal = f.trim().to_string();
             }
             if let Some(list) = r["figs"].as_array() {
                 let ids: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
                 sl.figure = ids.iter().find(|i| figs.contains(**i)).map(|s| s.to_string()).unwrap_or_default();
                 sl.table = ids.iter().find(|i| tabs.contains(**i)).map(|s| s.to_string()).unwrap_or_default();
             }
-            if let Some(pt) = r["point"].as_str().map(str::trim) {
-                let before = orig.as_ref().map(point_of).unwrap_or_default();
-                if pt != before.trim() {
-                    if !sl.takeaway.trim().is_empty() {
-                        sl.takeaway = pt.to_string();
-                    } else if let Some(b) = sl.bullets.first_mut() {
-                        *b = pt.to_string();
-                    } else if !pt.is_empty() {
-                        sl.bullets.push(pt.to_string());
-                    }
+            let before_tk = orig.as_ref().map(|s| s.takeaway.trim()).unwrap_or("");
+            let before_pt = orig.as_ref().map(point_of).unwrap_or_default();
+            let pt_changed = r["point"].as_str().map(str::trim).is_some_and(|pt| pt != before_pt.trim());
+            if let Some(tk) = r.get("takeaway").and_then(Value::as_str).map(str::trim)
+                && (tk != before_tk || !pt_changed)
+            {
+                sl.takeaway = tk.to_string();
+            } else if let Some(pt) = r["point"].as_str().map(str::trim)
+                && pt != before_pt.trim()
+            {
+                if !sl.takeaway.trim().is_empty() {
+                    sl.takeaway = pt.to_string();
+                } else if let Some(b) = sl.bullets.first_mut() {
+                    *b = pt.to_string();
+                } else if !pt.is_empty() {
+                    sl.bullets.push(pt.to_string());
                 }
             }
             out.push(sl);

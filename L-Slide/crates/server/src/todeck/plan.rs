@@ -11,6 +11,13 @@ use super::source::Material;
 /// Page roles of a paper report, in the author's order (design §7.1).
 pub const ROLES: [&str; 13] = ["cover", "background", "challenge", "overview", "method", "loss", "training", "results", "ablation", "visual", "opinion", "takeaway", "thanks"];
 
+/// Additional page roles for general layout-driven presentations (media folders).
+pub const FOLDER_ROLES: [&str; 8] = ["cover", "divider", "hero", "showcase", "cards", "content", "takeaway", "thanks"];
+
+pub fn valid_role(role: &str, folder: bool) -> bool {
+    ROLES.contains(&role) || (folder && FOLDER_ROLES.contains(&role))
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanSlide {
@@ -53,6 +60,15 @@ pub struct PlanSlide {
     pub explains: Vec<u32>,
     pub cites: Vec<String>,
     pub notes: String,
+    /// Chosen arrangement id from the catalog (e.g. `"04-hero-media"`). Empty for legacy paper plans.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub layout: String,
+    /// The ONE visual focal point of this slide, decided before choosing `layout`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focal: String,
+    /// Optional short subtitle or media caption (used on dividers, covers, or hero media).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
 }
 
 impl PlanSlide {
@@ -193,7 +209,7 @@ pub fn is_proposal(m: &Material) -> bool {
 /// Only these may be text alone: every other slide argues from something it shows (the
 /// author, 2026-11-20: a page of bullets reads as undigested).
 pub fn text_only_ok(role: &str) -> bool {
-    matches!(role, "cover" | "thanks" | "takeaway")
+    matches!(role, "cover" | "thanks" | "takeaway" | "divider")
 }
 
 pub fn is_walk(s: &PlanSlide) -> bool {
@@ -1075,14 +1091,243 @@ pub fn strip_lead(s: &str) -> String {
     t
 }
 
-/// Keep only ids the material has; enforce cover first and thanks last.
+/// Target slide count range for a folder-based presentation (`slide_count` override takes priority).
+pub fn folder_target_range(length: &str, slide_count: Option<u32>) -> (usize, usize) {
+    if let Some(n) = slide_count.filter(|&n| n >= 3) {
+        let n = (n as usize).min(40);
+        (n.saturating_sub(2).max(3), (n + 2).min(40))
+    } else {
+        target_slides(length)
+    }
+}
+
+/// JSON schema for layout-driven folder presentations: includes `layout`, `focal`, `caption`.
+pub fn folder_schema(layout_ids: &[String]) -> Value {
+    let s = json!({ "type": "string" });
+    let list = json!({ "type": "array", "items": { "type": "string" } });
+    let layout_prop = if layout_ids.is_empty() {
+        s.clone()
+    } else {
+        let mut allowed: Vec<Value> = vec![json!("")];
+        allowed.extend(layout_ids.iter().map(|id| json!(id)));
+        json!({ "type": "string", "enum": allowed })
+    };
+    let mut roles: Vec<&str> = FOLDER_ROLES.to_vec();
+    for r in ROLES {
+        if !roles.contains(&r) {
+            roles.push(r);
+        }
+    }
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keywords", "slides"],
+        "properties": {
+            "venue": s,
+            "keywords": list,
+            "slides": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["role", "title", "focal", "layout", "bullets"],
+                    "properties": {
+                        "role": { "type": "string", "enum": roles },
+                        "title": s,
+                        "focal": s,
+                        "layout": layout_prop,
+                        "caption": s,
+                        "bullets": list,
+                        "figure": s,
+                        "takeaway": s,
+                        "cards": { "type": "array", "items": list },
+                        "compare": { "type": "array", "items": list },
+                        "flow": list,
+                        "diagram": s,
+                        "kv": { "type": "array", "items": list },
+                        "suggest": s,
+                        "notes": s
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Dedicated general-presentation outline prompt for media/asset folders (`source.kind == "folder"`).
+/// Injects the exact arrangement catalog, media inventory, user brief, and strict anti-wall-of-text rules.
+pub fn folder_prompt(
+    m: &Material,
+    arrs: &[super::build::Arrangement],
+    length: &str,
+    slide_count: Option<u32>,
+    lang: &str,
+    brief: &[String],
+) -> (String, String) {
+    let (lo, hi) = folder_target_range(length, slide_count);
+    let target_line = match slide_count {
+        Some(n) if n >= 3 => format!("Plan around {n} slides in total (strictly between {lo} and {hi}, cover and closing included)."),
+        _ => format!("Plan between {lo} and {hi} slides in total (cover and closing included)."),
+    };
+    let language = if lang == "en" {
+        "English"
+    } else {
+        "Traditional Chinese as used in Taiwan (keep product names, UI labels, and technical terms in English)"
+    };
+    let mut catalog = String::new();
+    for a in arrs {
+        let blocks: Vec<String> = a
+            .blocks
+            .iter()
+            .map(|b| format!("{} ({:.0}%×{:.0}%)", b.role, b.rect[2] * 100.0, b.rect[3] * 100.0))
+            .collect();
+        catalog += &format!("- `{}` ({}): {}\n", a.id, a.name, blocks.join(", "));
+    }
+    let system = format!(
+        "You are a senior presentation designer planning a high-aesthetic, layout-driven 16:9 deck from a folder of real media assets (animated GIFs, screenshots, diagrams) and a brief.\n\
+A layout engine builds every slide strictly from the arrangement ID you pick — NEVER invent coordinates or custom layout names.\n\n\
+## Available Arrangement Catalog (pick exact `layout` IDs)\n\
+{catalog}\n\
+## STRICT VISUAL & ANTI-WALL-OF-TEXT RULES (non-negotiable)\n\
+1. ONE VISUAL FOCAL POINT FIRST: For every slide, first decide `focal` (one short phrase naming the single thing the audience's eye lands on first), THEN pick the `layout` that best showcases that focal point.\n\
+2. ULTRA-SCANNABLE SLIDES (NEVER wall-of-text): Slides are visual anchors, NOT printed documents!\n\
+   - `title`: crisp & scannable, at most 14 CJK characters (or 42 Latin characters). Never duplicate a title.\n\
+   - `bullets`: AT MOST 3 ultra-short bullets per slide, each at most 16 CJK characters (or 48 Latin characters). NEVER pack 150–300 words or full paragraphs onto a slide! When a slide is `04-hero-media` or `08-section-divider`, use `bullets = []`.\n\
+   - `notes` (講者備註): Put ALL rich storytelling, demo walkthrough, context, and detailed explanation in `notes` so the presenter knows exactly what to say while the slide stays clean and airy.\n\
+3. MEDIA-FIRST LAYOUT SELECTION:\n\
+   - Rich animated GIF or showcase visual -> prefer `04-hero-media` (置中主圖) or `05-wide-media-text` (左大圖右解說) / `06-text-wide-media` (左解說右大圖).\n\
+   - Architecture / multi-stage flow with brief explanation -> `07-three-tier` (上中下三階段).\n\
+   - Chapter transitions -> `08-section-divider` (章節分隔): high whitespace, `caption` holds the short subtitle/focal line, `bullets = []`, `takeaway = \"\"`.\n\
+   - 3 parallel pillars / key highlights -> `09-three-cards` (三重點卡片): supply `cards` as 3 `[short_heading, short_detail]` pairs (detail <= 26 CJK chars).\n\
+   - Cover slide (`role = \"cover\"`, `layout = \"\"`): crisp title + short `caption` subtitle. Closing slide (`role = \"thanks\"`, `layout = \"\"`).\n\
+4. OPTIONAL TAKEAWAY BAR:\n\
+   - Fill `takeaway` ONLY when a single crisp bottom conclusion (<= 24 CJK chars) genuinely elevates the slide.\n\
+   - Leave `takeaway = \"\"` whenever the visual or bullets already speak for themselves — the layout engine automatically omits the bar and reclaims that space for larger media & breathing room!\n\
+5. VISUAL RHYTHM:\n\
+   - Vary `layout` across consecutive slides! NEVER repeat the exact same `layout` on 3 consecutive slides; alternate `05-wide-media-text`, `06-text-wide-media`, `04-hero-media`, `07-three-tier`, `09-three-cards`, and `08-section-divider`.\n\
+6. ASSETS & ACCURACY:\n\
+   - Use ONLY exact `figure` IDs from the Media Assets list below (\"\" when a slide uses `cards`, `compare`, `diagram`, `flow`, or is a divider/cover/thanks).\n\
+   - Never fabricate features, numbers, or filenames not supported by the brief or folder context.\n\n\
+Reply with one JSON object `{{keywords, slides}}`. {target_line}\n\
+Write all slide text in {language}."
+    );
+
+    let mut u = format!("Title / Folder: {}\n", m.title);
+    if !m.abstract_text.is_empty() {
+        u += &format!("\n## Presentation Brief\n{}\n", clip(&m.abstract_text, 2500));
+    }
+    let extra_brief: Vec<&str> = brief.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if !extra_brief.is_empty() {
+        u += "\n## Additional Presenter Intent\n";
+        for line in extra_brief {
+            u += &format!("- {line}\n");
+        }
+    }
+    if !m.sections.is_empty() {
+        let budget = 18_000usize;
+        let per = (budget / m.sections.len().max(1)).clamp(800, 4500);
+        u += "\n## Folder Context Documents\n";
+        for (h, t) in &m.sections {
+            u += &format!("\n### {h}\n{}\n", clip(t, per));
+        }
+    }
+    u += "\n## Media Assets in Folder (use exact `id` in `figure`)\n";
+    if m.figures.is_empty() {
+        u += "(no media files)\n";
+    } else {
+        for f in &m.figures {
+            u += &format!("- {}: {}\n", f.id, clip(&f.caption, 240));
+        }
+    }
+    u += &format!("\n{target_line}");
+    (system, u)
+}
+
+/// Visual character count where each CJK/wide character counts as 2 units (approx 2 Latin chars),
+/// so CJK brevity limits (e.g. 14 CJK chars = 28 units, 16 CJK chars = 32 units) work fairly
+/// for both Traditional Chinese and English decks.
+fn cjk_weighted_len(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            if ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{F900}'..='\u{FAFF}').contains(&c) || ('\u{FF00}'..='\u{FFEF}').contains(&c) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+/// Validate a layout-driven folder presentation plan against visual & anti-wall-of-text rules.
+pub fn check_folder_plan(p: &Plan, valid_layouts: &[String], range: (usize, usize)) -> Vec<String> {
+    let (lo, hi) = range;
+    let mut out = vec![];
+    let n = p.slides.len();
+    if n < lo || n > hi {
+        out.push(format!("The plan has {n} slides; it must have between {lo} and {hi} slides."));
+    }
+    let mut streak_layout = String::new();
+    let mut streak = 0usize;
+    for (i, s) in p.slides.iter().enumerate() {
+        let at = format!("Slide {} (\"{}\")", i + 1, clip(&s.title, 30));
+        let special = matches!(s.role.as_str(), "cover" | "thanks");
+        if !special {
+            if s.layout.trim().is_empty() {
+                out.push(format!("{at}: missing `layout` ID from the arrangement catalog."));
+            } else if !valid_layouts.is_empty() && !valid_layouts.iter().any(|id| id == s.layout.trim()) {
+                out.push(format!("{at}: unknown layout \"{}\"; pick an exact ID from the catalog.", s.layout));
+            }
+            if s.focal.trim().is_empty() {
+                out.push(format!("{at}: missing `focal` (state the single visual focal point first)."));
+            }
+            if !s.layout.is_empty() {
+                if s.layout == streak_layout {
+                    streak += 1;
+                    if streak >= 3 {
+                        out.push(format!("{at}: repeats layout \"{}\" 3 times in a row; vary layouts for visual rhythm.", s.layout));
+                    }
+                } else {
+                    streak_layout = s.layout.clone();
+                    streak = 1;
+                }
+            }
+            // Anti-wall-of-text checks (title <= ~14-18 CJK / 38 weighted units, <= 3 bullets, each <= ~18 CJK / 42 weighted units)
+            if cjk_weighted_len(&s.title) > 44 {
+                out.push(format!("{at}: title is too long; keep it ultra-concise (<= 14 CJK chars)."));
+            }
+            if s.bullets.len() > 3 && s.role != "takeaway" {
+                out.push(format!("{at}: has {} bullets (at most 3); move extra explanation to speaker `notes`.", s.bullets.len()));
+            }
+            for b in &s.bullets {
+                if cjk_weighted_len(b) > 52 {
+                    out.push(format!("{at}: bullet \"{}\" is too wordy; keep bullets <= 16 CJK chars and move prose to `notes`.", clip(b, 26)));
+                }
+            }
+            let total_body_chars: usize = s.bullets.iter().map(|b| b.chars().count()).sum::<usize>()
+                + s.cards.iter().flatten().map(|c| c.chars().count()).sum::<usize>()
+                + s.takeaway.chars().count();
+            if total_body_chars > 160 {
+                out.push(format!("{at}: too much text on slide ({total_body_chars} chars — wall of text); cut slide copy and move detail into `notes`."));
+            }
+            if s.layout == "09-three-cards" && s.cards.len() < 2 && s.bullets.len() < 2 {
+                out.push(format!("{at}: layout `09-three-cards` needs 2–3 `[heading, detail]` items in `cards`."));
+            }
+        }
+    }
+    out
+}
+
+/// Keep only ids the material has; enforce cover first and thanks last (for paper decks).
 pub fn clean_plan(mut p: Plan, m: &Material) -> Plan {
     let figs: BTreeSet<&str> = m.figures.iter().map(|f| f.id.as_str()).collect();
     let tabs: BTreeSet<&str> = m.tables.iter().map(|f| f.id.as_str()).collect();
     let eqs: BTreeSet<&str> = m.equations.iter().map(|e| e.id.as_str()).collect();
-    p.slides.retain(|s| ROLES.contains(&s.role.as_str()));
+    p.slides.retain(|s| valid_role(&s.role, m.folder || !s.layout.is_empty()));
     p.slides.truncate(40);
     for s in &mut p.slides {
+        s.layout = s.layout.trim().to_string();
+        s.focal = s.focal.trim().to_string();
+        s.caption = super::extract::sanitize_inline_math(s.caption.trim());
         if !figs.contains(s.figure.as_str()) {
             s.figure = if tabs.contains(s.figure.as_str()) && s.table.is_empty() { std::mem::take(&mut s.figure) } else { String::new() };
             if !s.figure.is_empty() {
@@ -1117,11 +1362,13 @@ pub fn clean_plan(mut p: Plan, m: &Material) -> Plan {
         }
         s.kv.retain(|r| r.len() >= 2 && !r[0].trim().is_empty());
     }
-    if p.slides.first().map(|s| s.role.as_str()) != Some("cover") {
-        p.slides.insert(0, PlanSlide { role: "cover".into(), title: m.title.clone(), ..Default::default() });
-    }
-    if p.slides.last().map(|s| s.role.as_str()) != Some("thanks") {
-        p.slides.push(PlanSlide { role: "thanks".into(), title: "Thanks".into(), ..Default::default() });
+    if !m.folder {
+        if p.slides.first().map(|s| s.role.as_str()) != Some("cover") {
+            p.slides.insert(0, PlanSlide { role: "cover".into(), title: m.title.clone(), ..Default::default() });
+        }
+        if p.slides.last().map(|s| s.role.as_str()) != Some("thanks") {
+            p.slides.push(PlanSlide { role: "thanks".into(), title: "Thanks".into(), ..Default::default() });
+        }
     }
     // a walk-through slide (module ≥ 1) shows the big picture; any other method slide has no
     // figure of its own unless the plan gave it a different one

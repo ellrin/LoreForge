@@ -1,0 +1,48 @@
+{
+  "id": "07-three-tier",
+  "name": "上中下三階段",
+  "class": "presentation",
+  "composition": "three-tier",
+  "blocks": [
+    {
+      "name": "標題",
+      "role": "title",
+      "rect": [
+        0.04,
+        0.092,
+        0.92,
+        0.078
+      ]
+    },
+    {
+      "name": "上方視覺",
+      "role": "image",
+      "rect": [
+        0.08,
+        0.2,
+        0.84,
+        0.38
+      ]
+    },
+    {
+      "name": "中段重點",
+      "role": "text",
+      "rect": [
+        0.06,
+        0.605,
+        0.88,
+        0.21
+      ]
+    },
+    {
+      "name": "底部結論",
+      "role": "takeaway",
+      "rect": [
+        0.06,
+        0.835,
+        0.88,
+        0.085
+      ]
+    }
+  ]
+}

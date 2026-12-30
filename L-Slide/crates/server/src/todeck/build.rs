@@ -27,31 +27,88 @@ pub struct Block {
 #[derive(Debug, Clone)]
 pub struct Arrangement {
     pub id: String,
+    pub name: String,
+    pub class: String,
     pub blocks: Vec<Block>,
 }
 
-/// The author's academic arrangements (`arrangements/*.json`).
-pub fn academic(ws: &sc_core::Workspace) -> Vec<Arrangement> {
-    ws.arrangements()
-        .into_iter()
-        .filter(|a| a.get("class").and_then(Value::as_str).unwrap_or("academic") == "academic")
-        .filter_map(|a| {
-            let blocks: Vec<Block> = a["blocks"]
-                .as_array()?
-                .iter()
-                .filter_map(|b| {
-                    let r = &b["rect"];
-                    let rect = if let Some(v) = r.as_array() {
-                        [v.first()?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?, v.get(3)?.as_f64()?]
-                    } else {
-                        [r["x"].as_f64()?, r["y"].as_f64()?, r["w"].as_f64()?, r["h"].as_f64()?]
-                    };
-                    Some(Block { role: b["role"].as_str().unwrap_or("").to_string(), rect })
-                })
-                .collect();
-            Some(Arrangement { id: a["id"].as_str()?.to_string(), blocks })
+impl Arrangement {
+    pub fn roles(&self) -> Vec<String> {
+        self.blocks.iter().map(|b| b.role.clone()).collect()
+    }
+}
+
+/// Built-in public arrangements from `private-example/SlideComposer/arrangements/*.json`
+/// so presentation & academic layouts are always available even when `private/SlideComposer/arrangements/`
+/// has not yet seeded the newer presentation templates.
+const BUILTIN_ARRANGEMENT_JSON: [&str; 9] = [
+    include_str!("../../../../../private-example/SlideComposer/arrangements/01-title-only.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/02-title-text.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/03-image-text.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/04-hero-media.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/05-wide-media-text.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/06-text-wide-media.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/07-three-tier.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/08-section-divider.json"),
+    include_str!("../../../../../private-example/SlideComposer/arrangements/09-three-cards.json"),
+];
+
+fn parse_arrangement(a: &Value) -> Option<Arrangement> {
+    let id = a["id"].as_str()?.to_string();
+    let name = a.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+    let class = a.get("class").and_then(Value::as_str).unwrap_or("academic").to_string();
+    let blocks: Vec<Block> = a["blocks"]
+        .as_array()?
+        .iter()
+        .filter_map(|b| {
+            let r = &b["rect"];
+            let rect = if let Some(v) = r.as_array() {
+                [v.first()?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?, v.get(3)?.as_f64()?]
+            } else {
+                [r["x"].as_f64()?, r["y"].as_f64()?, r["w"].as_f64()?, r["h"].as_f64()?]
+            };
+            Some(Block { role: b["role"].as_str().unwrap_or("").to_string(), rect })
         })
-        .collect()
+        .collect();
+    Some(Arrangement { id, name, class, blocks })
+}
+
+/// All available arrangements (both `academic` and `presentation`): workspace `arrangements/*.json`
+/// first (preserving user customizations), merged with built-in public templates for any missing IDs.
+pub fn all_arrangements(ws: &sc_core::Workspace) -> Vec<Arrangement> {
+    let mut out: Vec<Arrangement> = ws.arrangements().iter().filter_map(parse_arrangement).collect();
+    let mut seen: BTreeSet<String> = out.iter().map(|a| a.id.clone()).collect();
+    for raw in BUILTIN_ARRANGEMENT_JSON {
+        if let Ok(v) = serde_json::from_str::<Value>(raw)
+            && let Some(arr) = parse_arrangement(&v)
+            && seen.insert(arr.id.clone())
+        {
+            out.push(arr);
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// The author's academic arrangements (`arrangements/*.json`, plus built-in academic defaults).
+pub fn academic(ws: &sc_core::Workspace) -> Vec<Arrangement> {
+    let mut out: Vec<Arrangement> = ws
+        .arrangements()
+        .iter()
+        .filter_map(parse_arrangement)
+        .filter(|a| a.class == "academic")
+        .collect();
+    if out.is_empty() {
+        for raw in BUILTIN_ARRANGEMENT_JSON {
+            if let Ok(v) = serde_json::from_str::<Value>(raw)
+                && let Some(arr) = parse_arrangement(&v)
+                && arr.class == "academic"
+            {
+                out.push(arr);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -979,6 +1036,339 @@ pub(crate) fn contain(f: &Frame, iw: u32, ih: u32) -> Frame {
     Frame::new(f.x + (f.w - w) / 2, f.y, w, h)
 }
 
+/// Fit `iw × ih` inside `f` (contain, centered both horizontally and vertically, zero cropping).
+pub(crate) fn contain_centered(f: &Frame, iw: u32, ih: u32) -> Frame {
+    let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);
+    let s = (f.w as f64 / iw).min(f.h as f64 / ih);
+    let (w, h) = ((iw * s) as i64, (ih * s) as i64);
+    Frame::new(f.x + (f.w - w) / 2, f.y + (f.h - h) / 2, w, h)
+}
+
+/// Compute concrete EMU frames for each block of an arrangement.
+/// When `has_takeaway == false` and the arrangement defines an optional `takeaway` block,
+/// the takeaway block is omitted and its vertical space is automatically reclaimed by the
+/// primary content blocks (`image`, `text`, `cards`, `table`) above it!
+pub(crate) fn layout_frames(arr: &Arrangement, w: i64, h: i64, has_takeaway: bool) -> Vec<(String, Frame)> {
+    let mut rects: Vec<(String, [f64; 4])> = arr.blocks.iter().map(|b| (b.role.clone(), b.rect)).collect();
+    if !has_takeaway
+        && let Some(ti) = rects.iter().position(|(r, _)| r == "takeaway")
+    {
+        let (_, tk) = rects.remove(ti);
+        let reclaim_bottom = tk[1] + tk[3];
+        let content_idxs: Vec<usize> = rects
+            .iter()
+            .enumerate()
+            .filter(|(_, (r, rc))| matches!(r.as_str(), "image" | "text" | "cards" | "table") && rc[1] + rc[3] <= tk[1] + 0.02)
+            .map(|(i, _)| i)
+            .collect();
+        if !content_idxs.is_empty() {
+            let max_bottom = content_idxs.iter().map(|&i| rects[i].1[1] + rects[i].1[3]).fold(0.0f64, f64::max);
+            let delta = (reclaim_bottom - max_bottom).max(0.0);
+            // Detect stacked multi-tier content blocks (like 07-three-tier: upper image + lower text).
+            let min_top = content_idxs.iter().map(|&i| rects[i].1[1]).fold(1.0f64, f64::min);
+            let stacked = content_idxs.iter().any(|&i| rects[i].1[1] > min_top + 0.12);
+            if stacked && delta > 0.0 {
+                let upper_gain = delta * 0.65;
+                for &i in &content_idxs {
+                    let rc = &mut rects[i].1;
+                    if rc[1] <= min_top + 0.12 {
+                        rc[3] += upper_gain;
+                    } else {
+                        rc[1] += upper_gain;
+                        rc[3] = (reclaim_bottom - rc[1]).max(rc[3]);
+                    }
+                }
+            } else {
+                for &i in &content_idxs {
+                    let rc = &mut rects[i].1;
+                    rc[3] = (reclaim_bottom - rc[1]).max(rc[3]);
+                }
+            }
+        }
+    }
+    rects
+        .into_iter()
+        .map(|(role, rc)| {
+            let x = (rc[0] * w as f64).round() as i64;
+            let y = (rc[1] * h as f64).round() as i64;
+            let bw = (rc[2] * w as f64).round().max(1.0) as i64;
+            let bh = (rc[3] * h as f64).round().max(1.0) as i64;
+            (role, Frame::new(x, y, bw, bh))
+        })
+        .collect()
+}
+
+/// Convert concise bullets into `[heading, detail]` card pairs when a slide switches to `09-three-cards`.
+fn bullets_to_cards(bullets: &[String]) -> Vec<Vec<String>> {
+    bullets
+        .iter()
+        .take(4)
+        .enumerate()
+        .map(|(i, b)| {
+            for sep in ["：", ": ", " — ", " - "] {
+                if let Some((head, rest)) = b.split_once(sep)
+                    && !head.trim().is_empty()
+                    && !rest.trim().is_empty()
+                {
+                    return vec![head.trim().to_string(), rest.trim().to_string()];
+                }
+            }
+            vec![format!("重點 {}", i + 1), b.trim().to_string()]
+        })
+        .collect()
+}
+
+/// Render a slide strictly from its chosen catalog `Arrangement`, with optional takeaway
+/// space reclamation, aspect-ratio-preserving GIF/image contain fit, and generous typography.
+#[allow(clippy::too_many_arguments)]
+fn build_from_arrangement(
+    arr: &Arrangement,
+    ps: &super::plan::PlanSlide,
+    image: Option<&super::source::Fig>,
+    table_grid: Option<&Vec<Vec<String>>>,
+    kv: bool,
+    cx: &mut Ctx,
+    ws: &sc_core::Workspace,
+    pf: &PageFrames,
+    assets: &mut BTreeMap<String, String>,
+    objs: &mut Vec<Object>,
+    extra: &mut Vec<Object>,
+    w: i64,
+    h: i64,
+    lang: &str,
+) -> Result<(), String> {
+    let has_takeaway = !ps.takeaway.trim().is_empty();
+    let frames = layout_frames(arr, w, h, has_takeaway);
+    let is_divider = arr.id == "08-section-divider" || arr.blocks.iter().any(|b| b.role == "title" && b.rect[1] > 0.25);
+
+    for (role, frame) in frames {
+        match role.as_str() {
+            "title" => {
+                if is_divider {
+                    let tag = cx.tag(&["cover-title", "title"]);
+                    let mut p = cx.para(vec![cx.run(&ps.title, &tag, None)], &tag);
+                    p.align = "l".into();
+                    let tb = TextBody { insets: [0, 0, 0, 0], anchor: "b".into(), wrap: true, autofit: "none".into(), paras: vec![p], ..Default::default() };
+                    if let Some(o) = objs.iter_mut().find(|o| o.slot.as_deref() == Some("title") || matches!(o.ph.as_deref(), Some("title") | Some("ctrTitle"))) {
+                        o.frame = frame.clone();
+                        if let Some(sp) = o.kind.sp_mut() {
+                            sp.text = Some(tb);
+                        }
+                    } else {
+                        extra.push(text_obj("Title", frame.clone(), tb, Some("title")));
+                    }
+                    // Clean accent divider rule right beneath section title
+                    let accent = cx.color(&["accent", "primary", "black"]);
+                    extra.push(Object {
+                        id: 0,
+                        name: "divider-accent".into(),
+                        frame: Frame::new(frame.x, frame.y + frame.h + h / 70, w / 9, 36_000),
+                        hidden: false,
+                        ph: None,
+                        slot: None,
+                        kind: Kind::Shape(SpObj {
+                            geom: Geom::preset("rect"),
+                            fill: Paint::Solid { color: accent, alpha: 1.0 },
+                            line: None,
+                            text: None,
+                            equation: false,
+                        }),
+                        src: None,
+                    });
+                } else {
+                    let title_tag = cx.tag(&["title"]);
+                    fill_title(objs, cx, &ps.title, &title_tag, frame);
+                }
+            }
+            "subtitle" => {
+                let sub_text = if !ps.caption.trim().is_empty() {
+                    ps.caption.trim().to_string()
+                } else if let Some(b) = ps.bullets.first().filter(|b| !b.trim().is_empty()) {
+                    b.trim().to_string()
+                } else {
+                    ps.focal.trim().to_string()
+                };
+                if !sub_text.is_empty() {
+                    let tag = cx.tag(&["subtitle", "body"]);
+                    let runs = cx.rich(&sub_text, &tag, None);
+                    let mut p = cx.para(runs, &tag);
+                    p.line = Some(1.35);
+                    let tb = TextBody { insets: [0, 30_000, 0, 0], anchor: "t".into(), wrap: true, autofit: "none".into(), paras: vec![p], ..Default::default() };
+                    extra.push(text_obj("副標題", frame, tb, Some("subtitle")));
+                }
+            }
+            "image" => {
+                if let Some(img) = image {
+                    let im = img.image.as_ref().unwrap();
+                    let asset = asset_of(assets, cx, img)?;
+                    let cap_text = ps.caption.trim();
+                    if !cap_text.is_empty() {
+                        let cap_tag = cx.tag(&["caption", "label", "body"]);
+                        let runs = cx.rich(cap_text, &cap_tag, None);
+                        let mut cp = cx.para(runs, &cap_tag);
+                        cp.align = "ctr".into();
+                        let cap_body = body(vec![cp], "t");
+                        let cap_h = text_h(&cap_body, frame.w).min(frame.h / 5);
+                        let img_box = Frame::new(frame.x, frame.y, frame.w, (frame.h - cap_h - h / 100).max(frame.h * 3 / 4));
+                        let pframe = contain_centered(&img_box, im.w, im.h);
+                        let cap_y = pframe.y + pframe.h + h / 120;
+                        extra.push(pic("主圖", pframe, &asset, Crop::default(), 1.0, Some("image-1")));
+                        extra.push(text_obj("圖說", Frame::new(frame.x, cap_y, frame.w, cap_h), cap_body, Some("caption-1")));
+                    } else {
+                        let pframe = contain_centered(&frame, im.w, im.h);
+                        extra.push(pic("主圖", pframe, &asset, Crop::default(), 1.0, Some("image-1")));
+                    }
+                } else if !ps.diagram.trim().is_empty() {
+                    match diagram_picture(cx, ws, &ps.diagram) {
+                        Ok(picture) => {
+                            let aspect = picture.frame.w.max(1) as f64 / picture.frame.h.max(1) as f64;
+                            let pw = frame.w.min((frame.h as f64 * aspect) as i64);
+                            let ph = (pw as f64 / aspect) as i64;
+                            let o = lore_canvas::geom::scaled_to(&picture, frame.x + (frame.w - pw) / 2, frame.y + (frame.h - ph) / 2, pw);
+                            extra.push(o);
+                        }
+                        Err(e) => {
+                            cx.warnings.push(format!("「{}」的架構流程圖畫不出來（{e}）", clip(&ps.title, 30)));
+                            extra.push(suggest_slot(frame, &ps.suggest, lang));
+                        }
+                    }
+                } else if ps.compare.len() == 2 {
+                    let tag = cx.tag(&["body"]);
+                    extra.extend(compare_objects(cx, &frame, &ps.compare, &tag));
+                } else if ps.cards.len() >= 2 {
+                    let tag = cx.tag(&["body"]);
+                    extra.extend(cards_objects(cx, &frame, &ps.cards, &tag));
+                } else if ps.flow.len() >= 2 {
+                    match flow_picture(cx, ws, &ps.flow) {
+                        Ok(picture) => {
+                            let aspect = picture.frame.w.max(1) as f64 / picture.frame.h.max(1) as f64;
+                            let pw = frame.w.min((frame.h as f64 * aspect) as i64);
+                            let ph = (pw as f64 / aspect) as i64;
+                            let o = lore_canvas::geom::scaled_to(&picture, frame.x + (frame.w - pw) / 2, frame.y + (frame.h - ph) / 2, pw);
+                            extra.push(o);
+                        }
+                        Err(e) => {
+                            cx.warnings.push(format!("「{}」的流程圖畫不出來（{e}）", clip(&ps.title, 30)));
+                            extra.push(suggest_slot(frame, &ps.suggest, lang));
+                        }
+                    }
+                } else if let Some(grid) = table_grid {
+                    let key = Some(ps.key_row.trim()).filter(|k| !k.is_empty() && !kv);
+                    extra.push(table_obj(cx, &frame, grid, kv, key));
+                } else {
+                    extra.push(suggest_slot(frame, &ps.suggest, lang));
+                }
+            }
+            "text" => {
+                let tag = cx.tag(&["body"]);
+                if !ps.bullets.is_empty() {
+                    let narrow = frame.w < w / 2;
+                    let after_pt = if narrow { 12.0 } else { 8.0 };
+                    let num = ps.role == "takeaway";
+                    let mut paras = vec![];
+                    for b in &ps.bullets {
+                        let runs = cx.rich(b, &tag, None);
+                        let mut p = cx.para(runs, &tag);
+                        p.bullet = if num { Bullet::Num { scheme: "arabicPeriod".into(), start: 1 } } else { Bullet::Char { ch: "•".into() } };
+                        p.mar_l = EMU_IN / 4;
+                        p.indent = -EMU_IN / 4;
+                        p.after_pt = Some(after_pt);
+                        p.line = Some(1.32);
+                        paras.push(p);
+                    }
+                    let anchor = if ps.bullets.len() <= 3 { "ctr" } else { "t" };
+                    let tb = TextBody {
+                        insets: [91_440, 60_000, 91_440, 60_000],
+                        anchor: anchor.into(),
+                        wrap: true,
+                        autofit: "none".into(),
+                        paras,
+                        ..Default::default()
+                    };
+                    extra.push(text_obj("內文", frame, tb, Some("text-1")));
+                } else if ps.compare.len() == 2 {
+                    extra.extend(compare_objects(cx, &frame, &ps.compare, &tag));
+                } else if ps.cards.len() >= 2 {
+                    extra.extend(cards_objects(cx, &frame, &ps.cards, &tag));
+                } else if let Some(grid) = table_grid {
+                    let key = Some(ps.key_row.trim()).filter(|k| !k.is_empty() && !kv);
+                    extra.push(table_obj(cx, &frame, grid, kv, key));
+                } else if !ps.caption.trim().is_empty() {
+                    let runs = cx.rich(ps.caption.trim(), &tag, None);
+                    let mut p = cx.para(runs, &tag);
+                    p.line = Some(1.35);
+                    let tb = TextBody { insets: [91_440, 60_000, 91_440, 60_000], anchor: "ctr".into(), wrap: true, autofit: "none".into(), paras: vec![p], ..Default::default() };
+                    extra.push(text_obj("內文", frame, tb, Some("text-1")));
+                }
+            }
+            "cards" => {
+                let tag = cx.tag(&["body"]);
+                let items = if ps.cards.len() >= 2 { ps.cards.clone() } else { bullets_to_cards(&ps.bullets) };
+                if !items.is_empty() {
+                    extra.extend(cards_objects(cx, &frame, &items, &tag));
+                }
+            }
+            "table" => {
+                if let Some(grid) = table_grid {
+                    let key = Some(ps.key_row.trim()).filter(|k| !k.is_empty() && !kv);
+                    extra.push(table_obj(cx, &frame, grid, kv, key));
+                }
+            }
+            "takeaway" => {
+                if has_takeaway {
+                    if pf.band.is_some() {
+                        let tb = takeaway_body(cx, &ps.takeaway, true);
+                        extra.push(takeaway_obj(cx, &frame, tb, true));
+                    } else if let Some((_, tint)) = cx.st.pack.palette.tints.iter().next() {
+                        let tag = cx.tag(&["label", "body"]);
+                        let em = cx
+                            .st
+                            .pack
+                            .emphasis
+                            .contains_key("strong")
+                            .then_some("strong")
+                            .or_else(|| cx.st.pack.emphasis.contains_key("key").then_some("key"));
+                        let runs = cx.rich(&ps.takeaway, &tag, em);
+                        let mut p = cx.para(runs, &tag);
+                        p.align = "ctr".into();
+                        let tb = TextBody {
+                            insets: [180_000, 45_720, 180_000, 45_720],
+                            anchor: "ctr".into(),
+                            wrap: true,
+                            autofit: "none".into(),
+                            paras: vec![p],
+                            ..Default::default()
+                        };
+                        let mut g = Geom::preset("roundRect");
+                        g.adj.insert("adj".into(), 14000.0);
+                        extra.push(Object {
+                            id: 0,
+                            name: "takeaway".into(),
+                            frame,
+                            hidden: false,
+                            ph: None,
+                            slot: Some("takeaway-1".into()),
+                            kind: Kind::Shape(SpObj {
+                                geom: g,
+                                fill: Paint::Solid { color: tint.hex.to_uppercase(), alpha: 1.0 },
+                                line: None,
+                                text: Some(tb),
+                                equation: false,
+                            }),
+                            src: None,
+                        });
+                    } else {
+                        let tb = takeaway_body(cx, &ps.takeaway, false);
+                        extra.push(takeaway_obj(cx, &frame, tb, false));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Module box of the main figure, in pixels of its image (older job checkpoints; the
 /// walk-through uses `figparts::FigureParts`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1236,6 +1626,7 @@ pub fn build(plan: &Plan, m: &Material, inp: BuildInput) -> Result<Built, String
     let (w, h) = inp.source.slide_size;
     let mut cx = Ctx { st: inp.st, pandoc: inp.pandoc, macros: inp.macros, warnings: vec![], deck_dir: inp.deck_dir.to_path_buf(), omml: BTreeMap::new() };
     let arrs = academic(inp.ws);
+    let catalog = all_arrangements(inp.ws);
     let pf = page_frames(inp.ws, inp.st, inp.source, &arrs, w, h);
     let gap = h / 60;
     let mut assets: BTreeMap<String, String> = BTreeMap::new();
@@ -1311,7 +1702,13 @@ pub fn build(plan: &Plan, m: &Material, inp: BuildInput) -> Result<Built, String
             "cover" => {
                 let ar = areas(inp.ws, inp.st, inp.source, kind, w, h);
                 let title_tag = cx.tag(&["cover-title", "title"]);
-                let title = if m.title.is_empty() { ps.title.clone() } else { m.title.clone() };
+                let title = if m.folder && !ps.title.trim().is_empty() {
+                    ps.title.clone()
+                } else if m.title.is_empty() {
+                    ps.title.clone()
+                } else {
+                    m.title.clone()
+                };
                 let tf = ar.title.clone().unwrap_or_else(|| Frame::new(w / 16, h * 3 / 10, w * 7 / 8, h / 6));
                 fill_title(&mut objs, &cx, &title, &title_tag, tf.clone());
                 // a long title grows upwards from where the layout ends it: the block below stays put
@@ -1324,12 +1721,20 @@ pub fn build(plan: &Plan, m: &Material, inp: BuildInput) -> Result<Built, String
                 }
                 let venue = [plan.venue.trim(), m.venue.trim()].into_iter().find(|v| !v.is_empty()).unwrap_or("").to_string();
                 let venue = if !m.year.is_empty() && !venue.contains(&m.year) && !venue.is_empty() { format!("{venue}, {}", m.year) } else { venue };
-                // journal line, then who presents (the base's `subtitle` = the Speaker / Supervisor block)
+                // journal line, optional folder caption/subtitle, then who presents
                 let mut paras = vec![];
                 if !venue.is_empty() {
                     let t = cx.tag(&["venue", "label", "subtitle"]);
                     let mut p = cx.para(vec![cx.run(&venue, &t, None)], &t);
                     p.after_pt = Some(6.0);
+                    paras.push(p);
+                }
+                if !ps.caption.trim().is_empty() {
+                    let t = cx.tag(&["subtitle", "body"]);
+                    let runs = cx.rich(ps.caption.trim(), &t, None);
+                    let mut p = cx.para(runs, &t);
+                    p.after_pt = Some(8.0);
+                    p.line = Some(1.3);
                     paras.push(p);
                 }
                 let zh = inp.lang != "en";
@@ -1374,6 +1779,26 @@ pub fn build(plan: &Plan, m: &Material, inp: BuildInput) -> Result<Built, String
                         tb.paras.iter_mut().for_each(|p| p.align = "ctr".into());
                     }
                 }
+            }
+            _ if !ps.layout.trim().is_empty() && catalog.iter().any(|a| a.id == ps.layout.trim()) => {
+                let arr = catalog.iter().find(|a| a.id == ps.layout.trim()).unwrap();
+                slide.arrangement = Some(arr.id.clone());
+                build_from_arrangement(
+                    arr,
+                    ps,
+                    image,
+                    table_grid.as_ref(),
+                    kv.is_some(),
+                    &mut cx,
+                    inp.ws,
+                    &pf,
+                    &mut assets,
+                    &mut objs,
+                    &mut extra,
+                    w,
+                    h,
+                    inp.lang,
+                )?;
             }
             _ => {
                 let title_tag = cx.tag(&["title"]);

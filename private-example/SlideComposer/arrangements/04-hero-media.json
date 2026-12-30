@@ -1,0 +1,38 @@
+{
+  "id": "04-hero-media",
+  "name": "置中主圖",
+  "class": "presentation",
+  "composition": "centered-hero",
+  "blocks": [
+    {
+      "name": "標題",
+      "role": "title",
+      "rect": [
+        0.04,
+        0.092,
+        0.92,
+        0.078
+      ]
+    },
+    {
+      "name": "主視覺",
+      "role": "image",
+      "rect": [
+        0.1,
+        0.205,
+        0.8,
+        0.605
+      ]
+    },
+    {
+      "name": "一句結論",
+      "role": "takeaway",
+      "rect": [
+        0.08,
+        0.835,
+        0.84,
+        0.085
+      ]
+    }
+  ]
+}

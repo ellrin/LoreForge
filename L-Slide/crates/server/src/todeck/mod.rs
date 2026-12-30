@@ -156,6 +156,9 @@ pub struct MakeBody {
     pub style: Option<String>,
     #[serde(default)]
     pub engine: Option<String>,
+    /// Optional explicit model override (`claude:sonnet`, `agy:...`, etc.).
+    #[serde(default)]
+    pub model: Option<String>,
     /// Ids of `/api/todeck/people` for the cover's Speaker and Supervisor (`""` = nobody;
     /// absent = the last choice).
     #[serde(default)]
@@ -168,9 +171,57 @@ pub struct MakeBody {
     pub mode: Option<String>,
     #[serde(default)]
     pub direct: Option<bool>,
+    /// Optional presentation brief (string or array of lines).
+    #[serde(default)]
+    pub brief: Option<Value>,
+    /// Optional target slide count override (for folder-to-deck presentations).
+    #[serde(default)]
+    pub slide_count: Option<u32>,
+    /// Optional deck folder name override.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional pre-built structured `Plan` JSON override for deterministic layout-driven builds.
+    #[serde(default)]
+    pub plan: Option<Value>,
     /// The research the deck belongs to (`crate::research`).
     #[serde(default)]
     pub research: Option<String>,
+}
+
+pub(crate) fn parse_brief(v: Option<&Value>) -> Vec<String> {
+    match v {
+        Some(Value::String(s)) => s
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+        _ => vec![],
+    }
+}
+
+pub(crate) fn resolve_engine(engine: Option<String>, model: Option<String>) -> Option<String> {
+    if let Some(m) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(ok) = crate::llm::deck_engine(Some(m.to_string())) {
+            return Some(ok);
+        }
+        if let Some(eng) = engine.as_deref().map(str::trim).filter(|e| !e.is_empty())
+            && !m.contains(':')
+        {
+            let combined = format!("{eng}:{m}");
+            if let Some(ok) = crate::llm::deck_engine(Some(combined)) {
+                return Some(ok);
+            }
+        }
+    }
+    crate::llm::deck_engine(engine)
 }
 
 /// A new job from a request body (the base is checked now).
@@ -183,6 +234,13 @@ pub(crate) fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>
     // a record is read at once: a bad one never becomes a job
     let lab_title = match b.source.kind.as_str() {
         "pc" | "lr" => None,
+        "folder" => {
+            let p = b.source.path.as_deref().map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| err(StatusCode::UNPROCESSABLE_ENTITY, "缺少素材資料夾"))?;
+            if !std::path::Path::new(p).is_dir() {
+                return Err(err(StatusCode::UNPROCESSABLE_ENTITY, format!("找不到資料夾：{p}")));
+            }
+            None
+        }
         "lab" => Some(from_lab(b.source.bundle.as_ref().unwrap_or(&Value::Null)).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, e))?.title),
         _ => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "不認得的來源")),
     };
@@ -198,14 +256,23 @@ pub(crate) fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>
         notes: b.notes.clone().filter(|n| n == "en" || n == "zh").unwrap_or_else(|| "zh".into()),
         audience: b.audience.clone().filter(|a| matches!(a.as_str(), "lab" | "seminar" | "conference" | "defense")),
         style,
-        engine: crate::llm::deck_engine(b.engine.clone()),
-        brief: vec![],
+        engine: resolve_engine(b.engine.clone(), b.model.clone()),
+        brief: parse_brief(b.brief.as_ref()),
         research: b.research.clone().filter(|r| !r.trim().is_empty()),
+        slide_count: b.slide_count.filter(|&n| n >= 3),
+        deck_name: b.name.clone().filter(|n| !n.trim().is_empty()),
+        plan: b.plan.clone(),
     };
-    let title = match (&b.source.kind[..], &b.source.path) {
-        ("pc", Some(p)) => std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-        _ => lab_title.unwrap_or_default(),
-    };
+    let title = b
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| match (&b.source.kind[..], &b.source.path) {
+            ("pc" | "folder", Some(p)) => std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            _ => lab_title.unwrap_or_default(),
+        });
     let params = serde_json::to_value(params).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     jobs(s).create(params, direct, &title).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("無法建立工作：{e}")))
 }
@@ -315,9 +382,11 @@ async fn image(State(s): State<Shared>, UrlPath((id, file)): UrlPath<(String, St
         Err(r) => return r,
     };
     let ok = !file.is_empty() && !file.starts_with('.') && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    let ctype = match file.rsplit('.').next() {
+    let ctype = match file.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
         _ => "",
     };
     if !ok || ctype.is_empty() {

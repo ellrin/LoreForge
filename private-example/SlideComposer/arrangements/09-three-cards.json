@@ -1,0 +1,38 @@
+{
+  "id": "09-three-cards",
+  "name": "三重點卡片",
+  "class": "presentation",
+  "composition": "three-columns",
+  "blocks": [
+    {
+      "name": "標題",
+      "role": "title",
+      "rect": [
+        0.04,
+        0.092,
+        0.92,
+        0.078
+      ]
+    },
+    {
+      "name": "三重點卡片",
+      "role": "cards",
+      "rect": [
+        0.04,
+        0.22,
+        0.92,
+        0.585
+      ]
+    },
+    {
+      "name": "一句結論",
+      "role": "takeaway",
+      "rect": [
+        0.04,
+        0.835,
+        0.92,
+        0.085
+      ]
+    }
+  ]
+}

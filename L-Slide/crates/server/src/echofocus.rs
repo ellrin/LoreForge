@@ -237,7 +237,7 @@ pub struct DeckFromFolderReq {
     /// or `"create"` (create a new blank deck from style).
     #[serde(default)]
     pub mode: Option<String>,
-    /// For LaTeX paper folders (`todeck`): `"review"` (default) or `"direct"`.
+    /// For LaTeX paper or media folders (`todeck`): `"review"` (default) or `"direct"`.
     #[serde(default)]
     pub todeck_mode: Option<String>,
     #[serde(default)]
@@ -248,6 +248,21 @@ pub struct DeckFromFolderReq {
     pub notes: Option<String>,
     #[serde(default)]
     pub audience: Option<String>,
+    /// Optional presentation brief / intent (string or list of lines).
+    #[serde(default)]
+    pub brief: Option<Value>,
+    /// Optional target slide count (e.g. 20).
+    #[serde(default)]
+    pub slide_count: Option<u32>,
+    /// Optional LLM engine override (`"claude"`, `"local"`, `"claude:opus"`, `"agy:..."`).
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// Optional LLM model override (`"claude:sonnet"`, `"agy:..."`, etc.).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Optional pre-built structured `Plan` JSON override for deterministic layout-driven builds.
+    #[serde(default)]
+    pub plan: Option<Value>,
     /// Optional L-Chron project id (`research` param for todeck job).
     #[serde(default)]
     pub research: Option<String>,
@@ -332,9 +347,19 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
     };
 
     let mode = req.mode.as_deref().map(str::trim).unwrap_or("");
+    let eff_todeck_mode = req
+        .todeck_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or_else(|| matches!(mode, "review" | "direct").then_some(mode));
+    let force_todeck = matches!(mode, "review" | "direct") || req.plan.is_some();
 
-    // Case 1: `.pptx` file directly OR folder containing `.pptx` (unless it's a LaTeX paper folder).
-    let pptx_path = if is_pptx(&path) {
+    // Case 1: `.pptx` file directly OR folder containing `.pptx` (unless it's a LaTeX paper folder
+    // or caller explicitly asked for `create` / `review` / `direct` / `plan`).
+    let pptx_path = if mode.eq_ignore_ascii_case("create") || force_todeck {
+        None
+    } else if is_pptx(&path) {
         Some(path.clone())
     } else if path.is_dir() && !crate::todeck::source::is_paper(&path) {
         first_pptx_in(&path)
@@ -391,7 +416,7 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
 
     // Case 2: LaTeX paper folder -> start native `todeck` job (`POST /api/todeck/jobs`).
     if crate::todeck::source::is_paper(&path) {
-        let direct = req.todeck_mode.as_deref() == Some("direct");
+        let direct = eff_todeck_mode == Some("direct");
         let body = MakeBody {
             source: Source {
                 kind: "pc".into(),
@@ -404,11 +429,58 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
             notes: req.notes,
             audience: req.audience,
             style: req.style,
-            engine: None,
+            engine: req.engine,
+            model: req.model,
             presenter: None,
             supervisor: None,
             mode: Some(if direct { "direct".into() } else { "review".into() }),
             direct: Some(direct),
+            brief: req.brief,
+            slide_count: req.slide_count,
+            name: req.name,
+            plan: req.plan,
+            research: req.research,
+        };
+        return match crate::todeck::new_job(&s, &body, direct) {
+            Ok(job) => {
+                let mut v = crate::todeck::view_with_id(&s, &job);
+                v["action"] = json!("todeck_job");
+                v["source_path"] = json!(path);
+                v["url"] = json!(job_url(&job.id));
+                (StatusCode::CREATED, Json(v)).into_response()
+            }
+            Err(r) => r,
+        };
+    }
+
+    // Case 2b: Media/asset folder (`.gif`/`.png`/`.jpg`/`.webp` or explicit `plan`) -> start layout-driven `todeck` job.
+    if path.is_dir()
+        && !mode.eq_ignore_ascii_case("create")
+        && (crate::todeck::source::is_media_folder(&path) || req.plan.is_some())
+    {
+        let direct = eff_todeck_mode == Some("direct");
+        let body = MakeBody {
+            source: Source {
+                kind: "folder".into(),
+                path: Some(path.to_string_lossy().to_string()),
+                sha: None,
+                bundle: None,
+            },
+            length: req.length,
+            lang: req.lang,
+            notes: req.notes,
+            audience: req.audience,
+            style: req.style,
+            engine: req.engine,
+            model: req.model,
+            presenter: None,
+            supervisor: None,
+            mode: Some(if direct { "direct".into() } else { "review".into() }),
+            direct: Some(direct),
+            brief: req.brief,
+            slide_count: req.slide_count,
+            name: req.name,
+            plan: req.plan,
             research: req.research,
         };
         return match crate::todeck::new_job(&s, &body, direct) {
@@ -458,7 +530,7 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
 
     err_resp(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "資料夾裡找不到 .pptx 簡報檔或 LaTeX 論文（main.tex）；若要建立空白簡報請傳 mode=\"create\"",
+        "資料夾裡找不到 .pptx 簡報檔、LaTeX 論文（main.tex）或圖片／GIF 素材；若要建立空白簡報請傳 mode=\"create\"",
     )
 }
 
