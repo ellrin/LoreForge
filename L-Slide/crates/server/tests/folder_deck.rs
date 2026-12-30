@@ -499,4 +499,28 @@ async fn echofocus_media_folder_review_and_direct_modes() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(deck2["deck"]["slides"].as_array().unwrap().len(), 3);
     assert_eq!(deck2["deck"]["slides"][1]["arrangement"], "04-hero-media");
+
+    // 3. Mixed folder (contains BOTH `.pptx` AND `.gif` media):
+    //    - With `todeck_mode: "direct"` (and no `mode`) -> dispatches `todeck_job` instead of `opened_pptx`!
+    //    - Without `todeck_mode` (auto) -> opens existing `.pptx`.
+    let mixed_dir = shelf.path().join("Mixed-Folder");
+    std::fs::create_dir_all(&mixed_dir).unwrap();
+    std::fs::write(mixed_dir.join("existing.pptx"), common::synthetic_deck()).unwrap();
+    std::fs::write(mixed_dir.join("01-demo.gif"), &gif_bytes).unwrap();
+
+    let (st, auto_open) = call(&app2, "POST", "/api/decks/from-folder", Some(json!({ "folder_path": mixed_dir }))).await;
+    assert_eq!(st, StatusCode::OK, "{auto_open}");
+    assert_eq!(auto_open["action"], "opened_pptx");
+
+    let (st, forced_job) = call(
+        &app2,
+        "POST",
+        "/api/decks/from-folder",
+        Some(json!({ "folder_path": mixed_dir, "todeck_mode": "review", "model": "claude-sonnet-4-6", "style": "test" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{forced_job}");
+    assert_eq!(forced_job["action"], "todeck_job");
+    let jid3 = forced_job["job"].as_str().unwrap();
+    let _ = call(&app2, "POST", &format!("/api/todeck/jobs/{jid3}/stop"), Some(json!({}))).await;
 }

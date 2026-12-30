@@ -1074,11 +1074,9 @@ fn review_view(job: &Job, ws: Option<&sc_core::Workspace>) -> Value {
     let m: Material = job.output("source").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let mut outline = suggest::rows(&plan);
     for (row, slide) in outline.iter_mut().zip(&plan.slides) {
-        if m.folder || !slide.layout.is_empty() || !slide.focal.is_empty() {
-            row["layout"] = json!(slide.layout);
-            row["takeaway"] = json!(slide.takeaway);
-            row["focal"] = json!(slide.focal);
-        }
+        row["layout"] = json!(slide.layout);
+        row["takeaway"] = json!(slide.takeaway);
+        row["focal"] = json!(slide.focal);
     }
     // points the author edited before the outline was redone, on the slides that are still there
     let lost = carry_points(&mut outline, &read_kept(job));

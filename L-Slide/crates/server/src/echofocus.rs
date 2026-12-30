@@ -353,7 +353,11 @@ async fn deck_from_folder(State(s): State<Shared>, Json(req): Json<DeckFromFolde
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .or_else(|| matches!(mode, "review" | "direct").then_some(mode));
-    let force_todeck = matches!(mode, "review" | "direct") || req.plan.is_some();
+    let can_todeck = path.is_dir()
+        && (crate::todeck::source::is_paper(&path)
+            || crate::todeck::source::is_media_folder(&path)
+            || req.plan.is_some());
+    let force_todeck = can_todeck && (matches!(eff_todeck_mode, Some("review" | "direct")) || req.plan.is_some());
 
     // Case 1: `.pptx` file directly OR folder containing `.pptx` (unless it's a LaTeX paper folder
     // or caller explicitly asked for `create` / `review` / `direct` / `plan`).

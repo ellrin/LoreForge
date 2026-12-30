@@ -735,7 +735,7 @@ async fn a_job_waits_for_the_review_and_applies_it() {
     let lgn = rv["unknown"].as_array().unwrap().iter().find(|t| t["term"].as_str().unwrap().contains("Lesion Grading Network")).cloned().unwrap_or_else(|| panic!("{}", rv["unknown"]));
     assert!(lgn["n"].as_u64().unwrap() >= 1);
     assert_eq!(rv["outline"].as_array().unwrap().len(), 12);
-    assert_eq!(rv["outline"][2], json!({ "id": "s3", "kind": "overview", "title": "Big picture", "figs": ["fig1"], "point": "" }));
+    assert_eq!(rv["outline"][2], json!({ "id": "s3", "kind": "overview", "title": "Big picture", "figs": ["fig1"], "point": "", "layout": "", "takeaway": "", "focal": "" }));
     let thumb = rv["figures"][0]["thumb"].as_str().unwrap().to_string();
     assert_eq!(rv["figures"][1]["label"], "表 1");
     let res = app.clone().oneshot(Request::builder().uri(&thumb).body(Body::empty()).unwrap()).await.unwrap();

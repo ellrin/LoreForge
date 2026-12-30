@@ -212,11 +212,24 @@ pub(crate) fn resolve_engine(engine: Option<String>, model: Option<String>) -> O
         if let Some(ok) = crate::llm::deck_engine(Some(m.to_string())) {
             return Some(ok);
         }
-        if let Some(eng) = engine.as_deref().map(str::trim).filter(|e| !e.is_empty())
-            && !m.contains(':')
-        {
-            let combined = format!("{eng}:{m}");
-            if let Some(ok) = crate::llm::deck_engine(Some(combined)) {
+        if !m.contains(':') {
+            if let Some(eng) = engine.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                let combined = format!("{eng}:{m}");
+                if let Some(ok) = crate::llm::deck_engine(Some(combined)) {
+                    return Some(ok);
+                }
+            }
+            let low = m.to_ascii_lowercase();
+            let inferred = if low.starts_with("claude-") || matches!(low.as_str(), "opus" | "sonnet" | "haiku") {
+                Some(format!("claude:{m}"))
+            } else if low.starts_with("gemini-") {
+                Some(format!("agy:{m}"))
+            } else if low.starts_with("gpt-") || low.starts_with("o3") || low.starts_with("o4") {
+                Some(format!("codex:{m}"))
+            } else {
+                None
+            };
+            if let Some(ok) = crate::llm::deck_engine(inferred) {
                 return Some(ok);
             }
         }
@@ -646,6 +659,16 @@ mod tests {
     fn short_refs() {
         let f: BTreeMap<String, String> = [("author", "Ellrin, A. and Daidai, B. and Third, C."), ("title", "A {Synthetic} Study"), ("journal", "Journal of Tests"), ("year", "2025")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         assert_eq!(source::short_ref(&f, ""), "Ellrin et al., A Synthetic Study, Journal of Tests, 2025");
+    }
+
+    #[test]
+    fn resolve_engine_infers_provider_prefix_for_bare_model_ids() {
+        assert_eq!(resolve_engine(None, Some("claude-sonnet-4-6".into())).as_deref(), Some("claude:claude-sonnet-4-6"));
+        assert_eq!(resolve_engine(None, Some("gemini-2.5-pro".into())).as_deref(), Some("agy:gemini-2.5-pro"));
+        assert_eq!(resolve_engine(None, Some("gpt-5".into())).as_deref(), Some("codex:gpt-5"));
+        assert_eq!(resolve_engine(None, Some("o4-mini".into())).as_deref(), Some("codex:o4-mini"));
+        assert_eq!(resolve_engine(Some("claude".into()), Some("opus".into())).as_deref(), Some("claude:opus"));
+        assert_eq!(resolve_engine(None, Some("agy:gemini-3-flash".into())).as_deref(), Some("agy:gemini-3-flash"));
     }
 
     #[test]
