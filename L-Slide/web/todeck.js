@@ -177,7 +177,7 @@ const TD_STAGES = [
   ["source", "讀論文"], ["notation", "對照表"], ["terms", "名詞"], ["profile", "風格"],
   ["outline", "大綱"], ["review", "微調"], ["slides", "投影片"], ["polish", "排版"],
 ];
-const TD_KINDS = { cover: "封面", title: "封面", section: "章節", divider: "章節", background: "背景", challenge: "問題", overview: "總覽", method: "方法", loss: "損失", training: "訓練細節", results: "結果", ablation: "消融", visual: "視覺化", content: "內容", demo: "功能", case: "案例", opinion: "我的看法", summary: "總結", takeaway: "Take home", closing: "結尾", thanks: "致謝" };
+const TD_KINDS = { cover: "封面", title: "封面", section: "章節", divider: "章節", hero: "主視覺", showcase: "展示", cards: "卡片", background: "背景", challenge: "問題", overview: "總覽", method: "方法", loss: "損失", training: "訓練細節", results: "結果", ablation: "消融", visual: "視覺化", content: "內容", demo: "功能", case: "案例", opinion: "我的看法", summary: "總結", takeaway: "Take home", closing: "結尾", thanks: "致謝" };
 
 const TDAPI = {
   async j(path, opt) {
@@ -843,8 +843,8 @@ const TDJ = (() => {
     body.append(strip, ...(wl ? [wl] : []), bB, ...(bS ? [bS] : []), bOut, bQ, bT);
     const rowsOut = () => rows.map((r) => {
       const out = { id: r.id, kind: r.kind, title: r.title, figs: r.figs, point: r.point };
-      if (hasLayouts || r.layout !== undefined) out.layout = (r.layout ?? "").trim();
-      if (hasLayouts || r.takeaway !== undefined) out.takeaway = (r.takeaway ?? "").trim();
+      if (r.layout !== undefined) out.layout = (r.layout ?? "").trim();
+      if (r.takeaway !== undefined) out.takeaway = (r.takeaway ?? "").trim();
       if (r.focal) out.focal = r.focal;
       return out;
     });
