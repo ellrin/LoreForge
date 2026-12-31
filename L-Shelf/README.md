@@ -2,7 +2,7 @@
 
 # L-Shelf
 
-**Find any file on your Mac by what you remember about it.**
+**File search and filing for your Mac.**
 
 [LoreForge](../README.md)
 

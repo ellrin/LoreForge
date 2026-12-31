@@ -2,7 +2,7 @@
 
 # L-Course
 
-**Learn a field as a small 3D academy built from its reviews and newest papers.**
+**3D courses built from papers.**
 
 [LoreForge](../README.md)
 

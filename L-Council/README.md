@@ -2,7 +2,7 @@
 
 # L-Council
 
-**Discuss a document or a question at a round table with several AI specialists.**
+**A meeting room with AI experts.**
 
 [LoreForge](../README.md)
 

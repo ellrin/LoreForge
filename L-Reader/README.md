@@ -2,7 +2,7 @@
 
 # L-Reader
 
-**Read a paper and see which of its terms you do not know yet.**
+**A paper reader that marks the terms you do not know.**
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 

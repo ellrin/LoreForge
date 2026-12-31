@@ -2,7 +2,7 @@
 
 # L-Control
 
-**Models, AI services and backups for every app, in one place.**
+**Model, AI service and backup settings for every app.**
 
 [LoreForge](../README.md)
 

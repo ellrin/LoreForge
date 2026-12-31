@@ -2,7 +2,7 @@
 
 # L-Deck
 
-**Turn your macOS desktop into a board of widgets you write yourself.**
+**Desktop widgets for your Mac.**
 
 [LoreForge](../README.md)
 

@@ -2,7 +2,7 @@
 
 # L-Echo
 
-**Talk to a study partner in the corner of your desktop that knows your cards.**
+**A study partner on your desktop.**
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 

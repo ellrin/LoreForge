@@ -2,7 +2,7 @@
 
 # L-Slide
 
-**Edit PowerPoint files without damaging them, and turn a paper into a deck.**
+**A PowerPoint editor that makes decks from papers.**
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 

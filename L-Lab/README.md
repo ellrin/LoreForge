@@ -2,7 +2,7 @@
 
 # L-Lab
 
-**Manage experiments on your Mac or a GPU server and keep every run, number and table.**
+**Experiment management for your Mac and GPU servers.**
 
 [LoreForge](../README.md)
 

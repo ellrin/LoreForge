@@ -2,7 +2,7 @@
 
 # L-Chron
 
-**Record what you did, toward which goal, and see how far you are.**
+**Progress records for research and other projects.**
 
 [LoreForge](../README.md)
 

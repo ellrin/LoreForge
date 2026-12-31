@@ -2,7 +2,7 @@
 
 # L-Paper
 
-**Write a LaTeX paper directly on the typeset page, with one registry for every symbol and equation.**
+**A LaTeX editor on the typeset page.**
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 

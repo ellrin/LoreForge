@@ -2,7 +2,7 @@
 
 # L-Brain
 
-**Keep what you know as one card per idea, and be asked again before you forget it.**
+**Knowledge cards with scheduled reviews.**
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
