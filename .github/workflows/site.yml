@@ -3,7 +3,7 @@ name: site
 on:
   push:
     branches: [main]
-    paths: ["site/**", "L-*/apps/desktop/icons/logo.svg", "L-Deck/Resources/logo.svg", ".github/workflows/site.yml"]
+    paths: ["site/**", "docs/assets/apps/**", "L-*/apps/desktop/icons/logo.svg", "L-Deck/Resources/logo.svg", ".github/workflows/site.yml"]
   workflow_dispatch:
 permissions: { contents: read, pages: write, id-token: write }
 concurrency: { group: pages, cancel-in-progress: true }

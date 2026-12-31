@@ -8,3 +8,5 @@ for a in Brain Reader Course Echo Lab Council Chron Paper Slide Shelf Control; d
   cp "../L-$a/apps/desktop/icons/logo.svg" "dist/icons/$(echo "$a" | tr 'A-Z' 'a-z').svg"
 done
 cp ../L-Deck/Resources/logo.svg dist/icons/deck.svg
+# the pictures of the apps are the ones the READMEs show
+mkdir dist/shots && cp ../docs/assets/apps/*.jpg dist/shots/

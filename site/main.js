@@ -71,7 +71,7 @@ function targets() {
 
 // ---- camera: the nearest distance at which every wanted node is inside the free part of the window
 let move = null; const probe = new THREE.PerspectiveCamera(38, 1, .1, 200);
-function free() { if (narrow() && wide()) return { l: 24, r: innerWidth - ($("#panel").hidden ? 24 : 324), t: 64, b: innerHeight - 76 }; if (narrow()) return { l: 34, r: innerWidth - 34, t: 124, b: $("#panel").hidden ? innerHeight - 120 : $("#panel").offsetTop - 12 };
+function free() { if (innerWidth <= 820 && innerHeight > 460 && sel?.t === "node") return { l: 34, r: innerWidth - 34, t: 124, b: innerHeight - 120 }; if (narrow() && wide()) return { l: 24, r: innerWidth - ($("#panel").hidden ? 24 : 324), t: 64, b: innerHeight - 76 }; if (narrow()) return { l: 34, r: innerWidth - 34, t: 124, b: $("#panel").hidden ? innerHeight - 120 : $("#panel").offsetTop - 12 };
   const open = !$("#panel").hidden, y = innerHeight < 720 ? 72 : 88; if (mid()) return { l: open ? 408 : 328, r: innerWidth - 48, t: y, b: innerHeight - y }; // the panel takes the place of the menu
   return { l: 344, r: innerWidth - (open ? 408 : 56), t: y, b: innerHeight - y }; }
 function frame(keepDir) {
@@ -90,12 +90,27 @@ function size() { R.setSize(innerWidth, innerHeight, false); cam.aspect = innerW
 
 // ---- panel
 const P = $("#panel"); const chip = (k) => `<img src="${icon(k)}" alt="${APPS[k].name}">`;
+const shotOf = (k, i) => `shots/${k}-${i + 1}.jpg`;
+// an app: its picture, the other pictures small, and two drop-downs of which one is open at a time, so the panel stays short
+function about(k) { const a = APPS[k], L = E.filter((e) => e.a === k || e.b === k), drop = (name, n, body, open) => `<details name="about"${open ? " open" : ""}><summary>${t(name)}${n ? `<i>${n}</i>` : ""}</summary>${body}</details>`;
+  return `<div class="hd"><img src="${icon(k)}" alt=""><h1>${a.name}</h1></div><p>${esc(t(a.line))}</p><button class="big" data-app="${k}" data-n="0" aria-label="${t("Enlarge")}"><img src="${shotOf(k, 0)}" alt="${esc(t(a.shots[0]))}"></button>`
+    + `<div class="ths">${a.shots.map((x, i) => `<button data-shot="${i}"${i ? "" : ` class="on"`} aria-label="${esc(t(x))}"><img src="${shotOf(k, i)}" alt=""></button>`).join("")}</div>`
+    + drop("What it does", 0, `<ul>${a.does.map((x) => `<li>${esc(t(x))}</li>`).join("")}</ul>`, innerHeight >= 780 && innerWidth > 820)
+    + (L.length ? drop("With the other apps", L.length, L.map((e) => `<button class="wk" data-edge="${e.i}">${chip(e.a === k ? e.b : e.a)}<span>${esc(t(e.text))}</span></button>`).join("")) : "")
+    + `<a class="go" href="${REPO}/tree/main/${a.name}#readme" target="_blank" rel="noopener">${t("Full guide")}</a>`; }
+function showShot(i) { const b = P.querySelector(".big"), k = b.dataset.app, x = t(APPS[k].shots[i]); b.dataset.n = i; b.firstElementChild.src = shotOf(k, i); b.firstElementChild.alt = x; P.querySelectorAll(".ths button").forEach((e, j) => e.classList.toggle("on", j === i)); }
+// the picture over the whole window; the arrow keys go on to the next one
+const Z = $("#zoom");
+function zoom(d = 0) { const b = P.querySelector(".big"), k = b.dataset.app, n = APPS[k].shots.length, i = (+b.dataset.n + d + n) % n; if (d) showShot(i); Z.innerHTML = `<button class="x" aria-label="${t("Close")}">×</button><button class="pv" aria-label="${t("Previous")}"></button><img src="${shotOf(k, i)}" alt=""><button class="nv" aria-label="${t("Next")}"></button><p>${esc(t(APPS[k].shots[i]))}</p>`; if (!Z.open) Z.showModal(); }
+Z.onclick = (e) => { const c = e.target.className; if (c === "pv") zoom(-1); else if (c === "nv") zoom(1); else Z.close(); };
+// first in line and alone: Esc closes the picture only, not the panel behind it
+addEventListener("keydown", (e) => { if (!Z.open) return; e.stopImmediatePropagation(); if (e.key === "ArrowRight") zoom(1); if (e.key === "ArrowLeft") zoom(-1); }, true);
 const pair = (e) => `${APPS[e.a].name} ${zh ? "到" : "to"} ${APPS[e.b].name}`;
 function render() {
   for (const b of $("#flows").querySelectorAll("button")) b.classList.toggle("on", b.dataset.id === flow);
   let h = "", c = "#FCEE0A";
   if (flow) { const f = F(); h = `<h1>${t(f.name)}</h1><p>${esc(t(f.line))}</p><div class="${f.steps.length > 6 ? "long" : ""}">` + f.steps.map((s, i) => `<button class="st${i === step ? " on" : ""}" data-step="${i}">${chip(s[0])}<span><b>${i + 1}. ${APPS[s[0]].name}</b><small>${esc(t(s[1]))}</small>${i === step && helpAt(i) ? `<small class="he">${chip("echo")}${esc(t(helpAt(i).text))}</small>` : ""}</span></button>`).join("") + "</div>" + (step < f.steps.length - 1 ? `<button class="nx" data-step="${step + 1}">${t("Next step")}</button>` : ""); }
-  else if (sel?.t === "node") { const a = APPS[sel.id]; c = a.c; h = `<img class="ic" src="${icon(sel.id)}" alt=""><h1>${a.name}</h1><p>${esc(t(a.line))}</p><a class="go" href="${REPO}/tree/main/${a.name}#readme" target="_blank" rel="noopener">${t("Read more")}</a>`; }
+  else if (sel?.t === "node") { const a = APPS[sel.id]; c = a.c; h = about(sel.id); }
   else if (sel?.t === "edge") { const e = E[sel.id]; c = KINDS[e.kind].color; h = `<div class="pair">${chip(e.a)}<span class="ar"></span>${chip(e.b)}</div><h1>${pair(e)}</h1><p>${esc(t(e.text))}</p>` + E.filter((o) => o.key === e.key && o !== e).map((o) => `<button class="ot" data-edge="${o.i}" style="--c:${KINDS[o.kind].color}">${pair(o)}<small>${t(KINDS[o.kind].name)}</small></button>`).join(""); }
   P.hidden = !h; document.body.classList.toggle("open", !!h); document.body.classList.toggle("many", !!flow && F().steps.length > 6); P.style.setProperty("--c", c); P.innerHTML = h && `<button class="x" aria-label="${t("Close")}">×</button>` + h; const on = flow ? F().steps.map((s) => s[0]) : [];
   P.querySelector(".st.on")?.scrollIntoView({ block: "nearest" });
@@ -107,7 +122,7 @@ const go1 = $("#flows .main");
 $("#flows").onclick = (e) => { const id = e.target.dataset.id; if (id) go({ flow: id === flow ? null : id }); };
 $("#kinds").innerHTML = Object.entries(KINDS).map(([k, v]) => `<button data-k="${k}" aria-pressed="true" style="--c:${v.color}"><i></i><span data-en>${v.name}</span></button>`).join("");
 $("#kinds").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; const k = b.dataset.k; off.has(k) ? off.delete(k) : off.add(k); b.setAttribute("aria-pressed", !off.has(k)); };
-P.onclick = (e) => { if (e.target.closest(".x")) return go({}); const o = e.target.closest("[data-edge]"); if (o) return go({ sel: { t: "edge", id: +o.dataset.edge } }, true); const s = e.target.closest("[data-step]"); if (s) { step = +s.dataset.step; render(); } };
+P.onclick = (e) => { if (e.target.closest(".x")) return go({}); const th = e.target.closest("[data-shot]"); if (th) return showShot(+th.dataset.shot); if (e.target.closest(".big")) return zoom(); const sm = e.target.closest("summary"); if (sm) setTimeout(() => { if (sm.parentNode.open) P.scrollTop += sm.getBoundingClientRect().top - P.getBoundingClientRect().top - 12; }); const o = e.target.closest("[data-edge]"); if (o) return go({ sel: { t: "edge", id: +o.dataset.edge } }, true); const s = e.target.closest("[data-step]"); if (s) { step = +s.dataset.step; render(); } };
 addEventListener("keydown", (e) => { if (e.key === "Escape") go({}); if (flow && e.key === "ArrowRight" && step < F().steps.length - 1) { step++; render(); } if (flow && e.key === "ArrowLeft" && step) { step--; render(); } });
 for (const e of document.querySelectorAll("[data-en]")) e.dataset.en = e.textContent;
 function words() { document.documentElement.lang = zh ? "zh-Hant" : "en"; for (const e of document.querySelectorAll("[data-en]")) e.textContent = t(e.dataset.en); for (const s of $("#lang").children) s.classList.toggle("on", (s.lang !== "en") === zh); }
