@@ -6,7 +6,18 @@
 
 [LoreForge](../README.md)
 
-![A study: its data, method and experiments, with the agent below](../docs/assets/readme/l-lab.png)
+![A study: its data, method and experiments, with the agent below](../docs/assets/apps/lab-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![Comparing experiments](../docs/assets/apps/lab-2.jpg)
+
+![Where the data is](../docs/assets/apps/lab-3.jpg)
+
+![All studies](../docs/assets/apps/lab-4.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -14,6 +25,7 @@
 - See a study on one page of blocks (data, method, experiments, test set, metrics, timeline, notes). Drag them, add your own, or ask the agent to fill one in; what it writes waits for you to confirm.
 - Keep the reasons: the timeline holds what was done, when, by whom and why.
 - Browse the project folder, open and edit code on the host, see git changes, commit and push.
+- Drop files or a folder on the page to upload them to a host. Space is checked first. An upload can be scheduled, and resumed after a failure.
 - Open several real terminals on a host. They run in `tmux` and survive closing the app.
 - Plan experiments and fork the next one from an earlier one.
 - Start a run in `tmux` on a Mac or Linux machine (over SSH for a remote one), then watch it, read its log and stop it from the page. It goes on after the app is closed.
@@ -27,7 +39,7 @@
 
 ## With the other apps
 
-- A new study can start from an L-Echo draft, an L-Council meeting, a file or an L-Chron project.
+- A new study can start from an L-Echo draft, an L-Council meeting, a file, a folder or an L-Chron project.
 - Milestones and scores sync to L-Chron. L-Paper reads the `.lore.json`; L-Slide makes a deck from it.
 - L-Deck shows running jobs.
 - In a piece of research ([how it works](../docs/research-flow.md)) it holds the study, and reports to it when a run has ended.
@@ -68,4 +80,4 @@ No model is needed to run and compare experiments. Remote hosts need `ssh`; runs
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

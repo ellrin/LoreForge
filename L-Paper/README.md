@@ -6,7 +6,16 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-![The example paper in the editor](../docs/assets/readme/l-paper.png)
+![The example paper in the editor](../docs/assets/apps/paper-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![A figure and its settings](../docs/assets/apps/paper-2.jpg)
+
+![A table](../docs/assets/apps/paper-3.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -16,6 +25,7 @@
 - Start a paper from a journal template you add, which carries its rules (`Fig.` or `Figure`, caption position, limits, double-blind).
 - Review with tracked changes and comments, and run a three-step revision wizard.
 - Write a book from papers, PDFs, keywords or cards, with citations.
+- Open a folder with a LaTeX paper where it is, or start a paper from a folder of records.
 - Open a `.docx` and edit it where it is, or export PDF, LaTeX or Word.
 
 ## From experiment records to a full draft
@@ -29,9 +39,10 @@ L-Paper comes with no journals and none of your writing habits. Both are yours t
 
 To try the steps first, use the generic templates in the example data (lecture notes, and a review paper in one or two columns).
 
-### Steps 1 to 8: for each paper
-
 **Start → Records → Record card → Skeleton → Text → Figures & Tables → Check → Export**
+
+<details>
+<summary>Steps 1 to 8, for each paper</summary>
 
 | Step | You | L-Paper (automated) |
 |---|---|---|
@@ -50,6 +61,8 @@ Key design principles:
 - **5-step workflow diagrams:** Every workflow figure follows **aspect ratio (default `2:1`) → 2–3 semantic modules → arrangement (side-by-side or stacked) → module focus → typed objects & noun-block / verb-line rules**, saved as an editable `FlowSpec` so every arrow, dash style, fill, tint, and label can be fine-tuned in the visual editor.
 - **Tables & Result plots:** Tables obey configurable row/column/cell limits and stay upright unless rotation is unavoidable; Result plots (bar, line, forest/CI, scatter, box/violin, heatmap) never fabricate missing data, keep asymmetric intervals intact, skip exact table duplicates, and keep captions free of result numbers.
 - **Two gates decide draft quality:** The confirmed **record card** decides what is true; the confirmed **skeleton** decides what goes where before prose is generated.
+
+</details>
 
 What is sent to a model depends on the engine you choose; a local model keeps everything on your computer.
 
@@ -109,4 +122,4 @@ Editor patterns are inspired by and adapted from [WordCraft](https://github.com/
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

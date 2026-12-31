@@ -67,4 +67,4 @@ Some canvas, slide and text editing patterns are adapted from [DeckCraft](https:
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); L-Course also with Astra and Neon.
+Developed by ellrin, with help from Gemini, Claude and GPT.

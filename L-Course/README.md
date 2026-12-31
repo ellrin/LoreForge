@@ -6,7 +6,20 @@
 
 [LoreForge](../README.md)
 
-![The screen L-Course opens on](../docs/assets/readme/l-course-home.png)
+![The street of a course by day](../docs/assets/apps/course-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![A lecture hall](../docs/assets/apps/course-2.jpg)
+
+![A lesson](../docs/assets/apps/course-3.jpg)
+
+![The campus at night](../docs/assets/apps/course-4.jpg)
+
+![The street at night](../docs/assets/apps/course-5.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -14,8 +27,9 @@
 - Take lessons that show how an idea came about, what it changed and what is open. Claims link to a page of the source; anything without one is marked as the teacher's addition.
 - Guess before the answer is told, find the cause of a fault yourself, and explain back what you learned.
 - Review what is due: a hall goes dark and lights up again when you still know it.
-- Add a paper by link, PDF or topic, or let a course look for new ones.
+- Add a paper by link, PDF or topic, make a course from a folder of papers, or let a course look for new ones.
 - Keep a study room with the notes of every lesson.
+- Switch between day and night (切換淺色／切換深色).
 
 ## With the other apps
 
@@ -24,7 +38,12 @@
 - L-Chron gets a study plan. L-Deck shows today's step. L-Paper can turn a course into a book outline. L-Council can look at a syllabus before you approve it.
 - In a piece of research ([how it works](../docs/research-flow.md)) it drafts a course for the concepts you do not know. Open this page from the research in L-Chron, or ask L-Echo:
 
+<details>
+<summary>What a course for a research would teach</summary>
+
 ![What a course for a research would teach](../docs/assets/readme/l-course.png)
+
+</details>
 
 ## Make it yours
 
@@ -64,4 +83,4 @@ Needs Node for the web build. Finding papers and writing lessons need the networ
 
 ## Development notes
 
-Developed by ellrin together with AI: Claude (Anthropic) for the code, Astra for the first front end and the art, and Neon for the architecture, lesson design and UI review.
+Developed by ellrin, with help from Gemini, Claude and GPT.

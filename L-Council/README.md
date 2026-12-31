@@ -6,9 +6,16 @@
 
 [LoreForge](../README.md)
 
-![The meeting room](../docs/assets/readme/l-council.jpg)
+![The meeting room](../docs/assets/apps/council-1.jpg)
 
-![What a meeting settled goes to a research](../docs/assets/readme/l-council-research.jpg)
+<details>
+<summary>More pictures</summary>
+
+![Revising a paper](../docs/assets/apps/council-2.jpg)
+
+![Starting a meeting](../docs/assets/apps/council-3.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -29,6 +36,13 @@
 - L-Course can send a syllabus for review.
 - In a piece of research ([how it works](../docs/research-flow.md)) 「帶進研究」 in the meeting record adds the conclusions, decisions and to-dos you tick.
 
+<details>
+<summary>What a meeting settled goes to a research</summary>
+
+![What a meeting settled goes to a research](../docs/assets/readme/l-council-research.jpg)
+
+</details>
+
 ## Make it yours
 
 Data is `private/LoreCouncil/`, seeded from [`private-example/LoreCouncil/`](../private-example/LoreCouncil/) with five neutral roles: scribe, search, expert, user, echo.
@@ -40,7 +54,7 @@ Data is `private/LoreCouncil/`, seeded from [`private-example/LoreCouncil/`](../
 | Model per task | `tasks.toml` |
 | Meetings (written by the app) | `meetings/<id>/` |
 
-Each role's cloud model and effort are chosen when you set up the meeting (default Sonnet, high).
+Each role's cloud model and effort are chosen when you set up the meeting.
 
 ## Run it
 
@@ -63,4 +77,4 @@ A real meeting needs both a cloud model (Claude) for preparation and notes and a
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

@@ -6,7 +6,7 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-<!-- screenshot: the open window with the neutral example character, a short quiz from synthetic cards -->
+<p><img src="../docs/assets/apps/echo-1.jpg" width="270" alt="Asking a question"> <img src="../docs/assets/apps/echo-2.jpg" width="270" alt="What it can do for you"></p>
 
 ## What you do with it
 
@@ -15,6 +15,7 @@
 - Jot down an idea, or read sentences aloud one after another to be turned into writing patterns in L-Brain.
 - Hand over a selection from another app to ask, rewrite or translate it.
 - Ask for a file or an app; it asks before opening anything.
+- Ask for something that takes several apps, such as filing a folder and starting a study from it. It shows the steps, runs them in order once you confirm, and can go on from a step that failed.
 - Talk by voice (macOS): hold to talk or keep listening, and have replies read aloud.
 - Make your own character.
 
@@ -65,4 +66,4 @@ Chat needs a model: a local one, or Claude. Or pick another engine in 設定 →
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

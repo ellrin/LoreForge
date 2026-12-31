@@ -6,7 +6,16 @@
 
 [LoreForge](../README.md)
 
-![Every app with the models its steps use](../docs/assets/readme/l-control.png)
+![Every app with the models its steps use](../docs/assets/apps/control-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![The steps of one app](../docs/assets/apps/control-2.jpg)
+
+![Themes](../docs/assets/apps/control-3.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -35,4 +44,4 @@ Keys stay in the macOS keychain.
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic).
+Developed by ellrin, with help from Gemini, Claude and GPT.

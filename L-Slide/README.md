@@ -6,13 +6,23 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-<!-- screenshot: the editor on a synthetic paper-report deck, a content page with a figure, an equation and the slide list -->
+![Editing a deck](../docs/assets/apps/slide-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![Choosing a layout](../docs/assets/apps/slide-2.jpg)
+
+![A page of picture and text](../docs/assets/apps/slide-3.jpg)
+
+</details>
 
 ## What you do with it
 
 - Open a `.pptx` where it lives; edits are written back to it. Untouched slides stay byte-identical.
 - Format text with style tags and palette colours from a style pack, so a deck stays consistent.
 - Turn a paper into a report deck: approve the outline, then get figures, native tables and equations, and references.
+- Make a deck from a folder of figures or a LaTeX paper (從資料夾匯入／建立): adjust the outline and layouts first, or build it at once.
 - Change one page by telling L-Echo what to change, and polish selected text with a visible diff.
 - Draw shapes, connectors, flow figures, charts and moving equations.
 - Build step-by-step reveal pages from one slide.
@@ -65,4 +75,4 @@ Canvas, connector and diagram editing patterns are inspired by and adapted from 
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

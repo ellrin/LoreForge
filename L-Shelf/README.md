@@ -6,7 +6,16 @@
 
 [LoreForge](../README.md)
 
-<!-- screenshot: the 3D view in demo mode (`/?demo`) with one file selected and its neighbours -->
+![The files around one file](../docs/assets/apps/shelf-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![Search](../docs/assets/apps/shelf-2.jpg)
+
+![Browsing by time](../docs/assets/apps/shelf-3.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -16,7 +25,7 @@
 - See every date it can find: created, modified, downloaded, last opened, dates inside the document, and the download URL.
 - See a project folder (`.git`, `main.tex`, `Cargo.toml`, `package.json` and similar) or a dataset as one entry.
 - Open a file in the right app: PDF in L-Reader, `.pptx` in L-Slide, `.docx` and `.tex` in L-Paper.
-- Review a filing plan and move files in batches you confirm, with undo.
+- Review a filing plan and move files in batches you confirm, with undo. Mark a folder to stay as it is, to be kept whole, or as personal.
 
 ## With the other apps
 
@@ -60,4 +69,4 @@ Scanning, search and rule-based filing need no model. Labels, guessing where unc
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

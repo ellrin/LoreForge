@@ -6,7 +6,18 @@
 
 [LoreForge](../README.md)
 
-![The overview L-Chron opens on: progress, daily entries, and a city that grows with them](../docs/assets/readme/l-chron-home.png)
+![The overview L-Chron opens on: progress, daily entries, and a city that grows with them](../docs/assets/apps/chron-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![The dashboard of a project](../docs/assets/apps/chron-2.jpg)
+
+![The timeline](../docs/assets/apps/chron-3.jpg)
+
+![A trip as a project](../docs/assets/apps/chron-4.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -14,6 +25,7 @@
 - Type or say one line, check the preview card, and save it as an entry, a number or a milestone.
 - Track milestones with or without deadlines, including ones counted from a key date such as an exam.
 - Read a timeline by day, week or month with summaries.
+- Bind git repositories to a project, and their progress goes into it.
 - Follow feeds and pages: only a two or three sentence summary and a link are kept.
 - Choose a dashboard layout out of three generated ones, each with its own picture.
 
@@ -24,7 +36,12 @@
 - Writes reminders to the macOS Reminders app, list 「L-Chron」.
 - In a piece of research ([how it works](../docs/research-flow.md)) it turns an idea into a name, a question and dates; the stages are milestones. Open this page with the 「研究」 tab of the project:
 
+<details>
+<summary>A research with its seven stages and dates</summary>
+
 ![A research with its seven stages and dates](../docs/assets/readme/l-chron.png)
+
+</details>
 
 ## Make it yours
 
@@ -60,4 +77,4 @@ The server has no timers of its own: without the schedule, sources run only when
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

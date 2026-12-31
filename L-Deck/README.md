@@ -6,7 +6,18 @@
 
 [LoreForge](../README.md)
 
-![The research panel on the desktop](../docs/assets/readme/l-deck.png)
+![The clock on the desktop](../docs/assets/apps/deck-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![System load](../docs/assets/apps/deck-2.jpg)
+
+![Calendar](../docs/assets/apps/deck-3.jpg)
+
+![Recent work in your git projects](../docs/assets/apps/deck-4.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -19,8 +30,8 @@
 
 ## With the other apps
 
-- Card widgets read `private/KnowledgeBase/` directly; the knowledge widget talks to L-Brain at port 7700.
-- Small widgets show L-Course's next step (port 7910) and L-Lab's running jobs (port 7920).
+- Card widgets read `private/KnowledgeBase/` directly; the knowledge widget talks to L-Brain while it is open.
+- Small widgets show L-Course's next step and L-Lab's running jobs.
 - The research panel (RES) shows where your research stands.
 
 ## Make it yours
@@ -64,4 +75,4 @@ Everything except the commit summary works without a model. The log is `~/Librar
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

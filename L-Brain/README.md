@@ -6,7 +6,18 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-![The overview L-Brain opens on: how much you have of each kind of knowledge](../docs/assets/readme/l-brain-home.png)
+![The overview L-Brain opens on: how much you have of each kind of knowledge](../docs/assets/apps/brain-1.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+![How the cards connect](../docs/assets/apps/brain-2.jpg)
+
+![Writing a card](../docs/assets/apps/brain-3.jpg)
+
+![Review](../docs/assets/apps/brain-4.jpg)
+
+</details>
 
 ## What you do with it
 
@@ -26,7 +37,12 @@
 - L-Deck shows cards on the desktop. L-Course turns lesson concepts into cards and reviews.
 - In a piece of research ([how it works](../docs/research-flow.md)) L-Brain names the concepts it needs and says which you know. Open this page from the research in L-Chron, or ask L-Echo:
 
+<details>
+<summary>The concepts a research needs, sorted by what your cards say you know</summary>
+
 ![The concepts a research needs, sorted by what your cards say you know](../docs/assets/readme/l-brain.png)
+
+</details>
 
 ## Make it yours
 
@@ -66,4 +82,4 @@ Cards, review, graph and search need no model. Card drafts need Claude (subscrip
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.

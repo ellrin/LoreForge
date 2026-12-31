@@ -6,13 +6,20 @@
 
 [LoreForge](../README.md) · [Full guide (繁體中文)](docs/guide.zh-TW.md)
 
-![The library L-Reader opens on](../docs/assets/readme/l-reader-home.png)
+![An open paper: terms you are learning are marked, and listed on the right](../docs/assets/apps/reader-1.jpg)
 
-![An open paper: terms you are learning are marked, and listed on the right](../docs/assets/readme/l-reader-paper.png)
+<details>
+<summary>More pictures</summary>
+
+![The library L-Reader opens on](../docs/assets/apps/reader-3.jpg)
+
+![Following one term through the paper](../docs/assets/apps/reader-2.jpg)
+
+</details>
 
 ## What you do with it
 
-- Open a PDF (button, drag in, path, or Finder). See terms with no card in red and terms you are learning or remember marked differently.
+- Open a PDF (button, drag in, path, or Finder), or import a whole folder. See terms with no card in red and terms you are learning or remember marked differently.
 - Press a button to sort the unknown terms (method, metric, dataset, basic science and so on) and to build reading aids for each paragraph.
 - Get a table of the paper's symbols and equations without a model, and see an equation move under sliders.
 - Highlight, add notes and text boxes, and save sentences as quotes to cite later.
@@ -28,7 +35,12 @@
 - L-Echo takes your questions about the selection or the page; the answers are kept with the paper.
 - In a piece of research ([how it works](../docs/research-flow.md)) L-Reader searches for papers and fetches the ones you pick. Open this page from the research in L-Chron, or ask L-Echo:
 
+<details>
+<summary>Papers found for a research</summary>
+
 ![Papers found for a research](../docs/assets/readme/l-reader.png)
+
+</details>
 
 ## Make it yours
 
@@ -65,4 +77,4 @@ Without a model you can still read, annotate, edit pages and build the symbol ta
 
 ## Development notes
 
-Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+Developed by ellrin, with help from Gemini, Claude and GPT.
