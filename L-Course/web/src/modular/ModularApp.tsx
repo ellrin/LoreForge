@@ -2080,6 +2080,7 @@ export function ModularApp() {
                   appearance={characterAppearance}
                   onChange={handleAppearanceChange}
                   onClose={() => setOverlay("none")}
+                  embedded
                 />
               )}
 
@@ -2530,11 +2531,22 @@ export function ModularApp() {
           covered={overlay !== "none"}
           dueReviewCount={totalDueReviews}
           onContinue={continueToday}
-          onSelectOutfit={(id) => setEquippedOutfitId(id)}
+          onSelectOutfit={(id) => {
+            setEquippedOutfitId(id);
+            const presetPatch: Record<string, Partial<CharacterAppearance>> = {
+              "academy-cadet": { jacket: "Cyber", trousers: "Tapered", fabric: "#24242f", bottom: "#21232c", accent: "#ffb326", bag: "None", glasses: "None" },
+              "systems-architect": { jacket: "Trench", trousers: "Tapered", fabric: "#1c384a", bottom: "#151c26", accent: "#a3ff12", bag: "Satchel", glasses: "Square" },
+              "robotics-builder": { jacket: "Bomber", trousers: "Cargo", fabric: "#32353d", bottom: "#22242a", accent: "#ffb84d", bag: "Rucksack", glasses: "Visor" },
+              "research-scholar": { jacket: "Overcoat", trousers: "Wide", fabric: "#2c3144", bottom: "#212432", accent: "#66e8ff", bag: "Satchel", glasses: "Round" },
+            };
+            const patch = presetPatch[id];
+            if (patch) handleAppearanceChange({ ...characterAppearance, ...patch });
+          }}
           onOpenReview={() => setOverlay("review")}
           onOpenInventory={() => setOverlay("inventory")}
           onGoStreet={() => exitToStreetFrom("homebase")}
           onGoMap={() => { setTelling(null); setView("map"); }}
+          onOpenSettings={() => { setSettingsTab("character"); setOverlay("settings"); }}
           onToggleTheme={() => setDarkMode((v) => !v)}
         />
       );

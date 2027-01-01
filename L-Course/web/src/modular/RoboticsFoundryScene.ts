@@ -7,6 +7,7 @@ import { activeLook } from "./look";
 import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
+import { loadSavedAppearance, type CharacterAppearance } from "./character";
 import {
   InteriorLinework, SouthExit,
   type DataCenterBaySpec, type DataCenterCallbacks, type DataCenterNpcSpec,
@@ -707,6 +708,7 @@ export class RoboticsFoundryScene {
   private readonly echo = new Walker(cell(7.45, 14.68), "共學夥伴 · Echo");
   private castApi?: Cast;
   private outfitId = "academy-cadet";
+  private customAppearance: CharacterAppearance | null = loadSavedAppearance();
   private accentHex = "";
   private activeBayId: string | null = null;
   private dark = true;
@@ -743,6 +745,10 @@ export class RoboticsFoundryScene {
     this.player.root.rotation.y = this.echo.root.rotation.y = Math.PI;
     this.scene.add(this.player.root, this.echo.root);
     this.bindEvents();
+    window.addEventListener("lcourse-appearance", (e) => {
+      const next = (e as CustomEvent<CharacterAppearance | null>).detail;
+      if (next && typeof next === "object") this.applyAppearance(next);
+    }, { signal: this.events.signal });
     const fit = () => {
       const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
       this.camera.aspect = w / h;
@@ -840,8 +846,23 @@ export class RoboticsFoundryScene {
     this.outfitId = outfitId;
     this.accentHex = accentHex;
     if (!this.castApi) return;
+    if (this.customAppearance) {
+      this.player.dress(this.castApi, { ...this.customAppearance } as unknown as Look);
+      return;
+    }
     const look = outfits[outfitId] ?? outfits["academy-cadet"];
     this.player.dress(this.castApi, /^#[0-9a-f]{6}$/i.test(accentHex) ? { ...look, accent: accentHex } : look);
+  }
+
+  public applyAppearance(appearance: CharacterAppearance | null): void {
+    this.customAppearance = appearance;
+    if (!this.castApi) return;
+    if (appearance) {
+      this.player.dress(this.castApi, { ...appearance } as unknown as Look);
+      return;
+    }
+    const look = outfits[this.outfitId] ?? outfits["academy-cadet"];
+    this.player.dress(this.castApi, /^#[0-9a-f]{6}$/i.test(this.accentHex) ? { ...look, accent: this.accentHex } : look);
   }
 
   private clearFacility() {

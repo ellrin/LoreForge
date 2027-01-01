@@ -249,11 +249,18 @@ function StagePreview({
 
     let zoom = false;
     let riding = false;
+    let sizedW = 0;
+    let sizedH = 0;
 
     function render() {
       const w = el!.clientWidth;
       const h = el!.clientHeight;
       if (!w || !h) return;
+      if (w !== sizedW || h !== sizedH) {
+        renderer.setSize(w, h, false);
+        sizedW = w;
+        sizedH = h;
+      }
       const a = avatar.look;
       const size = a.headSize / 100;
       const scale = a.height / (143 + 42 * size);
@@ -392,6 +399,8 @@ export interface CharacterStudioPanelProps {
   onWalkSpeedChange?: (mult: number) => void;
   /** Set true only when mounted standalone without an outer Settings speed tab. */
   showWalkSpeed?: boolean;
+  /** Hide duplicate heading when already embedded inside an outer Settings modal. */
+  embedded?: boolean;
 }
 
 export function CharacterStudioPanel({
@@ -401,6 +410,7 @@ export function CharacterStudioPanel({
   walkSpeed,
   onWalkSpeedChange,
   showWalkSpeed = false,
+  embedded = false,
 }: CharacterStudioPanelProps) {
   const initialRef = useRef<CharacterAppearance>(sanitizeAppearance(appearance));
   const [look, setLocalLook] = useState<CharacterAppearance>(() => sanitizeAppearance(appearance));
@@ -535,9 +545,9 @@ export function CharacterStudioPanel({
         editingFace={(tab === "Face" || tab === "Hair") && close}
       />
       <div className="lc-studio-tools">
-        <header className="lc-studio-header">
+        <header className={`lc-studio-header${embedded ? " is-embedded" : ""}`}>
           <div className="lc-studio-title">
-            <h2>角色造型與設定</h2>
+            {!embedded && <h2>角色造型與設定</h2>}
             <p className="lc-studio-meta">
               {presetName ? LABELS[presetName] : "自訂造型"} · {look.height} cm
             </p>
@@ -728,10 +738,10 @@ export function CharacterStudioPanel({
                 <div className="lc-studio-chips">
                   <button
                     type="button"
-                    aria-pressed={!look.glove}
-                    onClick={() => update("glove", undefined)}
+                    aria-pressed={!!look.glove}
+                    onClick={() => update("glove", look.glove ? undefined : "#251e32")}
                   >
-                    不戴手套
+                    {look.glove ? "已戴手套" : "戴上手套"}
                   </button>
                   <button
                     type="button"
@@ -742,7 +752,7 @@ export function CharacterStudioPanel({
                   </button>
                 </div>
               </fieldset>
-              {dye("glove", "手套顏色")}
+              {look.glove && dye("glove", "手套顏色")}
             </>
           )}
 

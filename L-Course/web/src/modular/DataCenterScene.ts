@@ -7,6 +7,7 @@ import { activeLook } from "./look";
 import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
+import { loadSavedAppearance, type CharacterAppearance } from "./character";
 
 export interface DataCenterBaySpec {
   id: string;
@@ -645,6 +646,7 @@ export class DataCenterScene {
   private readonly echo = new Walker(cell(9.465, 14.675), "共學夥伴 · Echo");
   private castApi?: Cast;
   private outfitId = "academy-cadet";
+  private customAppearance: CharacterAppearance | null = loadSavedAppearance();
   private activeBayId: string | null = null;
   private selectedBayId: string | null = null;
   private dark = true;
@@ -681,6 +683,10 @@ export class DataCenterScene {
     this.player.root.rotation.y = this.echo.root.rotation.y = Math.PI;
     this.scene.add(this.player.root, this.echo.root);
     this.bindEvents();
+    window.addEventListener("lcourse-appearance", (e) => {
+      const next = (e as CustomEvent<CharacterAppearance | null>).detail;
+      if (next && typeof next === "object") this.applyAppearance(next);
+    }, { signal: this.events.signal });
     const fit = () => {
       const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
       this.camera.aspect = w / h;
@@ -763,7 +769,22 @@ export class DataCenterScene {
 
   public applyOutfitAccent(outfitId: string): void {
     this.outfitId = outfitId;
-    if (this.castApi) this.player.dress(this.castApi, outfits[outfitId] ?? outfits["academy-cadet"]);
+    if (this.castApi) {
+      const look: Look = this.customAppearance
+        ? ({ ...this.customAppearance } as unknown as Look)
+        : (outfits[outfitId] ?? outfits["academy-cadet"]);
+      this.player.dress(this.castApi, look);
+    }
+  }
+
+  public applyAppearance(appearance: CharacterAppearance | null): void {
+    this.customAppearance = appearance;
+    if (this.castApi) {
+      const look: Look = appearance
+        ? ({ ...appearance } as unknown as Look)
+        : (outfits[this.outfitId] ?? outfits["academy-cadet"]);
+      this.player.dress(this.castApi, look);
+    }
   }
 
   private clearFacility() {

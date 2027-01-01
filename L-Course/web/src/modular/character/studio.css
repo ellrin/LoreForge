@@ -128,6 +128,17 @@
   border-bottom: 1px solid var(--line);
 }
 
+.lc-studio-header.is-embedded {
+  padding: 10px 0;
+}
+
+.lc-studio-header.is-embedded .lc-studio-meta {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .lc-studio-title {
   min-width: 0;
 }
@@ -236,7 +247,8 @@
   cursor: not-allowed;
 }
 
-.lc-studio button[aria-pressed="true"] {
+.lc-studio button[aria-pressed="true"],
+.lc-studio button[aria-pressed="true"]:hover:not(:disabled) {
   border-color: var(--accent-text);
   background: var(--accent-soft);
   color: var(--accent-text);

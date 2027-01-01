@@ -30,6 +30,7 @@ interface HomeBaseViewProps {
   onOpenInventory: () => void;
   onGoStreet: () => void;
   onGoMap: () => void;
+  onOpenSettings: () => void;
   onToggleTheme: () => void;
 }
 
@@ -48,6 +49,7 @@ export function HomeBaseView({
   onOpenInventory,
   onGoStreet,
   onGoMap,
+  onOpenSettings,
   onToggleTheme,
 }: HomeBaseViewProps) {
   const [tab, setTab] = useState<"room" | "wardrobe" | "notes" | "echo">(telling ? "echo" : "room");
@@ -112,6 +114,7 @@ export function HomeBaseView({
         <div className="hud-top-actions">
           <button type="button" className="hud-btn" onClick={onOpenInventory}>背包</button>
           <button type="button" className="hud-btn" onClick={onGoMap}>學院地圖</button>
+          <button type="button" className="hud-btn" onClick={onOpenSettings}>設定</button>
           <span className="hud-divider" aria-hidden="true" />
           <button type="button" className="hud-btn hud-btn-quiet" onClick={onToggleTheme}>
             {darkMode ? "切換淺色" : "切換深色"}
@@ -151,6 +154,14 @@ export function HomeBaseView({
 
       {tab === "wardrobe" && (
         <div className="wardrobe-grid">
+          <button
+            type="button"
+            className="wardrobe-card"
+            onClick={onOpenSettings}
+          >
+            <strong>3D 角色捏臉與造型工作坊</strong>
+            <span>自由調整臉型、五官、20 款髮型、身材與服裝</span>
+          </button>
           {PROFESSION_OUTFITS.map((outfit) => (
             <button
               key={outfit.id}

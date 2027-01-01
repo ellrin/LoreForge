@@ -263,7 +263,10 @@ export function sanitizeAppearance(raw: unknown, fallback: CharacterAppearance =
 
   for (const [key, rule] of Object.entries(APPEARANCE_FIELDS)) {
     const val = input[key];
-    if (val === undefined) continue;
+    if (val === undefined) {
+      if (key in input && (key === "glove" || key === "lens")) out[key] = undefined;
+      continue;
+    }
     if ("options" in rule) {
       if ((rule.options as readonly unknown[]).includes(val)) out[key] = val;
     } else if ("minValue" in rule) {

@@ -53,6 +53,15 @@
   - **七大學院教室建築哲學差異化**：實測文學院（浪漫紅木書院＋哥德拱窗）、理學院（包浩斯清水混凝土＋雙軌黑板）、電資／工學院（鋼桁架＋電纜橋架）、生農學院（雪松木構溫室＋植物標本櫃／育苗台）、醫學院（潔淨白青臨床廳＋DICOM 燈箱＋顯微鏡台）、法社管（石灰華議事廳）入口與側視皆徹底區隔、零擋門、零浮空 NPC。
 - **全套自動化回歸**：`npm run build` 0 錯誤、`node web/scripts/test-m0.mjs` PASS、`npm test`（`verify-budgets` 406.7 kB / 711.6 kB ＋ `verify-study` 5/5 ＋ `verify-modular` 7/7）exit 0 全綠、`sh scripts/hygiene-check.sh` PASS。
 
+### 2027-01-02 角色設定實機逐項檢查與全場景統一修復
+
+- **根因修復**：
+  - `web/src/arrival/cast.ts` 原先優先載入 12/20 舊版 `src/character/index.tsx` 軟連結（只認 8 髮型／6 上衣／4 下身／4 帽子、無圍巾），導致新版工作坊任選 12 款新髮型或 `Hoodie`/`TShirt`/`Shorts`/`LongSkirt`/`FlatCap` 走出設定頁即被 `restore()` 整張打回預設男角；已改為統一呼叫 `modular/character/{model,styles}`（並移除重複 bundle，核心 gzip 降至 `380.0 kB`）。
+  - 補齊 4 個原本忽略自訂造型的室內 3D 場景（`TemplateFacilityScene`、`LectureHallScene`、`DataCenterScene`、`RoboticsFoundryScene`），全部改由 `loadSavedAppearance()` 初始化並即時監聽 `lcourse-appearance`。
+  - `HomeBaseView` 補上頂欄「設定」與衣櫃內「3D 角色捏臉與造型工作坊」入口，4 套快換職業服裝改為保留臉型／髮型／身材只換衣裝。
+  - `CharacterStudio.tsx`＋`studio.css` 修正首次渲染 `renderer.setSize` 同步、移除內嵌雙重標題列、修正 `:hover:not(:disabled)` 優先度蓋掉 `[aria-pressed="true"]` 選中狀態的 CSS Bug、並依規範於未戴手套時隱藏「手套顏色」色票。
+- **實機 6 分頁＋跨場景截圖驗證**：驗證全部 6 張預設縮圖與 `portrait.bin`/`portrait.webp` 零 404，捏出女性＋心形臉＋眨眼＋柔順長直霓虹粉髮＋連帽衛衣＋垂墜長裙＋學院圍巾＋貝雷帽＋貓眼框，確認於學院大道與文學院哲學館教室 3D 主角 100% 同步；`cargo test --offline` 102/102 與 `npm test` 全綠。
+
 ## 手動測過的（連網、真的模型，暫存資料）
 
 | 日期 | 測了什麼 | 結果 |

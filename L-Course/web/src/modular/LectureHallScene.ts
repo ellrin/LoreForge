@@ -4,6 +4,7 @@ import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
+import { loadSavedAppearance, type CharacterAppearance } from "./character";
 import { EXIT_Z as SHARED_EXIT_Z, SouthExit } from "./DataCenterScene";
 import { DATACENTER_NPCS } from "./k8sMasteryData";
 import { ROBOTICS_NPCS } from "./roboticsMasteryData";
@@ -751,6 +752,7 @@ export class LectureHallScene {
   private readonly actors = [this.player, this.echo, ...this.professors];
   private cast?: Cast;
   private outfitId = "academy-cadet";
+  private customAppearance: CharacterAppearance | null = loadSavedAppearance();
   private active = LECTURE_PROFESSORS.find((p) => p.id === "orbit") ?? LECTURE_PROFESSORS[0];
   private topic = this.active.defaultTopicId;
   private preview?: Preview;
@@ -825,6 +827,10 @@ export class LectureHallScene {
     this.resize.observe(host);
     fit();
     this.bindEvents();
+    window.addEventListener("lcourse-appearance", (e) => {
+      const next = (e as CustomEvent<CharacterAppearance | null>).detail;
+      if (next && typeof next === "object") this.applyAppearance(next);
+    }, { signal: this.events.signal });
     this.raf = requestAnimationFrame(this.frame);
     void loadCast().then(cast => {
       if (this.disposed) return;
@@ -871,7 +877,22 @@ export class LectureHallScene {
 
   public applyOutfitAccent(outfitId: string): void {
     this.outfitId = outfitId;
-    if (this.cast) this.player.dress(this.cast, outfits[outfitId] ?? outfits["academy-cadet"]);
+    if (this.cast) {
+      const look: Look = this.customAppearance
+        ? ({ ...this.customAppearance } as unknown as Look)
+        : (outfits[outfitId] ?? outfits["academy-cadet"]);
+      this.player.dress(this.cast, look);
+    }
+  }
+
+  public applyAppearance(appearance: CharacterAppearance | null): void {
+    this.customAppearance = appearance;
+    if (this.cast) {
+      const look: Look = appearance
+        ? ({ ...appearance } as unknown as Look)
+        : (outfits[this.outfitId] ?? outfits["academy-cadet"]);
+      this.player.dress(this.cast, look);
+    }
   }
 
   public setActiveLecturePreview(opts: Preview): void {
