@@ -368,7 +368,7 @@ fn meeting_of(s: &AppState, id: &str) -> Result<Meeting, ApiError> {
 async fn model(s: &AppState) -> Option<Route> {
     let tasks = TaskTable::bundled().merge(TaskTable::parse(crate::TASKS).ok()?);
     let home = s.home.as_ref();
-    let catalog = lore_llm::Catalog::bundled();
+    let catalog = lore_llm::Catalog::for_local_home(home.and_then(|h| h.local_home()).as_deref());
     let mut f = StandardFactory::new(catalog.clone());
     f.prefer_subscription = true;
     f.selected_claude = Some(catalog.cloud.default.clone());

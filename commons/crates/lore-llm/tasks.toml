@@ -5,7 +5,7 @@
 #   label    = "shown in the UI and in errors"
 #   needs    = { json = true, vision = false, web = false, context = 32000, streaming = false }
 #   default  = "claude:sonnet"        # model ref (see below)
-#   fallback = "local:gemma-4-12b-q8" # tried when the default is unavailable or offline
+#   fallback = "local:current" # tried when the default is unavailable or offline
 #   offline  = true                   # may run without internet (needs a local candidate);
 #                                     # false = disabled offline, with an explanation;
 #                                     # unset = true when any candidate is local
@@ -47,7 +47,7 @@ class = "tidy"
 agy = true
 needs = { json = true }
 default = "tier:fast"
-fallback = "local:qwen3.5-9b-q8"
+fallback = "local:current"
 offline = true
 
 [task.kb-extract-terms]
@@ -56,7 +56,7 @@ class = "tidy"
 agy = true
 needs = { json = true }
 default = "tier:fast"
-fallback = "local:qwen3.5-9b-q8"
+fallback = "local:current"
 offline = true
 
 # ── L-Slide ──────────────────────────────────────────
@@ -67,7 +67,7 @@ class = "create"
 agy = true
 needs = { json = true, context = 32000 }
 default = "tier:balanced"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 
 # Claude only (no class): a figure's modules need a model that really reads the figure.
@@ -94,7 +94,7 @@ class = "create"
 agy = true
 needs = { json = true, context = 32000 }
 default = "tier:balanced"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 
 # ── Reader / chat panel ────────────────────────────────────
@@ -104,7 +104,7 @@ label = "閱讀時提問"
 class = "ask"
 needs = { streaming = true, context = 32000 }
 default = "claude-api:sonnet"
-fallback = "local:qwen3.5-9b-q8"
+fallback = "local:current"
 effort = "low"
 offline = true
 
@@ -116,7 +116,7 @@ class = "create"
 agy = true
 needs = { json = true }
 default = "tier:balanced"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 
 [task.jl-realtime]
@@ -125,7 +125,7 @@ class = "ask"
 agy = true
 needs = { json = true }
 default = "tier:fast"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 effort = "low"
 offline = true
 
@@ -137,5 +137,5 @@ class = "tidy"
 agy = true
 needs = { json = true }
 default = "tier:fast"
-fallback = "local:qwen3.5-9b-q8"
+fallback = "local:current"
 offline = true

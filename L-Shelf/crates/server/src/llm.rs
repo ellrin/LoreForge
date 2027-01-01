@@ -64,7 +64,7 @@ impl Llm {
         if e.model.is_none() && LOCAL_ONLY.contains(&task) {
             return Err("沒有選本機模型（private/shared/engine.toml 的 [engine] model）".into());
         }
-        let mut f = StandardFactory::new(Catalog::bundled());
+        let mut f = StandardFactory::new(Catalog::for_local_home(self.home.as_ref().and_then(|h| h.local_home()).as_deref()));
         if !LOCAL_ONLY.contains(&task) {
             // Claude for the tasks that may use it (their tasks.toml route says which model)
             f.prefer_subscription = true;

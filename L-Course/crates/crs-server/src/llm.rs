@@ -95,7 +95,8 @@ impl Models {
             eprintln!("crs-server: tasks.toml: {e} (using the built-in tasks)");
             task_table(None).expect("built-in tasks")
         });
-        let real = Real { keys: SharedKeys::for_app(SERVICE, None), cli: Cli::default(), cc: Arc::new(Cache::default()), local_rt: SharedRuntime::process(APP), catalog: Catalog::bundled(), home };
+        let catalog = Catalog::for_local_home(home.local_home().as_deref());
+        let real = Real { keys: SharedKeys::for_app(SERVICE, None), cli: Cli::default(), cc: Arc::new(Cache::default()), local_rt: SharedRuntime::process(APP), catalog, home };
         Models { tasks, backend: Backend::Real(Box::new(real)) }
     }
 

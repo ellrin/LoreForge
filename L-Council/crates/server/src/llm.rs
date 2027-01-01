@@ -483,7 +483,7 @@ impl Models {
             eprintln!("lc-server: tasks.toml: {e} (using the built-in tasks)");
             task_table(None).expect("built-in tasks")
         });
-        let catalog = Catalog::bundled();
+        let catalog = Catalog::for_local_home(home.as_ref().and_then(|h| h.local_home()).as_deref());
         let taiwan = lore_llm::zhtw::from_home(home.as_ref());
         if !taiwan {
             eprintln!("lc-server: 模型的回答不會轉成繁體與台灣用詞（private/shared/profile.toml 沒有 chinese = \"taiwan\"，或找不到 LoreForge 資料夾）");

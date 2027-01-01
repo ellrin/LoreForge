@@ -18,7 +18,7 @@ label = "分析流程圖資料流（含圖片）"
 class = "create"
 needs = { json = true, vision = true, context = 32000 }
 default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 max_tokens = 8000
 
@@ -63,7 +63,7 @@ label = "整理時間軸（含圖片）"
 class = "create"
 needs = { json = true, vision = true, context = 16000 }
 default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 max_tokens = 3000
 
@@ -84,7 +84,7 @@ label = "判斷圖的種類（含圖片）"
 class = "create"
 needs = { json = true, vision = true, context = 8000 }
 default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 max_tokens = 300
 

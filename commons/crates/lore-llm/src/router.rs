@@ -1385,7 +1385,7 @@ max_tokens = 9000
         for (id, spec) in &t.task {
             for r in [Some(&spec.default), spec.fallback.as_ref()].into_iter().flatten() {
                 match ModelRef::parse(r).unwrap() {
-                    ModelRef::Local(m) => assert!(cat.resolve_local(&m, |_| false).is_some(), "{id}: {r}"),
+                    ModelRef::Local(m) => assert!(m == LOCAL_CURRENT || cat.resolve_local(&m, |_| false).is_some(), "{id}: {r}"),
                     ModelRef::Claude { model, .. } => assert!(cat.cloud_model(&model).is_some(), "{id}: {r}"),
                     ModelRef::Agy(m) => assert!(!m.trim().is_empty() && spec.agy, "{id}: {r}"),
                     ModelRef::Mock(_) => panic!("no mocks in the sample"),
@@ -1497,7 +1497,7 @@ max_tokens = 9000
         assert_eq!(r.provider_for("kb-summarize-card").await.unwrap().provider.id(), "agy:gemini-4-hydrogen-low");
         r.set_online(false);
         let route = r.provider_for("sc-slide-content").await.unwrap();
-        assert_eq!(route.provider.id(), "llama-server:gemma-4-12b-q8");
+        assert_eq!(route.provider.id(), "llama-server:local");
         assert!(route.fallback_used);
         assert!(matches!(r.provider_for("research-web").await, Err(RouteError::NeedsNetwork { .. })));
         let jl = r.provider_for("jl-realtime").await.unwrap();

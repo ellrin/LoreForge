@@ -28,8 +28,10 @@ use lore_llm::shared_runtime::{LocalStatus, Priority, SharedRuntime};
 /// (`model_summaries.json`): the shared ones are worded for every app.
 pub fn catalog() -> Catalog {
     let user = data_dir().join("models/catalog.json");
-    let mut c = Catalog::load(Some(&user));
-    if !user.is_file() {
+    let shared = llm_home().map(|h| h.join("catalog.json"));
+    let override_path = if user.is_file() { Some(user.as_path()) } else { shared.as_deref().filter(|p| p.is_file()) };
+    let mut c = Catalog::load(override_path);
+    if override_path.is_none() {
         apply_summaries(&mut c);
     }
     c

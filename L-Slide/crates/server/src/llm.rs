@@ -73,9 +73,10 @@ impl Llm {
     }
 
     pub fn new(home: lore_home::Home) -> Llm {
+        let catalog = Catalog::for_local_home(home.local_home().as_deref());
         Llm {
             home,
-            catalog: Catalog::bundled(),
+            catalog,
             tasks: TaskTable::bundled().merge(app_tasks()),
             keys: SharedKeys::for_app(SERVICE, None),
             cli: Cli::default(),
@@ -267,7 +268,7 @@ mod tests {
         let polish = &t.task[lore_polish::TASK];
         assert_eq!((polish.class, polish.default.as_str(), polish.fallback.as_deref()), (Some(lore_llm::TaskClass::Create), "tier:balanced", Some("local:current")));
         let polish_terms = &t.task[TASK_POLISH_TERMS];
-        assert_eq!((polish_terms.class, polish_terms.default.as_str(), polish_terms.fallback.as_deref()), (Some(lore_llm::TaskClass::Tidy), "tier:fast", Some("local:qwen3.5-9b-q8")));
+        assert_eq!((polish_terms.class, polish_terms.default.as_str(), polish_terms.fallback.as_deref()), (Some(lore_llm::TaskClass::Tidy), "tier:fast", Some("local:current")));
     }
 
     #[tokio::test]

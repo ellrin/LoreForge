@@ -29,7 +29,7 @@ label = "圖表助手（看圖）"
 class = "tidy"
 needs = { json = true, vision = true, context = 32000 }
 default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+fallback = "local:current"
 offline = true
 max_tokens = 6000
 

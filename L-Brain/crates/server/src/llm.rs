@@ -137,6 +137,7 @@ impl Llm {
 
     /// Use the shared model choice of `home` (re-read on every call).
     pub fn share_engine(&mut self, home: lore_home::Home) {
+        self.catalog = Catalog::for_local_home(home.local_home().as_deref());
         self.shared = Some(home);
     }
 

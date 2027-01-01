@@ -138,6 +138,13 @@ impl Catalog {
             .unwrap_or_else(Catalog::bundled)
     }
 
+    /// Shared catalog from `<local_home>/catalog.json` when present and valid, else bundled.
+    /// Keeps local model additions and removals out of compiled binaries so no rebuild is needed.
+    pub fn for_local_home(local_home: Option<&Path>) -> Catalog {
+        let file = local_home.map(|h| h.join("catalog.json"));
+        Catalog::load(file.as_deref())
+    }
+
     pub fn get(&self, id: &str) -> Option<&Model> {
         self.models.iter().find(|m| m.id == id)
     }
@@ -319,5 +326,17 @@ mod tests {
         let gv = c.resolve_local("granite-vision-5.0-4b", |_| false).expect("granite vision in catalog");
         assert_eq!(gv.id, "granite-vision-5.0-4b-q8");
         assert!(gv.vision && gv.specialized);
+    }
+
+    #[test]
+    fn for_local_home_prefers_external_catalog_when_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Catalog::for_local_home(Some(dir.path())).defaults.brain, Catalog::bundled().defaults.brain);
+        let mut custom = Catalog::bundled();
+        custom.defaults.brain = "qwen3.8-27b-q4".into();
+        std::fs::write(dir.path().join("catalog.json"), serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(Catalog::for_local_home(Some(dir.path())).defaults.brain, "qwen3.8-27b-q4");
+        std::fs::write(dir.path().join("catalog.json"), "{not valid json").unwrap();
+        assert_eq!(Catalog::for_local_home(Some(dir.path())).defaults.brain, Catalog::bundled().defaults.brain);
     }
 }

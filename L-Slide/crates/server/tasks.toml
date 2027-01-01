@@ -109,6 +109,6 @@ class = "tidy"
 agy = true
 needs = { json = true }
 default = "tier:fast"
-fallback = "local:qwen3.5-9b-q8"
+fallback = "local:current"
 offline = true
 max_tokens = 2000

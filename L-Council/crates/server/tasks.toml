@@ -7,16 +7,15 @@
 # a choice and for the jobs that belong to no seat.
 
 # One line (or a pass) from every expert after the author speaks, all at once.
-# The meeting's local model is the 4B one (the author's choice; measured in docs/l-council.md §8:
-# Qwen 4B answers four seats in about 8 s in usable Traditional Chinese). A seat's request is small
-# (`lc_core::SCENE_TOKENS`): the part of the paper in view, its 文案 for that part, the tidied record.
+# Uses the shared local default (`local:current`) so deleting smaller models never breaks
+# meetings; falls back to the cloud balanced tier when no local model satisfies context/availability.
 [task.lc-hand]
 purpose = "chat"
 label = "L-Council 舉手"
 agy = true
 class = "ask"
 needs = { context = 32000 }
-default = "local:qwen3.5-4b-q8"
+default = "local:current"
 fallback = "tier:balanced"
 max_tokens = 80
 
@@ -27,7 +26,7 @@ label = "L-Council 發言"
 agy = true
 class = "ask"
 needs = { context = 32000 }
-default = "local:qwen3.5-4b-q8"
+default = "local:current"
 fallback = "tier:balanced"
 max_tokens = 700
 

@@ -69,7 +69,7 @@ impl Llm {
             Llm::task_table(None).expect("built-in tasks")
         });
         Llm {
-            catalog: Catalog::bundled(),
+            catalog: Catalog::for_local_home(home.as_ref().and_then(|h| h.local_home()).as_deref()),
             tasks,
             keys: SharedKeys::for_app(SERVICE, None),
             cli: Cli::default(),

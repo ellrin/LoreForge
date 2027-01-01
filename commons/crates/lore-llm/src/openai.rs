@@ -54,7 +54,8 @@ impl OpenAiCompatConfig {
             model: model.into(),
             api_key: None,
             vision: false,
-            context: 16384,
+            // External servers (oMLX, llama-server, LM Studio) default to 32k so 32k tasks (L-Council, slides, paper) are not rejected.
+            context: 32768,
             zh_tw: false,
             label: "llama-server".into(),
             needs_network: false,

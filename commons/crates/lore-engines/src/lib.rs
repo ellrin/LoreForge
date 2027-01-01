@@ -192,11 +192,13 @@ impl Engines {
             eprintln!("lore-engines: {e}");
             TaskTable::default()
         });
-        let layout = lore_llm::local::home_or(None, home.local_home().as_deref()).map(|h| Layout::shared(&h));
+        let local_home = home.local_home();
+        let layout = lore_llm::local::home_or(None, local_home.as_deref()).map(|h| Layout::shared(&h));
+        let catalog = Catalog::for_local_home(local_home.as_deref());
         Engines {
             home,
             tasks,
-            catalog: Catalog::bundled(),
+            catalog,
             shared: None,
             layout,
             external: None,

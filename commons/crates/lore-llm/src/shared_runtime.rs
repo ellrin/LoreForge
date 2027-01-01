@@ -1162,9 +1162,33 @@ pub fn current_model<'a>(
     include_uncensored: bool,
 ) -> Result<&'a Model, String> {
     let sees = |m: &Model| m.vision && layout.is_none_or(|l| l.find_mmproj(m).is_some());
-    let installed = |m: &Model| layout.is_some_and(|l| l.find_model(m).is_some() && l.find_runtime().is_some());
+    let on_disk = |m: &Model| layout.is_some_and(|l| l.find_model(m).is_some());
+    let installed = |m: &Model| on_disk(m) && layout.is_some_and(|l| l.find_runtime().is_some());
     let pick = default.map(str::trim).filter(|d| !d.is_empty()).ok_or("還沒選本機模型（齒輪 → 模型）")?;
-    let m = catalog.resolve_local(pick, |m| layout.is_some_and(|l| l.find_model(m).is_some())).ok_or_else(|| format!("模型目錄裡沒有本機模型「{pick}」"))?;
+    let resolved = catalog.resolve_local(pick, on_disk);
+    // Fall back to an installed general brain when the saved default was deleted from disk.
+    let m = match resolved {
+        Some(m) if layout.is_none() || on_disk(m) => m,
+        orig => {
+            let mut avail: Vec<&Model> = catalog.brains(include_uncensored).filter(|x| !x.specialized && on_disk(x)).collect();
+            if needs_vision {
+                let seeing: Vec<&Model> = avail.iter().copied().filter(|x| sees(x)).collect();
+                if !seeing.is_empty() {
+                    avail = seeing;
+                }
+            }
+            if let Some(best) = avail
+                .into_iter()
+                .max_by(|a, b| a.min_memory_gb.total_cmp(&b.min_memory_gb).then(a.approx_gb.total_cmp(&b.approx_gb)))
+            {
+                best
+            } else if let Some(m) = orig {
+                m
+            } else {
+                return Err(format!("模型目錄裡沒有本機模型「{pick}」"));
+            }
+        }
+    };
     if !needs_vision || sees(m) {
         return Ok(m);
     }
@@ -1297,6 +1321,9 @@ mod tests {
         assert!(e.contains("不能看圖"), "no projector on disk: {e}");
         put(dir.path().join("gguf").join(&q.repo).join(q.mmproj_suffix.as_deref().unwrap()));
         assert_eq!(current_model(&c, Some(&l), Some("qwen3.5-4b-q8"), None, true, false).unwrap().id, "qwen3.5-4b-q8", "it sees now");
+        // When the configured default was deleted from disk, fall back to the installed general brain.
+        assert_eq!(current_model(&c, Some(&l), Some("gemma-4-12b-q8"), None, false, false).unwrap().id, "qwen3.5-4b-q8");
+        assert_eq!(current_model(&c, Some(&l), Some("removed-model-id"), None, false, false).unwrap().id, "qwen3.5-4b-q8");
     }
 
     /// An image tool holds the runtime alone; a second one waits (and can be cancelled);
