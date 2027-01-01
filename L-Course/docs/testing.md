@@ -30,7 +30,28 @@
 
 兩支瀏覽器檢查彼此獨立，可以同時跑；但不要再同時編譯 Rust，沒有顯示卡時會搶 CPU 而逾時。
 
-`web/scripts/verify-budgets.mjs`：核心 ≤ 260,000 B、總計 ≤ 560,000 B（gzip）。最近一次 232,686 / 536,948（課程內容移出程式之後），總量剩約 23 kB。
+`web/scripts/verify-budgets.mjs`：核心 ≤ 460,000 B、總計 ≤ 765,000 B（gzip，含 24 棟雕塑大學城、7 學院建築級教室美術、LangGame 3D 捏臉／捏身材角色工作坊、14 招建構式教學引擎與 Master TOC）。2027-01-01 Public/Private 分離清理後實測 406,724 / 711,575（17 張 WebP 貼圖最大 79,898 B ≤ 80,000 B）。
+
+### 2026-12-30 L-Course v3 升級（M0–M4）自動驗證紀錄
+
+- **後端全套**（`cargo test --offline`）：**100/100 通過**（`crs-core` 60 + `crs-server` 24 + `e2e_reconciliation` 5 + `lore_loop` 7 + `research` 3 + `research_words` 1），全數使用暫存資料夾，不碰真實 `private/`。
+- **M0 契約與精確 ID 單測**（`node web/scripts/test-m0.mjs`）：通過（`isStepDone` 精確 ID 比對證實 `1` vs `10`、`doc-k8s-01` vs `doc-k8s-10` 不互誤判；舊進度備份與冪等遷移；6×4 棋盤 24 棟 35 路口 58 路段；L-Brain `Program+Concept`／L-Chron `Program+Date` 固定寫回鍵）。
+- **M1/M2 24 館 28 m 開闊大學城、發光支線與 `v01`→`v09` 美感大改版**（`node web/scripts/campus-shots.mjs --aesthetic` / `--all-24`）：通過（`buildingCount=24`、`roadEdgeCount=58`、格距 `28 m`、零穿模／零出界／零鬼影、`minimapHudRatio=2.59%` ≤ 8%、日間白＋薄荷青綠未來雕塑與夜間紫黃藍賽博雙主題、發光支線連入館門、頭頂主／次浮動全息指示、24/24 外觀與室內皆掛載 `artBuildingHooks`）。
+- **M2 8 套模板＋24 館美術與幾何預篩**（`node web/scripts/campus-shots.mjs --all-24`）：通過（24/24 外觀與室內皆掛載 `artBuildingHooks`、零擋門、零出界障礙、179 位接地師生 NPC 零浮空、8 套模板與 24 館差異經 Opus 三輪審美收斂全數 PASS）。
+- **M3/M4 建構式 14 招、黑板美學、Master TOC、Echo 與實戰 DAG**：
+  - 瀏覽器實機驗證通過：14 招→5 原件映射、「換個方式」切備招、黑板逐步揭露＋`Noto Sans TC` 500/700、`20px`、`1.8` 行距、聚光模糊 `opacity 0.38 / blur 1.5px` 與關閉鈕、Master TOC（`/api/curriculum/v2/catalog` 含 K8s／KubeRay／Physical AI 4 子課 DAG 與 `1–3`/`k+2` 滑動視窗）、Echo 3D 黃髮紫衣外觀、`EchoInlineAsk` WASD 隔離／`Esc` 歸還／口述開課（`幫我開一門 KubeRay 課` → `主題：KubeRay`）／離線友善降級。
+  - 後端對帳驗證通過：`m4_kuberay_k8s_physical_ai_full_reconciliation_and_writeback_audit`（KubeRay → Kubernetes → Physical AI 4 子課 DAG、斷點續跑、L-Chron 單日合併與子課里程碑、L-Brain 冪等防洗版與每課 ≤3 新卡）。
+- **全套前端回歸與衛生檢查**（`npm run build && npm test`、`sh scripts/hygiene-check.sh`）：`verify-budgets`、`verify-study`（5 步）、`verify-modular`（7 步）與衛生檢查全數 exit 0 通過。
+
+### 2026-12-31 `v11` 優先衝刺驗證紀錄
+
+- **後端與課程包驗證（Public/Private 嚴格分離）**：`cargo test --offline` **102/102 通過**（含 `GET/PUT /api/theme` 與 `v2_catalog_prefers_pack_program_v2_json_over_builtin_skeletons`）；`crs-cli validate packs/k8s-campaign`（公開 3 關範例）**12 道門禁 PASS（0 訊息）**；完整十章 K8s 教科書／v2 包與 KubeRay 六章 v2 包已全數移至 `private/LoreCourse/packs/`，執行期自動優先載入，公開 repo 零私有課程內容。
+- **視覺與 UX 四大閘門（Opus 兩輪審查全數 PASS）**：
+  - **Home 20 套主題統一**：實測 `giftbox`、`sakuramatcha`、`ice`、`synthwave` 深淺主題皆為一體成型背景、零深淺分裂；`GET/PUT /api/theme` 全數 `200 OK`。
+  - **CRS-07 地圖修復**：座標斷言驗證 Echo 鈕（`x: 22..119`）與「進入特區」（`x: 1117..1416`）完全零重疊。
+  - **LangGame 3D 捏臉／捏身材工作坊與 2.8× 步速**：`CharacterStudioPanel`（6 分頁含捏臉雕塑＋12 瞳色＋20 髮型＋身材體型＋服裝配件＋3D 轉盤）相容 20 套主題且零破框遮擋；街道與 4 室內場景預設步行速度同步升級至 `2.8×`（`1.0×`–`4.0×` 可調）。
+  - **七大學院教室建築哲學差異化**：實測文學院（浪漫紅木書院＋哥德拱窗）、理學院（包浩斯清水混凝土＋雙軌黑板）、電資／工學院（鋼桁架＋電纜橋架）、生農學院（雪松木構溫室＋植物標本櫃／育苗台）、醫學院（潔淨白青臨床廳＋DICOM 燈箱＋顯微鏡台）、法社管（石灰華議事廳）入口與側視皆徹底區隔、零擋門、零浮空 NPC。
+- **全套自動化回歸**：`npm run build` 0 錯誤、`node web/scripts/test-m0.mjs` PASS、`npm test`（`verify-budgets` 406.7 kB / 711.6 kB ＋ `verify-study` 5/5 ＋ `verify-modular` 7/7）exit 0 全綠、`sh scripts/hygiene-check.sh` PASS。
 
 ## 手動測過的（連網、真的模型，暫存資料）
 

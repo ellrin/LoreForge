@@ -983,7 +983,13 @@ export class LectureHallScene {
     }
     const { player, echo } = this;
     const pos = player.pos, start = pos.clone();
-    let budget = (held("ShiftLeft") || held("ShiftRight") ? 11.5 : 7.4) * dt;
+    let mult = 2.8;
+    try {
+      const raw = localStorage.getItem("lcourse.walkSpeed.v1") ?? localStorage.getItem("lcourse.walkSpeed");
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 1 && n <= 4) mult = n;
+    } catch { /* ignore */ }
+    let budget = (held("ShiftLeft") || held("ShiftRight") ? 11.5 : 7.4) * mult * dt;
     while (budget > 0 && (manual || this.path.length)) {
       const step = Math.min(.12, budget);
       const prevZ = pos.y;
@@ -1024,7 +1030,7 @@ export class LectureHallScene {
     player.walk(dt, moved);
     const before = echo.pos.clone();
     const follow = route(echo.pos, this.shoulder())[0];
-    echo.pos.lerp(follow, 1 - Math.exp(-10 * dt));
+    echo.pos.lerp(follow, 1 - Math.exp(-14 * dt));
     if (echo.pos.distanceTo(follow) < .015) echo.pos.copy(follow);
     echo.facing = player.facing;
     echo.walk(dt, before.distanceTo(echo.pos));
@@ -1208,6 +1214,7 @@ export class LectureHallScene {
     release(this.scene);
     this.stage.dispose();
     this.environment.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

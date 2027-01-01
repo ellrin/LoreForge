@@ -192,9 +192,8 @@ export const DATACENTER_NPCS: DataCenterNpcSpec[] = [
 ];
 
 /**
- * ALL 14 Real K8s Mastery Missions (12 Main + 2 Docker Side Missions) + KubeRay Core Bay Missions!
- * Every mission is playable via:
- *   Junior Incident Cry -> Hands-on Terminal Fix -> Optional "呼叫大師走過來指導" -> Optional Digital Lecture Board!
+ * DataCenter Bay missions loaded dynamically from the active pack's `campus.json`
+ * (ships with the short 3-stage public example; overridden at runtime by `private/LoreCourse/packs/campus.json`).
  */
 export const DATACENTER_MISSIONS: DataCenterStageMission[] = campus.missions;
 

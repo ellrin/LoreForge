@@ -424,3 +424,339 @@ export interface SyllabusValidationReport {
   ring1Count: number;
   ring2BridgeCount: number;
 }
+
+// ============================================================================
+// M0 Frozen Campus v3 Contracts (24-Building 6x4 Campus, RoadGraph, ArtHooks,
+// LessonV2, CourseRequest, EchoSceneContext, Fixed Writeback Keys)
+// Single Source of Truth synced with `crates/crs-core/src/{schema,facilities}.rs`
+// ============================================================================
+
+export type BuildingMassing = "slab" | "tower" | "courtyard" | "workshop";
+export type BuildingFacing = "north" | "south" | "east" | "west";
+
+export type CampusCollege =
+  | "shared"
+  | "eecs"
+  | "engineering"
+  | "science"
+  | "bio-med-agri"
+  | "social-science"
+  | "humanities"
+  | "interdisciplinary";
+
+export type ClassroomTemplateId =
+  | "home-base"
+  | "lecture-hall"
+  | "compute-lab"
+  | "engineering-lab"
+  | "observation-lab"
+  | "seminar-salon"
+  | "immersion-street"
+  | "generic-seminar";
+
+/** 4 low-cost per-building visual differentiators (identifiable even without signage). */
+export interface BuildingVisualDiff {
+  /** Kelvin color temperature hint (e.g. 3200 warm, 5000 neutral, 6500 cool) */
+  colorTempK: number;
+  /** Primary accent hex for trim, signage and road glow */
+  accentHex: string;
+  /** Window / exterior view motif key */
+  windowView: string;
+  /** Wall chart / mural motif key */
+  wallChart: string;
+  /** Visual centerpiece prop key inside the classroom */
+  centerpieceProp: string;
+  /** Resident professor / NPC ambiance descriptor */
+  npcRoleLabel: string;
+}
+
+export interface CampusBuildingSpec {
+  id: string;
+  /** Legacy facility ID preserved for backward compatibility (e.g. language-quarter -> dept-lang). */
+  legacyAlias?: string;
+  code: string;
+  title: string;
+  shortTitle: string;
+  college: CampusCollege;
+  gridCol: number;
+  gridRow: number;
+  /** World center [x, z] in meters on the 6x4 checkerboard (14m block spacing). */
+  worldCenter: [number, number];
+  /** Building footprint [width, depth] in meters. */
+  footprint: [number, number];
+  height: number;
+  floors: number;
+  massing: BuildingMassing;
+  facing: BuildingFacing;
+  /** Door threshold in world coordinates [x, z]. */
+  doorWorld: [number, number];
+  /** Approach point on the adjacent RoadGraph centerline [x, z]. */
+  roadApproachWorld: [number, number];
+  /** Adjacent RoadGraph edge ID. */
+  roadEdgeId: string;
+  templateId: ClassroomTemplateId;
+  tags: string[];
+  visualDiff: BuildingVisualDiff;
+}
+
+export interface RoadNode {
+  id: string;
+  ix: number;
+  iz: number;
+  x: number;
+  z: number;
+  isPerimeter: boolean;
+}
+
+export interface RoadEdge {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  orientation: "horizontal" | "vertical";
+  lengthM: number;
+  buildingIds: string[];
+}
+
+export interface RoadGraph {
+  schema: "lore.course.road-graph/1";
+  cols: number;
+  rows: number;
+  blockSpacingM: number;
+  nodes: RoadNode[];
+  edges: RoadEdge[];
+  activeCourseEdgeIds: string[];
+  nextStepEdgeIds: string[];
+}
+
+export interface CampusMap {
+  schema: "lore.course.campus-map/1";
+  cols: number;
+  rows: number;
+  blockSpacingM: number;
+  playableBoundsMin: [number, number];
+  playableBoundsMax: [number, number];
+  spawnWorld: [number, number];
+  buildings: CampusBuildingSpec[];
+  roadGraph: RoadGraph;
+}
+
+// --- ArtBuildingHooks (implemented exclusively in web/src/modular/art/index.ts by @astra-builder) ---
+
+export interface ArtThemeContext {
+  dark: boolean;
+  qualityTier?: 0 | 1 | 2;
+}
+
+export interface ArtNpcPlacement {
+  id: string;
+  name: string;
+  role: "professor" | "student" | "engineer" | "mentor";
+  /** Local [x, y, z] position with feet grounded on floor (y >= 0, never floating). */
+  position: [number, number, number];
+  yaw: number;
+  styleKey?: string;
+}
+
+export interface ArtInteriorRoomBounds {
+  width: number;
+  depth: number;
+  ceilingHeight: number;
+  /** Unobstructed south-wall entrance zone [centerX, halfWidth, depthFromSouth]. */
+  doorClearZone: [number, number, number];
+}
+
+export interface ArtExteriorBuildResult<TGroup = unknown> {
+  /** Root THREE.Group placed at spec.worldCenter, front doorway facing local +Z at +footprint[1]/2. */
+  group: TGroup;
+  applyTheme?: (ctx: ArtThemeContext) => void;
+  dispose?: () => void;
+  /** Target <= 8 draw-call batches per building. */
+  batchCount?: number;
+}
+
+export interface ArtInteriorBuildResult<TGroup = unknown> {
+  /** Root THREE.Group mounted inside [0..room.width] x [0..room.depth]. */
+  group: TGroup;
+  /** Axis-aligned 2D collision boxes [minX, minZ, maxX, maxZ] inside the room. */
+  obstacles?: Array<[number, number, number, number]>;
+  npcs: ArtNpcPlacement[];
+  applyTheme?: (ctx: ArtThemeContext) => void;
+  update?: (timeSec: number) => void;
+  dispose?: () => void;
+}
+
+/**
+ * Frozen contract between @campus-architect (scene runtime) and @astra-builder (web/src/modular/art/index.ts).
+ * Export `export const artBuildingHooks: ArtBuildingHooks<THREE.Group> = ...` (and/or default export)
+ * from `L-Course/web/src/modular/art/index.ts`. Returning `null` for an unbuilt building/template
+ * cleanly falls back to the runtime structural shell.
+ */
+export interface ArtBuildingHooks<TGroup = unknown> {
+  readonly version: "campus-art/1";
+  buildBuildingExterior(
+    spec: CampusBuildingSpec,
+    ctx: ArtThemeContext,
+  ): ArtExteriorBuildResult<TGroup> | null;
+  buildClassroomInterior(
+    spec: CampusBuildingSpec,
+    room: ArtInteriorRoomBounds,
+    ctx: ArtThemeContext,
+  ): ArtInteriorBuildResult<TGroup> | null;
+  supportedTemplates?: ClassroomTemplateId[];
+  supportedBuildings?: string[];
+}
+
+// --- M3/M4 Curriculum & Constructivist Pedagogy Contracts ---
+
+export type CourseMode = "spiral" | "textbook";
+export type PedagogyPrimitive = "select" | "drag" | "fill" | "tune" | "speak";
+
+export type PedagogyMoveId =
+  | "keyword-decode"
+  | "variable-intro"
+  | "stepwise-derivation"
+  | "faded-worked-example"
+  | "living-equation-tune"
+  | "spotlight-reading"
+  | "predict-before-reveal"
+  | "misconception-bug-hunt"
+  | "causal-system-puzzle"
+  | "controlled-ab-experiment"
+  | "architecture-tradeoff-debate"
+  | "fault-triage-triad"
+  | "evolution-timeline"
+  | "feynman-teachback";
+
+export type LessonStatus = "planned" | "generating" | "ready" | "completed" | "failed";
+
+export interface KeywordNode {
+  id: string;
+  term: string;
+  summaryZh: string;
+  sectionId: string;
+}
+
+export interface SectionNode {
+  id: string;
+  chapterId: string;
+  title: string;
+  summaryZh: string;
+  keywordIds: string[];
+}
+
+export interface ChapterNode {
+  id: string;
+  courseId: string;
+  order: number;
+  title: string;
+  sectionIds: string[];
+}
+
+export interface CourseNode {
+  id: string;
+  programId: string;
+  title: string;
+  mode: CourseMode;
+  prereqCourseIds: string[];
+  chapterIds: string[];
+  tags: string[];
+}
+
+export interface LessonV2 {
+  id: string;
+  courseId: string;
+  title: string;
+  mode: CourseMode;
+  movePrimary: PedagogyMoveId;
+  moveFallback: PedagogyMoveId;
+  sectionIds: string[];
+  keywordIds: string[];
+  prereqs: string[];
+  facilityId: string;
+  status: LessonStatus;
+}
+
+export interface ProgramNode {
+  id: string;
+  title: string;
+  goal: string;
+  courses: CourseNode[];
+  chapters: ChapterNode[];
+  sections: SectionNode[];
+  keywords: KeywordNode[];
+  lessons: LessonV2[];
+}
+
+export interface CourseSourceRef {
+  kind: "reader" | "speech" | "paper" | "url" | "note";
+  uri?: string;
+  title?: string;
+  text?: string;
+  paperSha256?: string;
+}
+
+export interface CourseRequest {
+  topic: string;
+  goal: string;
+  sources: CourseSourceRef[];
+  preferredMode?: CourseMode;
+  targetFacilityIds?: string[];
+}
+
+export interface EchoSceneContext {
+  scene: string;
+  facility?: string | null;
+  course?: string | null;
+  lesson?: string | null;
+  step?: string | null;
+  objective?: string | null;
+  board?: string | null;
+  error?: string | null;
+}
+
+export interface CourseStepSpec {
+  id: string;
+  label: string;
+  facility: "lecture" | "datacenter" | "robotics" | "template";
+  buildingId: string;
+  lectureTopicId?: string;
+  professorId?: string;
+  bayId?: string;
+  npcId?: string;
+  npcName?: string;
+  stageIds?: string[];
+  actionKind: "lecture" | "datacenter-bay" | "robotics-bay" | "template-station" | "review";
+  targetId: string;
+  ctaLabel: string;
+}
+
+export interface CoursePlanResponse {
+  courseId: string;
+  buildingRouteIds: string[];
+  steps: CourseStepSpec[];
+}
+
+/** Fixed idempotent writeback key formats (L-Brain = Program+Concept, L-Chron = Program+Date). */
+export const BRAIN_WRITEBACK_KEY_PREFIX = "lorecourse:brain:";
+export const CHRON_WRITEBACK_KEY_PREFIX = "lorecourse:chron:";
+
+export interface BrainWritebackKey {
+  programId: string;
+  concept: string;
+  key: string;
+}
+
+export interface ChronWritebackKey {
+  programId: string;
+  dateIso: string;
+  key: string;
+}
+
+export function formatBrainWritebackKey(programId: string, concept: string): string {
+  return `${BRAIN_WRITEBACK_KEY_PREFIX}${programId.trim().toLowerCase()}::${concept.trim().toLowerCase()}`;
+}
+
+export function formatChronWritebackKey(programId: string, dateIso: string): string {
+  const day = dateIso.trim().slice(0, 10);
+  return `${CHRON_WRITEBACK_KEY_PREFIX}${programId.trim().toLowerCase()}::${day}`;
+}

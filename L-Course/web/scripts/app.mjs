@@ -30,7 +30,22 @@ export async function openApp({ width = 1440, height = 900, scale = 1, log = fal
   };
   const server = spawn(cmd, all, { cwd: path.join(web, ".."), env, stdio: ["ignore", "ignore", log ? "inherit" : "ignore"] });
   const api = `http://127.0.0.1:${port}`;
-  const page0 = await preview({ root: web, preview: { host: "127.0.0.1", port: 0, open: false, proxy: { "/api": api } } });
+  const page0 = await preview({
+    root: web,
+    preview: {
+      host: "127.0.0.1",
+      port: 0,
+      open: false,
+      proxy: {
+        "/api": api,
+        "/icons.js": api,
+        "/shell.js": api,
+        "/focus.js": api,
+        "/research.js": api,
+        "/theme.css": api,
+      },
+    },
+  });
   const url = `http://127.0.0.1:${page0.httpServer.address().port}/`;
   const chrome = process.env.LC_CHROME;
   const browser = await chromium.launch({ ...(chrome ? { executablePath: chrome } : { channel: "chrome" }), args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });

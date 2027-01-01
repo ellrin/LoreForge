@@ -641,9 +641,429 @@ pub struct ExecResult {
     pub duration_ms: u64,
 }
 
+// ============================================================================
+// M0 Frozen Campus v3 & Pedagogy v2 Contracts
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuildingMassing {
+    Slab,
+    Tower,
+    Courtyard,
+    Workshop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuildingFacing {
+    North,
+    South,
+    East,
+    West,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CampusCollege {
+    Shared,
+    Eecs,
+    Engineering,
+    Science,
+    BioMedAgri,
+    SocialScience,
+    Humanities,
+    Interdisciplinary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClassroomTemplateId {
+    HomeBase,
+    LectureHall,
+    ComputeLab,
+    EngineeringLab,
+    ObservationLab,
+    SeminarSalon,
+    ImmersionStreet,
+    GenericSeminar,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildingVisualDiff {
+    pub color_temp_k: u32,
+    pub accent_hex: String,
+    pub window_view: String,
+    pub wall_chart: String,
+    pub centerpiece_prop: String,
+    pub npc_role_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CampusBuildingSpec {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_alias: Option<String>,
+    pub code: String,
+    pub title: String,
+    pub short_title: String,
+    pub college: CampusCollege,
+    pub grid_col: u8,
+    pub grid_row: u8,
+    pub world_center: [f32; 2],
+    pub footprint: [f32; 2],
+    pub height: f32,
+    pub floors: u8,
+    pub massing: BuildingMassing,
+    pub facing: BuildingFacing,
+    pub door_world: [f32; 2],
+    pub road_approach_world: [f32; 2],
+    pub road_edge_id: String,
+    pub template_id: ClassroomTemplateId,
+    pub tags: Vec<String>,
+    pub visual_diff: BuildingVisualDiff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoadNode {
+    pub id: String,
+    pub ix: u8,
+    pub iz: u8,
+    pub x: f32,
+    pub z: f32,
+    pub is_perimeter: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoadOrientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoadEdge {
+    pub id: String,
+    pub from_node_id: String,
+    pub to_node_id: String,
+    pub orientation: RoadOrientation,
+    pub length_m: f32,
+    pub building_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoadGraph {
+    pub schema: String,
+    pub cols: u8,
+    pub rows: u8,
+    pub block_spacing_m: f32,
+    pub nodes: Vec<RoadNode>,
+    pub edges: Vec<RoadEdge>,
+    #[serde(default)]
+    pub active_course_edge_ids: Vec<String>,
+    #[serde(default)]
+    pub next_step_edge_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CampusMap {
+    pub schema: String,
+    pub cols: u8,
+    pub rows: u8,
+    pub block_spacing_m: f32,
+    pub playable_bounds_min: [f32; 2],
+    pub playable_bounds_max: [f32; 2],
+    pub spawn_world: [f32; 2],
+    pub buildings: Vec<CampusBuildingSpec>,
+    pub road_graph: RoadGraph,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CourseMode {
+    Spiral,
+    Textbook,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PedagogyPrimitive {
+    Select,
+    Drag,
+    Fill,
+    Tune,
+    Speak,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PedagogyMoveId {
+    KeywordDecode,
+    VariableIntro,
+    StepwiseDerivation,
+    FadedWorkedExample,
+    LivingEquationTune,
+    SpotlightReading,
+    PredictBeforeReveal,
+    MisconceptionBugHunt,
+    CausalSystemPuzzle,
+    ControlledAbExperiment,
+    ArchitectureTradeoffDebate,
+    FaultTriageTriad,
+    EvolutionTimeline,
+    FeynmanTeachback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LessonStatus {
+    Planned,
+    Generating,
+    Ready,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeywordNode {
+    pub id: String,
+    pub term: String,
+    pub summary_zh: String,
+    pub section_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionNode {
+    pub id: String,
+    pub chapter_id: String,
+    pub title: String,
+    pub summary_zh: String,
+    pub keyword_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterNode {
+    pub id: String,
+    pub course_id: String,
+    pub order: u32,
+    pub title: String,
+    pub section_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseNode {
+    pub id: String,
+    pub program_id: String,
+    pub title: String,
+    pub mode: CourseMode,
+    #[serde(default)]
+    pub prereq_course_ids: Vec<String>,
+    pub chapter_ids: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonV2 {
+    pub id: String,
+    pub course_id: String,
+    pub title: String,
+    pub mode: CourseMode,
+    pub move_primary: PedagogyMoveId,
+    pub move_fallback: PedagogyMoveId,
+    pub section_ids: Vec<String>,
+    pub keyword_ids: Vec<String>,
+    #[serde(default)]
+    pub prereqs: Vec<String>,
+    pub facility_id: String,
+    pub status: LessonStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramNode {
+    pub id: String,
+    pub title: String,
+    pub goal: String,
+    pub courses: Vec<CourseNode>,
+    pub chapters: Vec<ChapterNode>,
+    pub sections: Vec<SectionNode>,
+    pub keywords: Vec<KeywordNode>,
+    pub lessons: Vec<LessonV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CourseSourceKind {
+    Reader,
+    Speech,
+    Paper,
+    Url,
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseSourceRef {
+    pub kind: CourseSourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseRequest {
+    pub topic: String,
+    pub goal: String,
+    #[serde(default)]
+    pub sources: Vec<CourseSourceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_mode: Option<CourseMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_facility_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EchoSceneContext {
+    pub scene: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub course: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseStepSpec {
+    pub id: String,
+    pub label: String,
+    pub facility: String,
+    pub building_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lecture_topic_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub professor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bay_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npc_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npc_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_ids: Vec<String>,
+    pub action_kind: String,
+    pub target_id: String,
+    pub cta_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoursePlanResponse {
+    pub course_id: String,
+    pub building_route_ids: Vec<String>,
+    pub steps: Vec<CourseStepSpec>,
+}
+
+pub const BRAIN_WRITEBACK_KEY_PREFIX: &str = "lorecourse:brain:";
+pub const CHRON_WRITEBACK_KEY_PREFIX: &str = "lorecourse:chron:";
+
+/// Deterministic L-Brain idempotency key: `Program + Concept`.
+pub fn format_brain_writeback_key(program_id: &str, concept: &str) -> String {
+    format!(
+        "{BRAIN_WRITEBACK_KEY_PREFIX}{}::{}",
+        program_id.trim().to_lowercase(),
+        concept.trim().to_lowercase()
+    )
+}
+
+/// Deterministic L-Chron idempotency key: `Program + Date (YYYY-MM-DD)`.
+pub fn format_chron_writeback_key(program_id: &str, date_iso: &str) -> String {
+    let day: String = date_iso.trim().chars().take(10).collect();
+    format!(
+        "{CHRON_WRITEBACK_KEY_PREFIX}{}::{day}",
+        program_id.trim().to_lowercase()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writeback_keys_are_deterministic_and_idempotent() {
+        assert_eq!(
+            format_brain_writeback_key("Physical-AI", "  PID Damping "),
+            "lorecourse:brain:physical-ai::pid damping"
+        );
+        assert_eq!(
+            format_chron_writeback_key("KubeRay", "2026-12-30T08:15:00Z"),
+            "lorecourse:chron:kuberay::2026-12-30"
+        );
+    }
+
+    #[test]
+    fn lesson_v2_and_echo_context_roundtrip_camel_case() {
+        let lesson = LessonV2 {
+            id: "l-01".into(),
+            course_id: "kuberay".into(),
+            title: "RayCluster 控制迴圈".into(),
+            mode: CourseMode::Spiral,
+            move_primary: PedagogyMoveId::CausalSystemPuzzle,
+            move_fallback: PedagogyMoveId::StepwiseDerivation,
+            section_ids: vec!["sec-1".into()],
+            keyword_ids: vec!["kw-crd".into()],
+            prereqs: vec![],
+            facility_id: "dept-csie".into(),
+            status: LessonStatus::Ready,
+        };
+        let v = serde_json::to_value(&lesson).unwrap();
+        assert_eq!(v["movePrimary"], "causal-system-puzzle");
+        assert_eq!(v["facilityId"], "dept-csie");
+        let back: LessonV2 = serde_json::from_value(v).unwrap();
+        assert_eq!(back, lesson);
+
+        let ctx = EchoSceneContext {
+            scene: "lecture".into(),
+            facility: Some("digital-lecture-hall".into()),
+            course: Some("k8s-campaign".into()),
+            lesson: Some("doc-k8s-01".into()),
+            step: Some("k-lec".into()),
+            objective: Some("精讀控制平面".into()),
+            board: Some("kube-apiserver".into()),
+            error: None,
+        };
+        let cv = serde_json::to_value(&ctx).unwrap();
+        assert_eq!(cv["scene"], "lecture");
+        assert!(cv.get("error").is_none());
+    }
 
     #[test]
     fn leam_rejects_nan_and_out_of_range() {

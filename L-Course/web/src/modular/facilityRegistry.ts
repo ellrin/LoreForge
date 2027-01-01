@@ -425,3 +425,11 @@ export const COURSE_REQUIRED_TAGS: Record<string, FacilityTag[]> = {
   "psychology-core": ["psychology", "cognitive", "social", "theory"],
   "posthuman-philosophy": ["philosophy", "posthumanism", "existentialism", "debate"],
 };
+
+export {
+  CAMPUS_BUILDINGS,
+  CAMPUS_ROAD_GRAPH,
+  DEFAULT_CAMPUS_MAP,
+  canonicalCampusBuildingId,
+  findBuildingSpec,
+} from "./roadGraph";

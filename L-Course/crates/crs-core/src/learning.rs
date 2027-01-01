@@ -48,6 +48,16 @@ pub struct ConceptRecord {
     /// Handed to L-Brain's 待審 already.
     #[serde(default)]
     pub sent: bool,
+    /// Passed the lesson mastery check (`true` = eligible for L-Brain writeback).
+    /// Legacy records without this field default to `true` so existing courses keep working.
+    #[serde(default = "default_checked_true")]
+    pub check_passed: bool,
+    /// Queued for chapter-end batch confirmation because the lesson already sent 3 new cards.
+    #[serde(default)]
+    pub chapter_queued: bool,
+    /// Optional Program id for fixed-key `Program+Concept` deduplication.
+    #[serde(default)]
+    pub program_id: Option<String>,
     #[serde(default)]
     pub asked: u32,
     #[serde(default)]
@@ -55,6 +65,49 @@ pub struct ConceptRecord {
     /// A newer idea replaced it: kept as history, no longer asked.
     #[serde(default)]
     pub superseded_by: Option<String>,
+}
+
+fn default_checked_true() -> bool {
+    true
+}
+
+/// Canonical fixed key `Program+Concept` used for idempotent L-Brain card binding.
+/// Synced with frozen M0 contract `schema::format_brain_writeback_key`.
+pub fn program_concept_key(program_id: &str, term: &str) -> String {
+    let norm_term = term
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::schema::format_brain_writeback_key(program_id, &norm_term)
+}
+
+/// Maximum new pending cards sent to L-Brain per lesson; excess concepts wait for chapter-end batch.
+pub const MAX_PENDING_CARDS_PER_LESSON: usize = 3;
+
+/// Partition newly checked concepts into `(send_now, defer_to_chapter_batch)`.
+/// Concepts that did NOT pass the mastery check are excluded from both lists.
+pub fn partition_lesson_brain_cards(
+    concepts: &[ConceptRecord],
+    max_immediate: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut send_now = Vec::new();
+    let mut defer_batch = Vec::new();
+    for c in concepts {
+        if !c.check_passed || c.sent || c.card_id.is_some() || c.superseded_by.is_some() {
+            continue;
+        }
+        if send_now.iter().any(|t: &String| same_term(t, &c.card.term))
+            || defer_batch.iter().any(|t: &String| same_term(t, &c.card.term))
+        {
+            continue;
+        }
+        if send_now.len() < max_immediate {
+            send_now.push(c.card.term.clone());
+        } else {
+            defer_batch.push(c.card.term.clone());
+        }
+    }
+    (send_now, defer_batch)
 }
 
 impl ConceptRecord {
@@ -132,6 +185,9 @@ impl CourseLearning {
                 learned_on: today,
                 card_id: None,
                 sent: false,
+                check_passed: true,
+                chapter_queued: false,
+                program_id: None,
                 asked: 0,
                 first_check_on: None,
                 superseded_by: None,
@@ -259,5 +315,23 @@ mod tests {
         assert_eq!(streak(&[d("2026-12-20"), d("2026-12-21")], t), 2);
         assert_eq!(streak(&[d("2026-12-22"), d("2026-12-21"), d("2026-12-19")], t), 2);
         assert_eq!(streak(&[d("2026-12-19")], t), 0);
+    }
+
+    #[test]
+    fn program_concept_key_and_lesson_card_partition_prevent_brain_spam() {
+        assert_eq!(
+            program_concept_key("Prog-KubeRay", "  Ray   Autoscaler "),
+            "lorecourse:brain:prog-kuberay::ray autoscaler"
+        );
+        let mut l = CourseLearning::default();
+        for i in 1..=5 {
+            l.learn(card(&format!("Concept-{i}")), d("2026-12-30"));
+        }
+        // Mark Concept-2 as NOT checked yet: must be skipped entirely.
+        l.concepts[1].check_passed = false;
+        let (send_now, defer_batch) =
+            partition_lesson_brain_cards(&l.concepts, MAX_PENDING_CARDS_PER_LESSON);
+        assert_eq!(send_now, vec!["Concept-1", "Concept-3", "Concept-4"]);
+        assert_eq!(defer_batch, vec!["Concept-5"]);
     }
 }

@@ -81,7 +81,7 @@ function mulberry32(seed: number) {
   };
 }
 
-export function createCampusHorizon(options: { originOffset?: [number, number]; radiusScale?: number } = {}) {
+export function createCampusHorizon(options: { originOffset?: [number, number]; radiusScale?: number; campus?: boolean } = {}) {
   const group = new THREE.Group();
   const [x, z] = options.originOffset ?? [0, 0];
   group.position.set(x, 0, z);
@@ -108,7 +108,59 @@ void main() {
 
   const finishes = [0, 1, 2, 3].map(() => new THREE.MeshBasicMaterial());
   const [near, middle, far, coping] = finishes;
-  for (const layer of [0, 1, 2]) {
+  if (options.campus) {
+    // Campus skyline: varied futurist silhouettes (drums, tapered hex spires, slender needles, stepped
+    // slabs) with ring/halo coping — no repeated glass box + green-strip tower clones.
+    const unit = new THREE.BoxGeometry(1, 1, 1).translate(0, .5, 0);
+    const drum = new THREE.CylinderGeometry(1, 1, 1, 28).translate(0, .5, 0);
+    const spire = new THREE.CylinderGeometry(.55, 1, 1, 6).translate(0, .5, 0);
+    const needle = new THREE.CylinderGeometry(.08, 1, 1, 12).translate(0, .5, 0);
+    const halo = new THREE.TorusGeometry(1, .035, 6, 40).rotateX(Math.PI / 2);
+    const lists = new Map<string, { geo: THREE.BufferGeometry; mat: THREE.Material; m: THREE.Matrix4[] }>();
+    const put = (key: string, geo: THREE.BufferGeometry, mat: THREE.Material, m: THREE.Matrix4) => {
+      let l = lists.get(key);
+      if (!l) lists.set(key, l = { geo, mat, m: [] });
+      l.m.push(m);
+    };
+    const tm = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0) =>
+      new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(sx, sy, sz));
+    const scale = options.radiusScale ?? 1;
+    for (const layer of [0, 1, 2]) {
+      const body = [near, middle, far][layer];
+      const count = [22, 34, 46][layer];
+      for (let i = 0; i < count; i++) {
+        const angle = (i + .4 * random()) * tau / count;
+        const r = ([58, 88, 118][layer] + random() * 10) * scale;
+        const cx = Math.cos(angle) * r, cz = Math.sin(angle) * r;
+        const h = (14 + random() ** 1.4 * [30, 55, 80][layer]);
+        const kind = Math.floor(random() * 4);
+        const w = 7 + random() * 7;
+        if (kind === 0) {
+          put(`drum${layer}`, drum, body, tm(cx, -1, cz, w * .6, h, w * .6));
+          put("halo", halo, coping, tm(cx, h - 1, cz, w * .66, 1, w * .66));
+          put("halo", halo, coping, tm(cx, h * .62, cz, w * .64, 1, w * .64));
+        } else if (kind === 1) {
+          put(`spire${layer}`, spire, body, tm(cx, -1, cz, w * .62, h * 1.15, w * .62, angle));
+          put("halo", halo, coping, tm(cx, h * 1.15 - 1.4, cz, w * .38, 1, w * .38));
+        } else if (kind === 2) {
+          put(`needle${layer}`, needle, body, tm(cx, -1, cz, w * .42, h * 1.35, w * .42));
+          put(`drum${layer}`, drum, body, tm(cx, -1, cz, w * .7, h * .22, w * .7));
+          put("halo", halo, coping, tm(cx, h * .22, cz, w * .74, 1, w * .74));
+        } else {
+          // stepped slab pair
+          put(`slab${layer}`, unit, body, tm(cx, -1, cz, w, h, w * .55, angle));
+          put(`slab${layer}`, unit, body, tm(cx, -1, cz, w * .62, h * 1.32, w * .38, angle));
+          put("cap", unit, coping, tm(cx, h * 1.32 - 1, cz, w * .64, .5, w * .4, angle));
+        }
+      }
+    }
+    lists.forEach(({ geo, mat, m }) => {
+      const mesh = new THREE.InstancedMesh(geo, mat, m.length);
+      m.forEach((x, i) => mesh.setMatrixAt(i, x));
+      group.add(mesh);
+    });
+  }
+  for (const layer of options.campus ? [] : [0, 1, 2]) {
     const batch = new Assembly();
     const count = [18, 35, 50][layer];
     for (let i = 0; i < count; i++) {
@@ -149,16 +201,23 @@ void main() {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(segments, 3));
   city.add(new THREE.LineSegments(geometry, wire));
-  const fog = new THREE.Fog(0, 35, 205);
+  const scale = options.radiusScale ?? 1;
+  const fog = new THREE.Fog(0, 35 * scale, 205 * scale);
   group.addEventListener("added", () => {
     if (group.parent instanceof THREE.Scene) group.parent.fog = fog;
   });
   function applyTheme(dark: boolean) {
     const { url, haze } = skyOf(dark);
     const mist = activeLook().weather === "mist" || activeLook().weather === "snow";
-    fog.color.setHex(haze);
-    fog.near = mist ? 16 : 34;
-    fog.far = mist ? 110 : 190;
+    // Campus street: porcelain/mint daylight haze; deep violet cyberpunk night haze.
+    fog.color.setHex(options.campus ? (dark ? 0x1b1640 : 0xc7e3f3) : haze);
+    fog.near = (mist ? 16 : 38) * scale;
+    fog.far = (mist ? 110 : 195) * scale;
+    // Campus boulevards: keep the whole 168m grid crisp from the overview; haze only the skyline.
+    if (options.campus && !mist) {
+      fog.near = dark ? 150 : 200;
+      fog.far = dark ? 560 : 760;
+    }
     heaven.uniforms.haze.value.copy(fog.color);
     heaven.uniforms.level.value = dark ? 1.5 : 1;
     if (url !== skyUrl) {
@@ -178,6 +237,19 @@ void main() {
     }
     coping.color.setHex(dark ? 0x16222e : 0xd3e0e8);
     wire.color.setHex(dark ? 0xa4d9e7 : 0x537797);
+    if (options.campus) {
+      // Night skyline in the purple · blue · gold neon triad with hot neon halo coping; day: soft pearl
+      // silhouettes (no window texture) with mint halos, so the halls own the foreground.
+      for (const mat of [near, middle, far]) {
+        if (!dark) { mat.map = null; mat.needsUpdate = true; }
+      }
+      near.color.setHex(dark ? 0xc4a8ff : 0xe6f0f3);
+      middle.color.setHex(dark ? 0x9fdcff : 0xd9e7ee);
+      far.color.setHex(dark ? 0xffd98a : 0xcfe0e9);
+      coping.color.setHex(dark ? 0xc084fc : 0x8fe3d2);
+      if (dark) coping.color.multiplyScalar(1.25);
+      wire.color.setHex(dark ? 0xc084fc : 0x8fd9c8);
+    }
   }
   applyTheme(true);
   function dispose() {
@@ -403,6 +475,9 @@ export class GuidancePulseRibbon extends THREE.Group {
   ping() {
     this.epoch = performance.now() / 1000;
     this.start.set(Infinity, Infinity);
+  }
+  setColor(color: THREE.ColorRepresentation) {
+    this.mat.color.set(color);
   }
   update(player: Point, destination: Point | undefined, route: (a: Point, b: Point) => Point[],
     time: number, height: (p: Point) => number = () => 0) {

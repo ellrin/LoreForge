@@ -966,7 +966,13 @@ export class DataCenterScene {
     this.yaw += (held("ArrowLeft") - held("ArrowRight")) * dt * 2.1;
     this.pitch = clamp(this.pitch + (held("ArrowUp") - held("ArrowDown")) * dt * 1.2, .13, 1.18);
     const direction = point(held("KeyD") - held("KeyA"), held("KeyS") - held("KeyW"));
-    const step = (held("ShiftLeft") || held("ShiftRight") ? 14 : 9.8) * dt;
+    let mult = 2.8;
+    try {
+      const raw = localStorage.getItem("lcourse.walkSpeed.v1") ?? localStorage.getItem("lcourse.walkSpeed");
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 1 && n <= 4) mult = n;
+    } catch { /* ignore */ }
+    const step = (held("ShiftLeft") || held("ShiftRight") ? 14 : 9.8) * mult * dt;
     const player = this.player;
     if (!direction.lengthSq()) return player.advance(step) > .001;
     player.path = [];
@@ -1000,7 +1006,7 @@ export class DataCenterScene {
     if (gap > .035 && (!echo.path.length || echo.path.at(-1)!.distanceTo(shoulder) > .16)) {
       echo.path = this.path(echo.pos, shoulder, false);
     }
-    const following = echo.advance(Math.min(18 * dt, gap * (1 - Math.exp(-10 * dt)))) > .005;
+    const following = echo.advance(Math.min(44 * dt, gap * (1 - Math.exp(-13 * dt)))) > .005;
     if (!following || gap < 1.55) echo.facing = player.facing;
     echo.pose(dt, following, this.height(echo.pos));
     for (const actor of this.residents.values()) {
@@ -1282,6 +1288,7 @@ export class DataCenterScene {
     release(this.scene);
     this.stage.dispose();
     this.environment.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

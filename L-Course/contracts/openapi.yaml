@@ -175,3 +175,21 @@ paths:
   /api/scholars/{id}/chat/stream:
     get:
       summary: "The same reply as SSE"
+  /api/campus/map:
+    get:
+      summary: "Frozen 6x4 24-building NTU-mapped CampusMap with embedded 58-edge RoadGraph"
+  /api/campus/roads:
+    get:
+      summary: "Campus RoadGraph (35 intersections, 58 segments) with optional active course lighting"
+  /api/courses/{id}/steps:
+    get:
+      summary: "Backend-owned canonical course progression steps and campus building route"
+  /api/courses/v2/skeleton:
+    post:
+      summary: "Phase 1 layered Program -> Course -> Chapter -> Section -> Keyword -> LessonV2 skeleton generation from CourseRequest"
+  /api/courses/v2/window:
+    post:
+      summary: "Phase 2 sliding-window (1-3 / k+2) LessonV2 content generation queue"
+  /api/echo/context:
+    post:
+      summary: "Report full-scene EchoSceneContext and optional inline ask fallback"

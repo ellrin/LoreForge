@@ -490,6 +490,283 @@ pub fn open_kb_space(kb_dir: &Path, member: &str) -> Result<KnowledgeBase, Strin
     KnowledgeBase::open(spaces, member, KbOptions::default()).map_err(|e| format!("開啟 KnowledgeBase 失敗: {e}"))
 }
 
+// ── M3-A Anti-Spam Fixed-Key Writebacks (L-Brain Program+Concept & L-Chron Program+Date) ──
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainWritebackReport {
+    pub created_or_pending: Vec<String>,
+    pub updated_familiarity: Vec<String>,
+    pub deferred_to_chapter: Vec<String>,
+    pub skipped_unchecked: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConceptWritebackInput {
+    pub term: String,
+    pub summary: String,
+    pub check_passed: bool,
+    pub remembered: bool,
+}
+
+/// Idempotent L-Brain writeback with fixed key `Program+Concept`:
+/// - Unchecked concepts (`check_passed == false`) are NEVER written.
+/// - Existing cards matching `external { app: "lorecourse", key: program_concept_key }` or same title
+///   ONLY update familiarity via `kb.recall(..., via: "lorecourse")` (zero duplicates!).
+/// - New concepts are capped at `max_new_per_lesson` (default 3); excess go to `deferred_to_chapter`.
+pub fn sync_program_concepts_to_brain(
+    kb: &mut KnowledgeBase,
+    space_id: &str,
+    program_id: &str,
+    domain: &str,
+    inputs: &[ConceptWritebackInput],
+    max_new_per_lesson: usize,
+) -> Result<BrainWritebackReport, String> {
+    use kb_core::{NodeFields, node::External};
+
+    let mut report = BrainWritebackReport {
+        created_or_pending: vec![],
+        updated_familiarity: vec![],
+        deferred_to_chapter: vec![],
+        skipped_unchecked: vec![],
+    };
+
+    let existing_summaries = kb
+        .list(&kb_core::Filter::default())
+        .map_err(|e| format!("讀取 L-Brain 卡片失敗: {e}"))?;
+    let mut existing_nodes: Vec<kb_core::Node> = existing_summaries
+        .iter()
+        .filter_map(|s| kb.node(&s.id).ok().map(|(_, n)| n))
+        .collect();
+
+    for item in inputs {
+        if item.term.trim().is_empty() {
+            continue;
+        }
+        if !item.check_passed {
+            report.skipped_unchecked.push(item.term.clone());
+            continue;
+        }
+        let fixed_key = crate::learning::program_concept_key(program_id, &item.term);
+        let found = existing_nodes.iter().find(|n| {
+            n.external
+                .iter()
+                .any(|e| e.app == "lorecourse" && e.key == fixed_key)
+                || crate::learning::same_term(&n.title, &item.term)
+        });
+
+        if let Some(node) = found {
+            let _ = record_brain_recall(kb, &node.id, item.remembered)?;
+            report.updated_familiarity.push(item.term.clone());
+            continue;
+        }
+
+        if report.created_or_pending.len() >= max_new_per_lesson {
+            report.deferred_to_chapter.push(item.term.clone());
+            continue;
+        }
+
+        let created = kb
+            .create(
+                space_id,
+                NodeFields {
+                    kind: Some("concept".into()),
+                    title: Some(item.term.clone()),
+                    summary: Some(item.summary.clone()),
+                    domains: Some(vec![domain.to_string()]),
+                    external: Some(vec![External {
+                        app: "lorecourse".into(),
+                        key: fixed_key,
+                    }]),
+                    ..Default::default()
+                },
+                Some("lorecourse"),
+            )
+            .map_err(|e| format!("建立 L-Brain 概念卡失敗: {e}"))?;
+        let _ = record_brain_recall(kb, &created.id, item.remembered)?;
+        existing_nodes.push(created);
+        report.created_or_pending.push(item.term.clone());
+    }
+
+    Ok(report)
+}
+
+/// Canonical fixed tag for L-Chron daily anti-spam aggregation synced with M0 contract:
+/// `lorecourse:chron:<program_id>::<YYYY-MM-DD>`.
+pub fn chron_program_day_tag(program_id: &str, date: NaiveDate) -> String {
+    crate::schema::format_chron_writeback_key(program_id, &date.to_string())
+}
+
+/// Idempotent L-Chron daily writeback with fixed key `Program+Date`:
+/// At most ONE entry per `(program_id, date)` — repeated lessons on the same day update
+/// and accumulate minutes & bullet details into that day's single entry instead of spamming!
+pub fn record_chron_daily_program_entry(
+    chron_root: &Path,
+    program_id: &str,
+    program_title: &str,
+    date: NaiveDate,
+    lesson_id: &str,
+    detail_line: &str,
+    minutes_spent: Option<f64>,
+) -> Result<(String, bool), String> {
+    let store = ChronStore::open(chron_root).map_err(|e| format!("開啟 L-Chron 失敗: {e}"))?;
+    let _lock = store.lock(2000).map_err(|e| format!("L-Chron 寫入鎖逾時: {e}"))?;
+
+    let project_id = match course_project(&store, program_id) {
+        Some(p) => p.id,
+        None => {
+            let pid = ids::new(ids::PROJECT);
+            let proj = ChronProject {
+                id: pid.clone(),
+                name: program_title.to_string(),
+                description: format!("L-Course 學程學習紀錄（{program_id}）"),
+                tags: vec!["l-course".into(), format!("domain:{program_id}")],
+                created: date,
+                archived: false,
+                order: 0,
+                anchors: vec![],
+                layout: None,
+                starter: None,
+                intake: None,
+            };
+            store
+                .put_project(&proj)
+                .map_err(|e| format!("建立 L-Chron 專案失敗: {e}"))?;
+            pid
+        }
+    };
+
+    let day_tag = chron_program_day_tag(program_id, date);
+    let ref_link = format!("lore-crs://program/{program_id}/lesson/{lesson_id}");
+    let existing = store
+        .entries(&project_id, date, date)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|e| e.date == date && e.tags.contains(&day_tag));
+
+    let added_mins = minutes_spent
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .map(|m| m.round().min(600.0))
+        .unwrap_or(0.0);
+
+    let (mut entry, updated_existing) = if let Some(mut prev) = existing {
+        if !prev.text.contains(detail_line) {
+            if !prev.text.is_empty() {
+                prev.text.push('\n');
+            }
+            prev.text.push_str(detail_line);
+        }
+        if !prev.refs.contains(&ref_link) {
+            prev.refs.push(ref_link);
+        }
+        if added_mins > 0.0 {
+            let cur = match prev.values.get("s_course_minutes") {
+                Some(ChronValue::Number(n)) => *n,
+                _ => 0.0,
+            };
+            prev.values.insert(
+                "s_course_minutes".into(),
+                ChronValue::Number((cur + added_mins).min(1440.0)),
+            );
+        }
+        (prev, true)
+    } else {
+        let mut values = BTreeMap::new();
+        if added_mins > 0.0 {
+            values.insert("s_course_minutes".into(), ChronValue::Number(added_mins));
+        }
+        (
+            ChronEntry {
+                id: ids::new(ids::ENTRY),
+                date,
+                time: Some(Local::now().time()),
+                text: detail_line.to_string(),
+                tags: vec!["l-course".into(), format!("program:{program_id}"), day_tag],
+                refs: vec![ref_link],
+                milestone: None,
+                values,
+                origin: ChronOrigin::App,
+            },
+            false,
+        )
+    };
+
+    entry.origin = ChronOrigin::App;
+    store
+        .put_entry(&project_id, &entry)
+        .map_err(|e| format!("寫入 L-Chron 每日彙整紀錄失敗: {e}"))?;
+    Ok((entry.id, updated_existing))
+}
+
+/// Record a milestone in L-Chron ONLY when a sub-course or whole Program finishes (idempotent by tag).
+pub fn record_chron_completion_milestone(
+    chron_root: &Path,
+    program_id: &str,
+    program_title: &str,
+    completion_key: &str,
+    milestone_title: &str,
+    date: NaiveDate,
+) -> Result<(String, bool), String> {
+    let store = ChronStore::open(chron_root).map_err(|e| format!("開啟 L-Chron 失敗: {e}"))?;
+    let _lock = store.lock(2000).map_err(|e| format!("L-Chron 寫入鎖逾時: {e}"))?;
+
+    let project_id = match course_project(&store, program_id) {
+        Some(p) => p.id,
+        None => {
+            let pid = ids::new(ids::PROJECT);
+            let proj = ChronProject {
+                id: pid.clone(),
+                name: program_title.to_string(),
+                description: format!("L-Course 學程學習紀錄（{program_id}）"),
+                tags: vec!["l-course".into(), format!("domain:{program_id}")],
+                created: date,
+                archived: false,
+                order: 0,
+                anchors: vec![],
+                layout: None,
+                starter: None,
+                intake: None,
+            };
+            store
+                .put_project(&proj)
+                .map_err(|e| format!("建立 L-Chron 專案失敗: {e}"))?;
+            pid
+        }
+    };
+
+    let tag = format!("complete:{completion_key}");
+    let mut milestones = store.milestones(&project_id).unwrap_or_default();
+    if let Some(existing) = milestones.iter().find(|m| m.tags.contains(&tag)) {
+        return Ok((existing.id.clone(), false));
+    }
+
+    let mid = ids::new(ids::MILESTONE);
+    let order = (milestones.len() as i64) + 1;
+    milestones.push(ChronMilestone {
+        id: mid.clone(),
+        parent: None,
+        title: milestone_title.to_string(),
+        tags: vec!["l-course".into(), format!("program:{program_id}"), tag],
+        start: Some(date),
+        created: date,
+        deadline: None,
+        weight: 1.0,
+        order,
+        done_at: Some(date),
+        progress: ChronProgress::Checklist {
+            items: vec![ChronCheckItem {
+                text: format!("完成 {milestone_title}"),
+                done: true,
+            }],
+        },
+    });
+    store
+        .put_milestones(&project_id, &milestones)
+        .map_err(|e| format!("寫入 L-Chron 完成里程碑失敗: {e}"))?;
+    Ok((mid, true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +891,96 @@ mod tests {
         .unwrap();
         assert!(!no_dl.has_deadline);
         assert!(no_dl.schedule.iter().all(|s| s.suggested_date.is_none()));
+    }
+
+    #[test]
+    fn brain_program_concept_writeback_is_idempotent_checked_only_and_capped_at_3() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("space.toml"),
+            "id = \"personal\"\nname = \"Personal\"\nkind = \"personal\"\nmembers = [\"ellrin\"]\n",
+        )
+        .unwrap();
+        let mut kb = open_kb_space(dir.path(), "ellrin").unwrap();
+
+        let batch = vec![
+            ConceptWritebackInput { term: "RayCluster".into(), summary: "叢集".into(), check_passed: true, remembered: true },
+            ConceptWritebackInput { term: "UncheckedTerm".into(), summary: "未測".into(), check_passed: false, remembered: true },
+            ConceptWritebackInput { term: "RayJob".into(), summary: "批次".into(), check_passed: true, remembered: true },
+            ConceptWritebackInput { term: "RayService".into(), summary: "推論".into(), check_passed: true, remembered: true },
+            ConceptWritebackInput { term: "FourthCard".into(), summary: "第四張".into(), check_passed: true, remembered: true },
+        ];
+        let r1 = sync_program_concepts_to_brain(&mut kb, "personal", "prog-kuberay", "kuberay", &batch, 3).unwrap();
+        assert_eq!(r1.created_or_pending, vec!["RayCluster", "RayJob", "RayService"]);
+        assert_eq!(r1.deferred_to_chapter, vec!["FourthCard"]);
+        assert_eq!(r1.skipped_unchecked, vec!["UncheckedTerm"]);
+
+        // Re-running with the same concepts MUST NOT create duplicates — only updates familiarity!
+        let r2 = sync_program_concepts_to_brain(&mut kb, "personal", "prog-kuberay", "kuberay", &batch[..3], 3).unwrap();
+        assert!(r2.created_or_pending.is_empty());
+        assert_eq!(r2.updated_familiarity, vec!["RayCluster", "RayJob"]);
+        assert_eq!(kb.list(&kb_core::Filter::default()).unwrap().len(), 3, "zero duplicate cards created");
+    }
+
+    #[test]
+    fn chron_daily_program_entry_aggregates_per_day_and_milestones_only_on_completion() {
+        let dir = TempDir::new().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+        let (id1, updated1) = record_chron_daily_program_entry(
+            dir.path(),
+            "prog-physical-ai",
+            "Physical AI 具身智慧",
+            day,
+            "pai-c1-l1",
+            "完成 SE(3) 正運動學",
+            Some(20.0),
+        )
+        .unwrap();
+        assert!(!updated1);
+
+        let (id2, updated2) = record_chron_daily_program_entry(
+            dir.path(),
+            "prog-physical-ai",
+            "Physical AI 具身智慧",
+            day,
+            "pai-c1-l2",
+            "完成 PID 阻尼調參",
+            Some(25.0),
+        )
+        .unwrap();
+        assert!(updated2);
+        assert_eq!(id1, id2, "same Program+Date must reuse the single daily entry");
+
+        let store = ChronStore::open(dir.path()).unwrap();
+        let proj = course_project(&store, "prog-physical-ai").unwrap();
+        let entries = store.entries(&proj.id, day, day).unwrap();
+        assert_eq!(entries.len(), 1, "anti-spam: strictly 1 entry per Program per Date");
+        assert!(entries[0].text.contains("完成 SE(3) 正運動學"));
+        assert!(entries[0].text.contains("完成 PID 阻尼調參"));
+        assert_eq!(entries[0].values.get("s_course_minutes"), Some(&ChronValue::Number(45.0)));
+        assert!(store.milestones(&proj.id).unwrap().is_empty(), "lesson completion does not spam milestones");
+
+        // Sub-course completion creates exactly 1 idempotent milestone
+        let (m1, created1) = record_chron_completion_milestone(
+            dir.path(),
+            "prog-physical-ai",
+            "Physical AI 具身智慧",
+            "course:pai-c1-kinematics-control",
+            "完成子課一：機器人運動學、動力學與閉迴路控制",
+            day,
+        )
+        .unwrap();
+        let (m2, created2) = record_chron_completion_milestone(
+            dir.path(),
+            "prog-physical-ai",
+            "Physical AI 具身智慧",
+            "course:pai-c1-kinematics-control",
+            "完成子課一：機器人運動學、動力學與閉迴路控制",
+            day,
+        )
+        .unwrap();
+        assert!(created1 && !created2 && m1 == m2);
+        assert_eq!(store.milestones(&proj.id).unwrap().len(), 1);
     }
 }

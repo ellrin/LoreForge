@@ -44,3 +44,39 @@ export async function invokeEcho(opts: { function?: string; prompt?: string; lau
   const res = await fn({ launch: true, ...opts });
   return Boolean(res?.ok);
 }
+
+/** Phase 1 unified CourseRequest -> hierarchical skeleton & coverage report. */
+export function requestCurriculumV2(req: {
+  topic: string;
+  goal: string;
+  sources?: Array<{ kind: string; title?: string; text?: string; uri?: string; paperSha256?: string }>;
+  preferredMode?: "spiral" | "textbook";
+}) {
+  return api<{ program: unknown; contractProgram: unknown; coverage: unknown; report: { passed: boolean } }>(
+    "/api/curriculum/v2/request",
+    "POST",
+    req,
+  );
+}
+
+/** Phase 2 sliding window: approve skeleton (pre-generates lessons 1–3). */
+export function approveCurriculumV2(program: unknown, immediate = false) {
+  return api<{ ok: boolean; programId: string; queued: string[] }>(
+    "/api/curriculum/v2/approve",
+    "POST",
+    { program, immediate },
+  );
+}
+
+/** Phase 2 sliding window: complete lesson k (expands window to k+2 & runs idempotent writeback). */
+export function completeLessonV2(
+  programId: string,
+  lessonId: string,
+  opts: { minutes?: number; checkedTerms?: string[]; immediate?: boolean } = {},
+) {
+  return api<{ ok: boolean; queuedNext: string[]; chronUpdatedExisting: boolean; milestonesCreated: string[] }>(
+    `/api/curriculum/v2/${encodeURIComponent(programId)}/complete/${encodeURIComponent(lessonId)}`,
+    "POST",
+    opts,
+  );
+}

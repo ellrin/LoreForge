@@ -20,7 +20,7 @@ const until = async (what, ok, tries = 60, wait = 250) => {
 try {
   // a smaller window: the room is drawn without a graphics card here
   await page.setViewportSize({ width: 1080, height: 675 });
-  await page.goto(url, { waitUntil: "networkidle" });
+  await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => Boolean(window.__MODULAR_WORLD__));
   // no model here: Echo cannot judge, so the learner ticks what was said
   await page.route("**/api/teachback", (r) => r.fulfill({ status: 503, json: { error: "沒有可用的模型" } }));

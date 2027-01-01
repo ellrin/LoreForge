@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { loadCast, type Cast } from "../arrival/cast";
+import { loadCast, type Cast, type Look } from "../arrival/cast";
+import { loadSavedAppearance, type CharacterAppearance } from "./character";
 import { Assembly, createCampusHorizon, release } from "./CampusAtmosphere";
 import { outfits, Walker } from "./DataCenterScene";
 import { activeLook } from "./look";
@@ -50,6 +51,8 @@ export class StudyScene {
   private readonly drift = new THREE.Vector2();
   private cast?: Cast;
   private outfit = "academy-cadet";
+  private customAppearance: CharacterAppearance | null = loadSavedAppearance();
+  private walkSpeedMultiplier = 2.8;
   private raf = 0;
   private disposed = false;
   paused = false;
@@ -86,6 +89,14 @@ export class StudyScene {
     };
     renderer.domElement.addEventListener("click", (e) => { const id = spotAt(e as PointerEvent); if (id) onPick(id); }, { signal });
     renderer.domElement.addEventListener("pointermove", (e) => { renderer.domElement.style.cursor = spotAt(e) ? "pointer" : ""; }, { signal });
+    window.addEventListener("lcourse-appearance", (e) => {
+      const next = (e as CustomEvent<CharacterAppearance | null>).detail;
+      if (next && typeof next === "object") this.applyAppearance(next);
+    }, { signal });
+    window.addEventListener("lcourse-walk-speed", (e) => {
+      const mult = (e as CustomEvent<number>).detail;
+      if (typeof mult === "number") this.setWalkSpeedMultiplier(mult);
+    }, { signal });
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       host.addEventListener("pointermove", (e) => this.look.set(e.clientX / innerWidth - .5, e.clientY / innerHeight - .5), { signal });
     }
@@ -257,7 +268,30 @@ export class StudyScene {
 
   wear(outfitId: string) {
     this.outfit = outfitId;
-    if (this.cast) this.player.dress(this.cast, outfits[outfitId] ?? outfits["academy-cadet"]);
+    if (this.cast) {
+      const look: Look = this.customAppearance
+        ? ({ ...this.customAppearance } as unknown as Look)
+        : (outfits[outfitId] ?? outfits["academy-cadet"]);
+      this.player.dress(this.cast, look);
+    }
+  }
+
+  applyAppearance(appearance: CharacterAppearance | null) {
+    this.customAppearance = appearance;
+    if (this.cast) {
+      const look: Look = appearance
+        ? ({ ...appearance } as unknown as Look)
+        : (outfits[this.outfit] ?? outfits["academy-cadet"]);
+      this.player.dress(this.cast, look);
+    }
+  }
+
+  setWalkSpeedMultiplier(mult: number) {
+    this.walkSpeedMultiplier = THREE.MathUtils.clamp(Number.isFinite(mult) ? mult : 2.8, 1.0, 4.0);
+  }
+
+  getWalkSpeedMultiplier() {
+    return this.walkSpeedMultiplier;
   }
 
   applyTheme(dark: boolean) {
@@ -311,6 +345,7 @@ export class StudyScene {
     release(this.scene);
     this.stage.dispose();
     this.environment.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

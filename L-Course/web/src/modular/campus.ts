@@ -16,6 +16,8 @@ export interface Campus {
   missions: DataCenterStageMission[];
   /** Lessons shown until the packs have loaded. */
   lessons: DocSeminarLesson[];
+  /** Optional supplemental v2 seminars provided by the active pack's campus.json (e.g. private/LoreCourse/packs). */
+  docSeminars?: DocSeminarLesson[];
   buildings: Record<string, BuildingStageContent>;
   dialogues: Record<string, NpcDialogueScenario>;
   manual: Record<string, ManualEntry[]>;

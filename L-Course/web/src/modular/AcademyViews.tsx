@@ -41,6 +41,7 @@ interface HomeViewProps {
   nextStep: string | null;
   onContinue: () => void;
   onOpenReview?: () => void;
+  onOpenSettings?: () => void;
   onToggleTheme: () => void;
 }
 
@@ -54,18 +55,12 @@ export function HomeView({
   nextStep,
   onContinue,
   onOpenReview,
+  onOpenSettings,
   onToggleTheme,
 }: HomeViewProps) {
-  const cyan = darkMode ? "#5DDEFA" : "#1764B2";
-  const warm = darkMode ? "#F2BE78" : "#B87538";
-  const line = darkMode ? "#2E4459" : "#AEBECE";
-  const fillTop = darkMode ? "#1E3042" : "#F3F6FA";
-  const fillLeft = darkMode ? "#152332" : "#DCE5EF";
-  const fillRight = darkMode ? "#0F1A26" : "#C5D2E0";
-
   return (
     <main className="academy-screen home-screen">
-      {/* Right-aligned Lore Architectural Academy Elevation Blueprint (2/3 futuristic linework + 1/3 warm atrium glow, ZERO decorative text!) */}
+      {/* Unified 20-Theme Architectural Academy Elevation Blueprint — 100% CSS theme tokens, zero split light/dark seam */}
       <svg
         className="home-blueprint-art"
         viewBox="0 0 1440 900"
@@ -73,29 +68,28 @@ export function HomeView({
         aria-hidden="true"
       >
         <defs>
-          <radialGradient id="home-cyan-glow" cx="72%" cy="46%" r="42%">
-            <stop offset="0%" stopColor={cyan} stopOpacity={darkMode ? "0.14" : "0.09"} />
-            <stop offset="100%" stopColor={cyan} stopOpacity="0" />
+          <radialGradient id="home-accent-glow" cx="72%" cy="46%" r="48%">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity={darkMode ? "0.14" : "0.12"} />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
           </radialGradient>
-          <radialGradient id="home-warm-glow" cx="62%" cy="62%" r="28%">
-            <stop offset="0%" stopColor={warm} stopOpacity={darkMode ? "0.14" : "0.08"} />
-            <stop offset="100%" stopColor={warm} stopOpacity="0" />
+          <radialGradient id="home-accent2-glow" cx="54%" cy="68%" r="40%">
+            <stop offset="0%" stopColor="var(--accent-2)" stopOpacity={darkMode ? "0.12" : "0.10"} />
+            <stop offset="100%" stopColor="var(--accent-2)" stopOpacity="0" />
           </radialGradient>
-          <linearGradient id="home-left-fade" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="var(--bg)" stopOpacity="1" />
-            <stop offset="44%" stopColor="var(--bg)" stopOpacity="0.92" />
-            <stop offset="64%" stopColor="var(--bg)" stopOpacity="0.12" />
-            <stop offset="100%" stopColor="var(--bg)" stopOpacity="0" />
-          </linearGradient>
+          <radialGradient id="home-accent3-glow" cx="22%" cy="28%" r="36%">
+            <stop offset="0%" stopColor="var(--accent-3)" stopOpacity={darkMode ? "0.08" : "0.09"} />
+            <stop offset="100%" stopColor="var(--accent-3)" stopOpacity="0" />
+          </radialGradient>
         </defs>
 
-        <rect width="1440" height="900" fill="url(#home-cyan-glow)" />
-        <rect width="1440" height="900" fill="url(#home-warm-glow)" />
+        <rect width="1440" height="900" fill="url(#home-accent3-glow)" />
+        <rect width="1440" height="900" fill="url(#home-accent-glow)" />
+        <rect width="1440" height="900" fill="url(#home-accent2-glow)" />
 
-        {/* Isometric Campus Promenade Architectural Grid on right half */}
-        <g transform="translate(990, 485)" fill="none" strokeLinecap="round" strokeLinejoin="round">
+        {/* Isometric Campus Promenade Architectural Elevation — derived exclusively from LoreForge theme tokens */}
+        <g transform="translate(1010, 485)" fill="none" strokeLinecap="round" strokeLinejoin="round">
           {/* Subtle architectural ground datum grid */}
-          <g stroke={line} strokeWidth="0.8" opacity={darkMode ? "0.26" : "0.32"}>
+          <g stroke="var(--line-strong)" strokeWidth="0.9" opacity={darkMode ? "0.34" : "0.42"}>
             {[-200, -100, 0, 100, 200].map((v) => (
               <g key={v}>
                 <line x1={v - 250} y1={v * 0.52 + 130} x2={v + 250} y2={v * 0.52 - 130} />
@@ -105,66 +99,68 @@ export function HomeView({
           </g>
 
           {/* Subtle arterial optical pathways linking the 4 halls */}
-          <path d="M 0,22 C -65,12 -115,-22 -148,-48" stroke={cyan} strokeWidth="1.5" opacity="0.62" />
-          <path d="M 0,22 C 0,-42 0,-84 0,-118" stroke={cyan} strokeWidth="1.5" opacity="0.58" />
-          <path d="M 0,22 C 65,12 115,-18 156,-42" stroke={warm} strokeWidth="1.5" opacity="0.62" />
-          <path d="M 0,22 C -68,54 -112,72 -146,84" stroke={warm} strokeWidth="1.4" opacity="0.62" />
+          <path d="M 0,22 C -65,12 -115,-22 -148,-48" stroke="var(--accent-text)" strokeWidth="1.6" opacity="0.65" />
+          <path d="M 0,22 C 0,-42 0,-84 0,-118" stroke="var(--accent-text)" strokeWidth="1.6" opacity="0.62" />
+          <path d="M 0,22 C 65,12 115,-18 156,-42" stroke="var(--accent-2-text)" strokeWidth="1.6" opacity="0.65" />
+          <path d="M 0,22 C -68,54 -112,72 -146,84" stroke="var(--accent-3-text)" strokeWidth="1.5" opacity="0.65" />
 
           {/* Single clean architectural plaza ring */}
-          <ellipse cx="0" cy="22" rx="58" ry="29" fill={fillRight} fillOpacity="0.38" stroke={cyan} strokeWidth="1.3" opacity="0.62" />
+          <ellipse cx="0" cy="22" rx="58" ry="29" fill="var(--panel)" fillOpacity="0.58" stroke="var(--accent-text)" strokeWidth="1.3" opacity="0.72" />
 
           {/* North: Dual-Blackboard Lecture Hall Pavilion */}
           <g transform="translate(0, -138)">
-            <polygon points="-78,12 0,52 78,12 0,-28" fill={fillTop} stroke={line} strokeWidth="1.2" />
-            <polygon points="-78,12 0,52 0,18 -78,-22" fill={fillLeft} stroke={line} strokeWidth="1" />
-            <polygon points="0,52 78,12 78,-22 0,18" fill={fillRight} stroke={line} strokeWidth="1" />
-            <polygon points="-78,-22 0,18 78,-22 0,-62" fill={fillTop} stroke={cyan} strokeWidth="1.4" opacity="0.92" />
-            {/* Dual-Blackboard subtle roof truss */}
-            <line x1="-54" y1="-22" x2="54" y2="-22" stroke={cyan} strokeWidth="1.1" opacity="0.75" />
-            <line x1="0" y1="-62" x2="0" y2="18" stroke={line} strokeWidth="1" opacity="0.65" />
+            <polygon points="-78,12 0,52 78,12 0,-28" fill="var(--surface)" stroke="var(--line-strong)" strokeWidth="1.2" />
+            <polygon points="-78,12 0,52 0,18 -78,-22" fill="var(--panel)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="0,52 78,12 78,-22 0,18" fill="var(--bg)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="-78,-22 0,18 78,-22 0,-62" fill="var(--surface)" stroke="var(--accent-text)" strokeWidth="1.4" opacity="0.94" />
+            <line x1="-54" y1="-22" x2="54" y2="-22" stroke="var(--accent-text)" strokeWidth="1.1" opacity="0.78" />
+            <line x1="0" y1="-62" x2="0" y2="18" stroke="var(--line-strong)" strokeWidth="1" opacity="0.7" />
           </g>
 
           {/* West: Supercompute Data Center Rack Tower */}
           <g transform="translate(-168, -56)">
-            <polygon points="-66,10 0,44 66,10 0,-24" fill={fillTop} stroke={line} strokeWidth="1.2" />
-            <polygon points="-66,10 0,44 0,-26 -66,-60" fill={fillLeft} stroke={line} strokeWidth="1" />
-            <polygon points="0,44 66,10 66,-60 0,-26" fill={fillRight} stroke={line} strokeWidth="1" />
-            <polygon points="-66,-60 0,-26 66,-60 0,-94" fill={fillTop} stroke={cyan} strokeWidth="1.4" />
-            {/* Server rack louver lines */}
-            <line x1="-48" y1="-34" x2="-14" y2="-16" stroke={cyan} strokeWidth="1.3" opacity="0.82" />
-            <line x1="-48" y1="-22" x2="-14" y2="-4" stroke={cyan} strokeWidth="1.3" opacity="0.65" />
-            <line x1="-48" y1="-10" x2="-14" y2="8" stroke={cyan} strokeWidth="1.3" opacity="0.5" />
+            <polygon points="-66,10 0,44 66,10 0,-24" fill="var(--surface)" stroke="var(--line-strong)" strokeWidth="1.2" />
+            <polygon points="-66,10 0,44 0,-26 -66,-60" fill="var(--panel)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="0,44 66,10 66,-60 0,-26" fill="var(--bg)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="-66,-60 0,-26 66,-60 0,-94" fill="var(--surface)" stroke="var(--accent-text)" strokeWidth="1.4" />
+            <line x1="-48" y1="-34" x2="-14" y2="-16" stroke="var(--accent-text)" strokeWidth="1.3" opacity="0.82" />
+            <line x1="-48" y1="-22" x2="-14" y2="-4" stroke="var(--accent-text)" strokeWidth="1.3" opacity="0.65" />
+            <line x1="-48" y1="-10" x2="-14" y2="8" stroke="var(--accent-text)" strokeWidth="1.3" opacity="0.5" />
           </g>
 
           {/* East: Robotics Full-Stack Foundry Portal Gantry */}
           <g transform="translate(170, -48)">
-            <polygon points="-68,12 0,46 68,12 0,-22" fill={fillTop} stroke={line} strokeWidth="1.2" />
-            <polygon points="-68,12 0,46 0,-18 -68,-52" fill={fillLeft} stroke={line} strokeWidth="1" />
-            <polygon points="0,46 68,12 68,-52 0,-18" fill={fillRight} stroke={line} strokeWidth="1" />
-            <polygon points="-68,-52 0,-18 68,-52 0,-86" fill={fillTop} stroke={warm} strokeWidth="1.4" />
-            <line x1="-38" y1="-67" x2="30" y2="-33" stroke={warm} strokeWidth="1.4" opacity="0.82" />
-            <line x1="-14" y1="-79" x2="54" y2="-45" stroke={warm} strokeWidth="1.1" opacity="0.62" />
+            <polygon points="-68,12 0,46 68,12 0,-22" fill="var(--surface)" stroke="var(--line-strong)" strokeWidth="1.2" />
+            <polygon points="-68,12 0,46 0,-18 -68,-52" fill="var(--panel)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="0,46 68,12 68,-52 0,-18" fill="var(--bg)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="-68,-52 0,-18 68,-52 0,-86" fill="var(--surface)" stroke="var(--accent-2-text)" strokeWidth="1.4" />
+            <line x1="-38" y1="-67" x2="30" y2="-33" stroke="var(--accent-2-text)" strokeWidth="1.4" opacity="0.82" />
+            <line x1="-14" y1="-79" x2="54" y2="-45" stroke="var(--accent-2-text)" strokeWidth="1.1" opacity="0.62" />
           </g>
 
           {/* Southwest: Warm Human Home Studio Pavilion */}
           <g transform="translate(-164, 92)">
-            <polygon points="-56,8 0,36 56,8 0,-20" fill={fillTop} stroke={line} strokeWidth="1.1" />
-            <polygon points="-56,8 0,36 0,-6 -56,-34" fill={fillLeft} stroke={line} strokeWidth="1" />
-            <polygon points="0,36 56,8 56,-34 0,-6" fill={fillRight} stroke={line} strokeWidth="1" />
-            <polygon points="-56,-34 0,-6 56,-34 0,-62" fill={fillTop} stroke={warm} strokeWidth="1.5" />
-            <polygon points="10,20 42,4 42,-16 10,0" fill={warm} fillOpacity="0.22" stroke={warm} strokeWidth="1" />
+            <polygon points="-56,8 0,36 56,8 0,-20" fill="var(--surface)" stroke="var(--line-strong)" strokeWidth="1.1" />
+            <polygon points="-56,8 0,36 0,-6 -56,-34" fill="var(--panel)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="0,36 56,8 56,-34 0,-6" fill="var(--bg)" stroke="var(--line-strong)" strokeWidth="1" />
+            <polygon points="-56,-34 0,-6 56,-34 0,-62" fill="var(--surface)" stroke="var(--accent-3-text)" strokeWidth="1.5" />
+            <polygon points="10,20 42,4 42,-16 10,0" fill="var(--accent-3-soft)" stroke="var(--accent-3-text)" strokeWidth="1" />
           </g>
         </g>
-
-        {/* Soft seamless gradient veil protecting left typography contrast */}
-        <rect width="1440" height="900" fill="url(#home-left-fade)" />
       </svg>
 
       <header className="academy-topbar">
         <div className="academy-brand-mark">LoreCourse</div>
-        <button type="button" className="hud-btn hud-btn-quiet" onClick={onToggleTheme}>
-          {darkMode ? "切換淺色" : "切換深色"}
-        </button>
+        <div className="map-head-right">
+          {onOpenSettings && (
+            <button type="button" className="hud-btn hud-btn-quiet" onClick={onOpenSettings}>
+              遊戲設定
+            </button>
+          )}
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={onToggleTheme}>
+            {darkMode ? "切換淺色" : "切換深色"}
+          </button>
+        </div>
       </header>
 
       <section className="home-hero">
@@ -226,6 +222,7 @@ interface WorldMapViewProps {
   onOpenCreate: (targetHex?: HexCoord) => void;
   onRequestLook: (district: DistrictOption) => void;
   onRequestDelete: (district: DistrictOption) => void;
+  onOpenSettings?: () => void;
   onToggleTheme: () => void;
 }
 
@@ -252,6 +249,7 @@ export function WorldMapView({
   onOpenCreate,
   onRequestLook,
   onRequestDelete,
+  onOpenSettings,
   onToggleTheme,
 }: WorldMapViewProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -487,12 +485,12 @@ export function WorldMapView({
   const selectedCleared = selectedDistrict ? Boolean(clearedByDistrict[selectedDistrict.id]) : false;
 
   // Four-tier luminance palette — Dark Night City & Warm Ivory Architectural Cartography (NOT cold hospital white!)
-  const waterBg = darkMode ? "#080D15" : "#E6E2D8";
-  const contourStroke = darkMode ? "#121C2C" : "#D4CFC2";
-  const landmassFill = darkMode ? "#0F1826" : "#F6F3EC";
-  const landmassStroke = darkMode ? "#22344D" : "#B8B2A3";
-  const bridgeBase = darkMode ? "#273A54" : "#9BA6B4";
-  const frontierStroke = darkMode ? "#47607E" : "#8792A0";
+  const waterBg = "var(--bg)";
+  const contourStroke = "var(--line)";
+  const landmassFill = "var(--panel)";
+  const landmassStroke = "var(--line-strong)";
+  const bridgeBase = "var(--line-strong)";
+  const frontierStroke = "var(--muted)";
 
   // Screen-space fixed font compensation (keeps labels >= 14px regardless of zoom!)
   const invZoom = 1 / camera.zoom;
@@ -525,6 +523,11 @@ export function WorldMapView({
           <button type="button" className="hud-btn hud-btn-quiet" onClick={() => onOpenCreate()}>
             ＋ 新增
           </button>
+          {onOpenSettings && (
+            <button type="button" className="hud-btn hud-btn-quiet" onClick={onOpenSettings}>
+              遊戲設定
+            </button>
+          )}
           <button
             type="button"
             className="hud-btn hud-btn-quiet"

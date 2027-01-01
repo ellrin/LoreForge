@@ -1,6 +1,11 @@
 import * as THREE from "three";
 import { Stage } from "./stage";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import type {
+  ArtBuildingHooks,
+  ArtInteriorBuildResult,
+  CampusBuildingSpec,
+} from "../../../contracts/types";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 import {
   Assembly, buildChassisBadge, buildCurtainWalls, buildModularSideWalls, buildSuspendedCeiling,
@@ -8,8 +13,35 @@ import {
   type ProximityCandidate, type SceneObjectiveTarget, type SceneProximityTarget,
 } from "./CampusAtmosphere";
 import { brushedSill, oakFinish } from "./CampusStreetScene";
+import { collegeLighting } from "./art/interiors/collegeThemes";
 import { crosses, outfits, route, SouthExit, Walker } from "./DataCenterScene";
 import type { CourseStationSpec, TemplateRoomKind } from "./objectiveResolver";
+
+const artModules = import.meta.glob<{
+  artBuildingHooks?: ArtBuildingHooks<THREE.Group>;
+  default?: ArtBuildingHooks<THREE.Group>;
+}>("./art/index.ts", { eager: true });
+
+function resolveArtHooks(): ArtBuildingHooks<THREE.Group> | null {
+  for (const mod of Object.values(artModules)) {
+    const hooks = mod.artBuildingHooks ?? mod.default;
+    if (hooks?.version === "campus-art/1") return hooks;
+  }
+  return null;
+}
+
+export type InteriorInspectionAngle = "entry" | "left" | "right" | "back";
+
+export interface InteriorGeometryDiagnostics {
+  buildingId: string | null;
+  templateKind: string;
+  usesArtHook: boolean;
+  drawCalls: number;
+  doorBlocked: boolean;
+  floatingNpcs: string[];
+  outOfBoundsObstacles: number;
+  npcCount: number;
+}
 
 export interface TemplateFacilityCallbacks {
   onSelectStation(stationId: string | null): void;
@@ -240,6 +272,7 @@ export class TemplateFacilityScene {
   private readonly exit = new SouthExit(WIDTH / 2, DEPTH - 1.4);
   private readonly guidance = new InteriorGuidance(this.scene, this.south, WIDTH / 2, WIDTH / 2, DEPTH - 1.55);
   private readonly floor = finish(0x314050);
+  private hostFloorMesh!: THREE.Mesh;
   private readonly lamp = new THREE.PointLight(0xffdb9d, 0, 1.65);
   private readonly key = new THREE.DirectionalLight(0xfff5e4);
   private readonly sky = new THREE.HemisphereLight(0xe3efff, 0x677685);
@@ -249,10 +282,17 @@ export class TemplateFacilityScene {
   private cast?: Cast;
   private outfit = "academy-cadet";
   private kind: TemplateRoomKind = "generic-seminar";
+  private buildingSpec: CampusBuildingSpec | null = null;
+  private readonly artHooks = resolveArtHooks();
+  private artResult: ArtInteriorBuildResult<THREE.Group> | null = null;
+  private artCeilingMat: THREE.MeshStandardMaterial | null = null;
+  private artNpcWalkers: Walker[] = [];
+  private inspectionAngle: InteriorInspectionAngle | null = null;
   private stations: ReturnType<typeof buildStation>[] = [];
   private candidates: ProximityCandidate[] = [];
   private obstacles: THREE.Box2[] = [];
   private dark = true;
+  private walkSpeedMultiplier = 2.8;
   private yaw = 0;
   private pitch = .36;
   private distance = 13;
@@ -283,6 +323,7 @@ export class TemplateFacilityScene {
     // Extend the floor beyond the cutaway walls at high camera angles.
     const floor = new THREE.Mesh(new THREE.BoxGeometry(320, .15, 320), this.floor);
     floor.position.set(18, -.075, 14);
+    this.hostFloorMesh = floor;
     buildCurtainWalls(this.back, this.south, WIDTH, DEPTH, CEILING, 18, finish(0x56697b));
     this.scene.add(this.horizon.group, this.back, this.south, floor, this.key, this.sky,
       this.player.root, this.echo.root, this.resident.root);
@@ -308,21 +349,104 @@ export class TemplateFacilityScene {
   }
 
   loadTemplate(kind: TemplateRoomKind, stations: CourseStationSpec[], scholar: Scholar,
-    accentHex: string, completedStageIds: string[]) {
+    accentHex: string, completedStageIds: string[], buildingSpec?: CampusBuildingSpec | null) {
+    this.artResult?.dispose?.();
+    this.artResult = null;
+    for (const w of this.artNpcWalkers) {
+      w.root.removeFromParent();
+      w.dispose();
+    }
+    this.artNpcWalkers = [];
+    this.inspectionAngle = null;
     release(this.hall);
     this.sides.forEach(wall => wall.clear());
     this.ceiling.clear();
     this.kind = kind;
+    this.buildingSpec = buildingSpec ?? null;
+    // If @astra-builder has authored this building/template interior in art/index.ts, mount it cleanly
+    // WITHOUT double-stacking host industrial ceiling beams or modular side walls on top of Astra's room!
+    if (this.buildingSpec && this.artHooks) {
+      const art = this.artHooks.buildClassroomInterior(
+        this.buildingSpec,
+        { width: WIDTH, depth: DEPTH, ceilingHeight: CEILING, doorClearZone: [WIDTH / 2, 2.2, 4.0] },
+        { dark: this.dark },
+      );
+      if (art) {
+        this.artResult = art;
+        // Drop host floor 6.5cm below y=0 so art interiors' y=0..0.002 floors never z-fight at grazing angles!
+        this.hostFloorMesh.position.y = -.14;
+        const ceilMat = finish(this.dark ? 0x2d3d4e : 0xeef3f7, .08);
+        this.artCeilingMat = ceilMat;
+        const plainCeiling = new THREE.Mesh(
+          new THREE.BoxGeometry(WIDTH + .4, .16, DEPTH + .4),
+          ceilMat,
+        );
+        plainCeiling.castShadow = false;
+        plainCeiling.receiveShadow = false;
+        plainCeiling.position.set(WIDTH / 2, CEILING + .35, DEPTH / 2);
+        this.ceiling.add(plainCeiling);
+        this.hall.add(this.ceiling, art.group);
+        this.scene.add(this.hall);
+        this.stations = [];
+        this.obstacles = (art.obstacles ?? []).map(
+          ([x0, z0, x1, z1]) => new THREE.Box2(point(x0, z0), point(x1, z1)),
+        );
+        this.resident.root.visible = false;
+        this.candidates = [this.guidance.exit];
+        const skipDuplicateWalkers = Boolean(art.group.userData?.renderedNpcs);
+        for (const npc of art.npcs) {
+          if (!skipDuplicateWalkers) {
+            const w = new Walker(point(npc.position[0], npc.position[2]), npc.name);
+            w.facing = npc.yaw;
+            w.root.userData.actor = npc.id;
+            w.root.position.set(npc.position[0], npc.position[1], npc.position[2]);
+            w.root.rotation.y = npc.yaw;
+            this.hall.add(w.root);
+            if (this.cast) w.dress(this.cast, looks[kind]);
+            this.artNpcWalkers.push(w);
+          }
+          this.candidates.push({
+            approach: point(npc.position[0], npc.position[2] + 1.6),
+            target: { id: npc.id, kind: "npc", label: npc.name, subtitle: npc.role, actionLabel: "對話" },
+          });
+        }
+        this.applyTheme(this.dark);
+        this.guidance.setActiveObjective(null);
+        this.placePlayer(18, 23);
+        return;
+      }
+    }
+    this.hostFloorMesh.position.y = -.075;
     const salon = kind === "seminar-salon";
     const variant = salon ? "salon" : "datacenter";
     buildModularSideWalls(this.sides, WIDTH, DEPTH, CEILING, variant);
     this.ceiling.add(buildSuspendedCeiling(WIDTH, DEPTH, CEILING, variant));
     this.hall.add(...this.sides, this.ceiling);
     this.scene.add(this.hall);
+    this.resident.root.visible = true;
+
     const parts = new Assembly(), border = finish(0x536575), brass = finish(0xc4a36d, .67);
     const timber = oakFinish();
     timber.color.setHex(salon ? 0x77513b : 0xbe946e);
     if (salon) this.hall.add(this.lamp);
+    // Inject the 4 low-cost per-building visual differentiators on fallback rooms too!
+    if (this.buildingSpec) {
+      const vd = this.buildingSpec.visualDiff;
+      const warm = vd.colorTempK < 4400;
+      this.key.color.setHex(warm ? 0xffead0 : vd.colorTempK > 5800 ? 0xe0f2ff : 0xf6f8fc);
+      display(this.hall, 7.6, 1.9, 4.1, 1.1, (ctx) => {
+        ctx.fillStyle = this.dark ? "#132231" : "#eaf1f7";
+        ctx.fillRect(0, 0, 1536, 384);
+        ctx.fillStyle = vd.accentHex;
+        ctx.fillRect(0, 0, 28, 384);
+        ctx.fillStyle = this.dark ? "#eaf4ff" : "#162636";
+        ctx.font = 'bold 96px "Noto Sans TC", sans-serif';
+        ctx.fillText(`${this.buildingSpec!.title}`, 76, 168);
+        ctx.fillStyle = this.dark ? "#9ec4dd" : "#44627c";
+        ctx.font = '500 52px "Noto Sans TC", sans-serif';
+        ctx.fillText(`${vd.npcRoleLabel}`, 76, 276);
+      });
+    }
     for (let x = 0; x <= WIDTH; x += 3) parts.box(border, .018, .004, DEPTH, x, 0, 14);
     for (let z = 0; z <= DEPTH; z += 2) parts.box(border, WIDTH, .004, .018, 18, 0, z);
     const canopy = new Assembly();
@@ -377,12 +501,33 @@ export class TemplateFacilityScene {
     this.dark = dark;
     this.horizon.applyTheme(dark);
     this.guidance.applyTheme(dark);
-    this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xdce8f4);
+    this.artResult?.applyTheme?.({ dark });
+    const light = collegeLighting(this.buildingSpec);
+    this.artCeilingMat?.color.setHex(dark ? light.ceilDark : light.ceilLight);
+    this.scene.background = new THREE.Color(dark ? light.bgDark : light.bgLight);
     this.floor.color.setHex(dark ? 0x314050 : this.kind === "generic-seminar" ? 0xbac8d2 : 0xd5cab6);
+    this.key.color.setHex(light.keyColor);
+    this.sky.color.setHex(light.skyColor);
+    this.sky.groundColor.setHex(light.groundColor);
     // by day the floor must stay under the glow threshold, or it veils the whole room
-    this.key.intensity = dark ? 1.3 : 1.15;
-    this.sky.intensity = dark ? 1.48 : 1.5;
+    this.key.intensity = dark ? light.keyDark : light.keyLight;
+    this.sky.intensity = dark ? light.skyDark : light.skyLight;
     this.scene.environmentIntensity = dark ? .47 : .5;
+  }
+
+  public setWalkSpeedMultiplier(mult: number): void {
+    this.walkSpeedMultiplier = clamp(mult, 1.0, 4.0);
+  }
+
+  private effectiveWalkSpeed(): number {
+    try {
+      const raw = localStorage.getItem("lcourse.walkSpeed.v1") ?? localStorage.getItem("lcourse.walkSpeed");
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 4) return parsed;
+      }
+    } catch { /* ignore storage access errors */ }
+    return this.walkSpeedMultiplier;
   }
 
   applyOutfitAccent(outfitId: string) {
@@ -454,7 +599,8 @@ export class TemplateFacilityScene {
     this.yaw += (held("ArrowLeft") - held("ArrowRight")) * dt * 2.1;
     this.pitch = clamp(this.pitch + (held("ArrowUp") - held("ArrowDown")) * dt * 1.2, .13, 1.18);
     const direction = point(held("KeyD") - held("KeyA"), held("KeyS") - held("KeyW"));
-    const step = (held("ShiftLeft") || held("ShiftRight") ? 14 : 9.8) * dt;
+    const mult = this.effectiveWalkSpeed();
+    const step = (held("ShiftLeft") || held("ShiftRight") ? 14 : 9.8) * mult * dt;
     const player = this.player;
     if (!direction.lengthSq()) return player.advance(step) > .001;
     player.path = [];
@@ -487,15 +633,36 @@ export class TemplateFacilityScene {
     if (gap > .035 && (!echo.path.length || echo.path.at(-1)!.distanceTo(shoulder) > .16)) {
       echo.path = this.path(echo.pos, shoulder);
     }
-    const following = echo.advance(Math.min(18 * dt, gap * (1 - Math.exp(-10 * dt)))) > .005;
+    const following = echo.advance(Math.min(18 * this.effectiveWalkSpeed() * dt, gap * (1 - Math.exp(-12 * dt)))) > .005;
     if (!following || gap < 1.55) echo.facing = player.facing;
     echo.pose(dt, following, this.height(echo.pos));
     this.resident.pose(dt, false, this.height(this.resident.pos));
   }
 
   private updateCamera() {
-    const { x, y: z } = this.player.pos;
     const camera = this.camera;
+    if (this.inspectionAngle) {
+      camera.clearViewOffset();
+      const eyeY = 1.78;
+      const cx = WIDTH / 2;
+      if (this.inspectionAngle === "entry") {
+        camera.position.set(cx, eyeY, DEPTH - 4.2);
+        camera.lookAt(cx, 1.75, 4);
+      } else if (this.inspectionAngle === "left") {
+        camera.position.set(cx + 3.0, eyeY, 15.5);
+        camera.lookAt(1.5, 1.75, 14.5);
+      } else if (this.inspectionAngle === "right") {
+        camera.position.set(cx - 3.0, eyeY, 15.5);
+        camera.lookAt(WIDTH - 1.5, 1.75, 14.5);
+      } else {
+        camera.position.set(cx, eyeY, 15.5);
+        camera.lookAt(cx, 1.75, DEPTH - 0.5);
+      }
+      camera.updateMatrixWorld();
+      this.back.visible = this.south.visible = this.sides[0].visible = this.sides[1].visible = this.ceiling.visible = true;
+      return;
+    }
+    const { x, y: z } = this.player.pos;
     const drawer = this.overlaysOpen && this.inputEnabled && !this.paused;
     const distance = drawer ? Math.max(9.5, this.distance) : this.distance;
     const horizontal = Math.cos(this.pitch) * distance;
@@ -654,10 +821,43 @@ export class TemplateFacilityScene {
     this.stage.render();
   }
 
+  setInspectionCamera(angle: InteriorInspectionAngle | null) {
+    this.inspectionAngle = angle;
+    this.player.root.visible = !angle;
+    this.echo.root.visible = !angle;
+    this.updateCamera();
+    this.stage.render();
+  }
+
+  getGeometryDiagnostics(): InteriorGeometryDiagnostics {
+    const doorBox = new THREE.Box2(point(WIDTH / 2 - 2.2, DEPTH - 4.0), point(WIDTH / 2 + 2.2, DEPTH));
+    const doorBlocked = this.obstacles.some((box) => box.intersectsBox(doorBox));
+    const outOfBoundsObstacles = this.obstacles.filter(
+      (box) => box.min.x < 0 || box.max.x > WIDTH || box.min.y < 0 || box.max.y > DEPTH,
+    ).length;
+    const floatingNpcs: string[] = [];
+    for (const npc of this.artResult?.npcs ?? []) {
+      const y = npc.position[1];
+      if (y < -0.05 || y > 0.25) floatingNpcs.push(`${npc.id}@y=${y.toFixed(2)}`);
+    }
+    return {
+      buildingId: this.buildingSpec?.id ?? null,
+      templateKind: this.buildingSpec?.templateId ?? this.kind,
+      usesArtHook: Boolean(this.artResult),
+      drawCalls: this.renderer.info.render.calls,
+      doorBlocked,
+      floatingNpcs,
+      outOfBoundsObstacles,
+      npcCount: this.artResult ? this.artResult.npcs.length : 1,
+    };
+  }
+
   getDebugState() {
     return {
-      castReady: !!(this.player.handle && this.echo.handle && this.resident.handle),
+      castReady: !!(this.player.handle && this.echo.handle && (this.resident.handle || this.artResult)),
       kind: this.kind,
+      buildingId: this.buildingSpec?.id ?? null,
+      usesArtHook: Boolean(this.artResult),
       stationCount: this.stations.length,
       playerPos: [this.player.pos.x, this.player.pos.y],
       activeObjectiveId: this.guidance.target?.id ?? null,
@@ -673,6 +873,7 @@ export class TemplateFacilityScene {
     }
     const dt = clamp((now - this.lastTime) / 1000, 0, .3);
     this.lastTime = now;
+    this.artResult?.update?.(now / 1000);
     this.updateActors(dt, now);
     this.updateCamera();
     this.updateNearbyTarget(now);
@@ -685,6 +886,8 @@ export class TemplateFacilityScene {
     cancelAnimationFrame(this.raf);
     this.events.abort();
     this.resize.disconnect();
+    this.artResult?.dispose?.();
+    for (const w of this.artNpcWalkers) w.dispose();
     this.resident.dispose();
     this.player.dispose();
     this.echo.dispose();
@@ -692,6 +895,7 @@ export class TemplateFacilityScene {
     release(this.scene);
     this.stage.dispose();
     this.environment.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

@@ -1,3 +1,4 @@
+import type { PedagogyMoveId } from "../../../contracts/types";
 import type { ConceptCard } from "./concepts";
 import type { DocSeminarLesson } from "./lectureSeminars";
 import type { Predict } from "./predictions";
@@ -15,6 +16,76 @@ export interface Lesson {
   concepts: ConceptCard[];
   sources: SourceRef[];
   preprint: boolean;
+}
+
+export interface LessonBeatV2 {
+  id: string;
+  heading: string;
+  boardText: string;
+  professorVoice: string;
+  movePrimary: PedagogyMoveId;
+  moveFallback: PedagogyMoveId;
+  spotlightPassage?: string | null;
+  whyReadFirsthand?: string | null;
+  source?: SourceRef | null;
+  workedExample?: string | null;
+}
+
+export interface LessonV2Content {
+  programId: string;
+  courseId: string;
+  lessonId: string;
+  title: string;
+  facilityId: string;
+  summary: string;
+  beats: LessonBeatV2[];
+  keyPoints: string[];
+  concepts: ConceptCard[];
+}
+
+/** Adapt a Phase 2 `LessonV2Content` into the lecture board seminar format with constructive moves. */
+export function lessonV2ToSeminar(
+  l: LessonV2Content,
+  prof: { id: string; name: string; title: string; accentHex: string },
+): DocSeminarLesson {
+  const hint = `${l.programId} ${l.courseId}`.toLowerCase();
+  const packId: DocSeminarLesson["packId"] = hint.includes("kuberay")
+    ? "kuberay-campaign"
+    : hint.includes("k8s") || hint.includes("kubernetes")
+      ? "k8s-campaign"
+      : "frontier";
+  const conceptTerms = l.concepts.map((c) => c.term).filter(Boolean);
+  return {
+    id: `doc-${l.lessonId}`,
+    packId,
+    shortTitle: l.title,
+    title: l.title,
+    chapterRef: l.courseId,
+    summary: l.summary,
+    professorId: prof.id,
+    lecturer: prof.name,
+    lecturerTitle: prof.title,
+    accentHex: prof.accentHex,
+    beats: l.beats.map((b, i) => ({
+      id: b.id,
+      speakerName: prof.name,
+      nodeKind: `${i + 1} / ${l.beats.length}`,
+      heading: b.heading,
+      causalBridge: b.whyReadFirsthand ?? b.heading,
+      takeaway: b.boardText,
+      professorVoice: b.professorVoice,
+      monitorTitle: b.heading,
+      monitorCode: b.spotlightPassage ?? b.workedExample ?? b.boardText,
+      highlightLines: [],
+      introduces: i === 0 ? conceptTerms : [],
+      source: b.source ?? null,
+      movePrimary: b.movePrimary,
+      moveFallback: b.moveFallback,
+      whyReadFirsthand: b.whyReadFirsthand ?? undefined,
+    })),
+    quizzes: [],
+    keyPoints: l.keyPoints,
+  };
 }
 
 /** A lesson the server wrote from papers, on the same blackboard as every other lecture. */

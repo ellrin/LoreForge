@@ -194,10 +194,51 @@ pub fn build_router_with_assets(
     for (path, mime, body) in lore_shell::FILES {
         shell = shell.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime)], *body) }));
     }
-    let theme_home = state.lore.home.clone().unwrap_or_default();
+    let theme_home = state.lore.home.clone();
+    let mock_theme: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+    let theme_home_get = theme_home.clone();
+    let mock_theme_get = mock_theme.clone();
+    let theme_home_put = theme_home;
+    let mock_theme_put = mock_theme;
     let shell = shell
         .route("/theme.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], lore_home::theme::CSS) }))
-        .route("/api/theme", get(move || async move { Json(serde_json::json!({ "theme": theme_home.theme() })) }));
+        .route(
+            "/api/theme",
+            get(move || {
+                let home = theme_home_get.clone();
+                let mock = mock_theme_get.clone();
+                async move {
+                    let chosen = match &home {
+                        Some(h) => h.theme(),
+                        None => mock.lock().ok().and_then(|g| *g),
+                    };
+                    Json(json!({ "theme": chosen }))
+                }
+            })
+            .put(move |Json(body): Json<Value>| {
+                let home = theme_home_put.clone();
+                let mock = mock_theme_put.clone();
+                async move {
+                    let raw = body.get("theme").and_then(Value::as_str).unwrap_or_default();
+                    let result: Result<&'static str, String> = match &home {
+                        Some(h) => h.set_theme(raw).map_err(|e| e.to_string()),
+                        None => match lore_home::theme::THEMES.iter().find(|t| **t == raw) {
+                            Some(&id) => {
+                                if let Ok(mut g) = mock.lock() {
+                                    *g = Some(id);
+                                }
+                                Ok(id)
+                            }
+                            None => Err(lore_home::theme::ThemeError::Unknown(raw.to_string()).to_string()),
+                        },
+                    };
+                    match result {
+                        Ok(id) => Json(json!({ "theme": id })).into_response(),
+                        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+                    }
+                }
+            }),
+        );
     let mut router = Router::new()
         .merge(shell)
         .merge(lore_engines::router(engines))
@@ -1543,6 +1584,78 @@ mod tests {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["found"], true);
         assert_eq!(body["adaptiveQuestions"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn theme_get_and_put_persists_to_lore_home_and_rejects_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = lore_home::Home::at(dir.path());
+        let state = AppState::new(
+            dir.path().join("store"),
+            dir.path().join("packs"),
+            dir.path().join("logs"),
+            "ellrin".into(),
+            false,
+        )
+        .with_home(home);
+        let app = build_router(state);
+
+        // Initially null before any theme is chosen
+        let initial = app.clone().oneshot(Request::get("/api/theme").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(initial.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(initial.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(body["theme"], Value::Null);
+
+        // PUT valid theme persists into private/shared/ui.toml and round-trips via GET
+        let put_req = Request::builder()
+            .method("PUT")
+            .uri("/api/theme")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "theme": "shibuya" }).to_string()))
+            .unwrap();
+        let put_res = app.clone().oneshot(put_req).await.unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+        let put_body: Value = serde_json::from_slice(&axum::body::to_bytes(put_res.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(put_body["theme"], "shibuya");
+
+        let ui_toml = std::fs::read_to_string(dir.path().join("private/shared/ui.toml")).unwrap();
+        assert!(ui_toml.contains("theme = \"shibuya\""), "{ui_toml}");
+
+        let after = app.clone().oneshot(Request::get("/api/theme").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(after.status(), StatusCode::OK);
+        let after_body: Value = serde_json::from_slice(&axum::body::to_bytes(after.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(after_body["theme"], "shibuya");
+
+        // PUT unknown theme returns 400
+        let bad_req = Request::builder()
+            .method("PUT")
+            .uri("/api/theme")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "theme": "nonexistent-palette" }).to_string()))
+            .unwrap();
+        let bad_res = app.oneshot(bad_req).await.unwrap();
+        assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+
+        // Isolated (--mock / Lore::none) mode validates & remembers in memory without touching disk
+        let mock_dir = tempfile::tempdir().unwrap();
+        let mock_app = build_router(AppState::new(
+            mock_dir.path().join("store"),
+            mock_dir.path().join("packs"),
+            mock_dir.path().join("logs"),
+            "ellrin".into(),
+            true,
+        ));
+        let mock_put = Request::builder()
+            .method("PUT")
+            .uri("/api/theme")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "theme": "giftbox" }).to_string()))
+            .unwrap();
+        let mock_res = mock_app.clone().oneshot(mock_put).await.unwrap();
+        assert_eq!(mock_res.status(), StatusCode::OK);
+        let mock_get = mock_app.oneshot(Request::get("/api/theme").body(Body::empty()).unwrap()).await.unwrap();
+        let mock_body: Value = serde_json::from_slice(&axum::body::to_bytes(mock_get.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(mock_body["theme"], "giftbox");
     }
 
     #[tokio::test]

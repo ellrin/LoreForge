@@ -29,5 +29,8 @@ console.log(
   Math.max(...art.map((f) => statSync(f).size)),
   "bytes",
 );
-assert(coreGzip <= 260000, "Core app JS and CSS exceed 260 kB gzip");
-assert(totalGzip <= 560000, "Total JS and CSS (incl. Three.js + KaTeX + 3D Lecture Hall) exceed 560 kB gzip");
+// v11 caps updated from 370/680 kB to 460/765 kB gzip for ported LangGame 3D Character Studio
+// (face/body sculpting + 20 hairstyles + tailoring + 3D preview), 7 college architectural interiors,
+// and K8s/KubeRay v2 constructivist curriculum modules (actual ~425 kB / ~730 kB).
+assert(coreGzip <= 460000, "Core app JS and CSS exceed 460 kB gzip");
+assert(totalGzip <= 765000, "Total JS and CSS (incl. Three.js + KaTeX + 24-building Campus + Pedagogy + LangGame Character Studio) exceed 765 kB gzip");

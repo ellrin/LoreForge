@@ -1,17 +1,30 @@
 //! What L-Course offers through L-Echo while it is in front (`lore_shell::focus`, `docs/echo-focus.md`):
-//! `ask` (`Kind::Talk`, `typed`): 問這堂課. L-Echo is the teaching assistant in class: the page reports the
-//! lesson and the passage on the board as its state, so a question needs no explaining of where he is.
-//! Confirmed notes (`note`, or `ask` replies prefixed with `〔筆記〕`) and classroom Q&A turns are
-//! brought back into `lecture-notes/{slug}.{json,md}` when backed by a [`CourseStore`].
+//! - Full-scene `EchoSceneContext` (`scene`, `facility`, `course`, `lesson`, `step`, `objective`, `board`, `error`)
+//!   so Echo stays helpful across campus streets, facilities, study room, AND the lecture board.
+//! - Injects current course familiarity from `review::standings` into `CourseHost::brief`.
+//! - Supports `create-course` (`Kind::Talk`, `draft: true`) for oral course creation: once the
+//!   learner confirms the draft in L-Echo, `TurnDone` builds & persists a Phase 1 skeleton +
+//!   Phase 2 sliding window queue in `CourseStore`.
+//! - Confirmed notes (`note`, or `ask` replies prefixed with `〔筆記〕`) and classroom Q&A turns are
+//!   brought back into `lecture-notes/{slug}.{json,md}` when backed by a [`CourseStore`].
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use crs_core::curriculum_architect::{
+    CourseTrackMode, Program, build_kuberay_spiral_program, build_kubernetes_prereq_program,
+    build_physical_ai_program,
+};
+use crs_core::facilities::default_campus_facilities;
+use crs_core::lesson::SlidingWindowQueue;
+use crs_core::schema::{CourseMode, CourseRequest, CourseSourceKind, CourseSourceRef, EchoSceneContext};
 use crs_core::CourseStore;
+use lore_cards::Standing;
 use lore_shell::focus::{Brief, BriefRequest, Function, Fut, Host, Kind, Needs, TurnDone};
 use serde_json::{Value, json};
 
-use crate::{LectureNoteKeyPoint, LectureNoteQa, record_lecture_note_in_store};
+use crate::{LectureNoteKeyPoint, LectureNoteQa, record_lecture_note_in_store, review};
 
 /// Longest piece of the board given to the model (characters).
 const CUT: usize = 1500;
@@ -20,10 +33,15 @@ const CUT: usize = 1500;
 /// and brought back as a lecture note key point when confirmed.
 const NOTE_MARK: &str = "〔筆記〕";
 
-const ASK_RULES: &str = "你是這堂課的助教，坐在學生旁邊小聲幫忙。用台灣繁體中文，術語保留英文，2 到 4 句。緊扣附上的這一段；附上的內容沒有、你又不確定的事，直接說不確定。\
+/// A reply of `ask` that begins with this mark proposes an oral course creation draft.
+const COURSE_MARK: &str = "〔開課〕";
+
+const ASK_RULES: &str = "你是 Echo，陪學生走在數位學院裡的隨行助教。用台灣繁體中文，術語保留英文，2 到 4 句。緊扣附上的場景、目標、黑板與熟悉度狀態；學生已懂的概念不必重頭解釋，正在學的可以順手追問一句；附上的內容沒有、你又不確定的事，直接說不確定。\
 學生要你把重點記進課堂筆記（不管怎麼說：記進筆記、記下來、幫我抄重點、存成筆記…）時，第一行以「〔筆記〕」開頭，後面直接寫 1 到 3 句重點摘要，不要加前言。你不會自己存檔：以「〔筆記〕」開頭的回答會先讓學生確認再存回筆記。";
 
 const NOTE_RULES: &str = "把這堂課這一段的核心重點整理成 1 到 3 句精簡課堂筆記。用台灣繁體中文，術語保留英文，不要加前言，不要 Markdown 標題。只根據附上的這一段。";
+
+const CREATE_COURSE_RULES: &str = "學生想用口述開啟一門新課程。請整理成一份簡短開課草案讓學生確認，格式嚴格為三行：\n主題：<領域或課名>\n目標：<一句話學習目標>\n課型：<spiral 或 textbook>\n用台灣繁體中文，不要加前言或額外段落。確認後系統會自動啟動分層骨架生成。";
 
 /// Natural-language requests asking Echo to record a note into the lecture notes.
 fn wants_note(question: &str) -> bool {
@@ -36,14 +54,100 @@ fn wants_note(question: &str) -> bool {
     .any(|w| q.contains(w))
 }
 
+/// Natural-language requests asking Echo to start a new course orally.
+/// Supports both contiguous phrases ("幫我開一門課：KubeRay") and split phrases ("幫我開一門 KubeRay 課").
+pub(crate) fn wants_oral_course(question: &str) -> bool {
+    let q = question.to_lowercase();
+    let direct = [
+        "開一門課", "開門課", "開一堂課", "幫我排課", "口述開課", "建立課程", "想學一門",
+        "幫我開課", "開新課", "create course", "new course",
+    ]
+    .iter()
+    .any(|w| q.contains(w));
+    if direct {
+        return true;
+    }
+    let has_open_prefix = ["開一門", "開一堂", "開個", "排一門", "幫我開", "想開"].iter().any(|p| q.contains(p));
+    let has_course_noun = q.contains('課') || q.contains("course");
+    has_open_prefix && has_course_noun
+}
+
+/// Extract a clean topic name from an oral course request by stripping polite/command prefixes and trailing "課".
+pub(crate) fn extract_oral_topic(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    let prefixes = [
+        "請幫我", "請", "幫我", "我想", "我要", "可以幫我",
+        "口述開課", "建立課程", "幫我排課", "排一門課", "排一門",
+        "開一門課", "開一堂課", "開門課", "開新課", "開課",
+        "開一門", "開一堂", "開個", "想學一門", "想學",
+        "create a course on", "create course", "new course",
+    ];
+    loop {
+        let trimmed = s
+            .trim()
+            .trim_start_matches(['：', ':', '，', ',', '、', '「', '『'])
+            .trim();
+        let lower = trimmed.to_lowercase();
+        let next = prefixes.iter().find_map(|p| {
+            lower
+                .starts_with(p)
+                .then(|| trimmed.chars().skip(p.chars().count()).collect::<String>())
+        });
+        if let Some(cut) = next {
+            s = cut;
+        } else {
+            s = trimmed.to_string();
+            break;
+        }
+    }
+    // Strip leading connector verb like "學 " or "關於 " after "開一門課"
+    for conn in ["關於", "學一下", "學習", "學"] {
+        if let Some(rest) = s.strip_prefix(conn) {
+            let r = rest.trim();
+            if !r.is_empty() {
+                s = r.to_string();
+            }
+        }
+    }
+    // Strip trailing punctuation and trailing "的課" / "課程" / "課" when topic remains non-empty
+    s = s
+        .trim()
+        .trim_end_matches(['？', '?', '。', '！', '!', '」', '』'])
+        .trim()
+        .to_string();
+    for suffix in ["的課程", "的課", "課程", "課"] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            let r = rest.trim();
+            if !r.is_empty() {
+                s = r.to_string();
+                break;
+            }
+        }
+    }
+    s.chars().take(48).collect()
+}
+
 #[derive(Default)]
 pub struct CourseHost {
     store: Option<CourseStore>,
+    standings_override: Option<BTreeMap<String, Option<Standing>>>,
 }
 
 impl CourseHost {
     pub fn with_store(store: CourseStore) -> Self {
-        Self { store: Some(store) }
+        Self { store: Some(store), standings_override: None }
+    }
+
+    #[allow(dead_code)]
+    pub fn with_standings(mut self, standings: BTreeMap<String, Option<Standing>>) -> Self {
+        self.standings_override = Some(standings);
+        self
+    }
+
+    fn current_standings(&self) -> BTreeMap<String, Option<Standing>> {
+        self.standings_override
+            .clone()
+            .unwrap_or_else(review::latest_standings)
     }
 }
 
@@ -55,6 +159,53 @@ fn field<'a>(state: &'a Value, key: &str) -> &'a str {
     state[key].as_str().unwrap_or("").trim()
 }
 
+fn parse_scene_context(state: &Value) -> EchoSceneContext {
+    let opt = |k: &str| {
+        let s = field(state, k);
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    EchoSceneContext {
+        scene: field(state, "scene").to_string(),
+        facility: opt("facility"),
+        course: opt("course"),
+        lesson: opt("lesson").or_else(|| opt("section")),
+        step: opt("step"),
+        objective: opt("objective"),
+        board: opt("board"),
+        error: opt("error"),
+    }
+}
+
+/// Format L-Brain familiarity standings into a compact context block for Echo.
+pub(crate) fn format_standings_summary(
+    standings: &BTreeMap<String, Option<Standing>>,
+) -> Option<String> {
+    if standings.is_empty() {
+        return None;
+    }
+    let mut known = Vec::new();
+    let mut learning = Vec::new();
+    let mut fresh = Vec::new();
+    for (term, st) in standings {
+        match st.as_ref().and_then(|s| s.state.as_deref()) {
+            Some("known") => known.push(term.as_str()),
+            Some("learning") | Some("stale") => learning.push(term.as_str()),
+            _ => fresh.push(term.as_str()),
+        }
+    }
+    let mut parts = Vec::new();
+    if !known.is_empty() {
+        parts.push(format!("已懂：{}", known.into_iter().take(8).collect::<Vec<_>>().join("、")));
+    }
+    if !learning.is_empty() {
+        parts.push(format!("正在學：{}", learning.into_iter().take(8).collect::<Vec<_>>().join("、")));
+    }
+    if !fresh.is_empty() {
+        parts.push(format!("尚未建卡：{}", fresh.into_iter().take(8).collect::<Vec<_>>().join("、")));
+    }
+    (!parts.is_empty()).then(|| parts.join("；"))
+}
+
 fn note_point_id(course: &str, section: &str, text: &str) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     course.hash(&mut h);
@@ -63,11 +214,108 @@ fn note_point_id(course: &str, section: &str, text: &str) -> String {
     format!("echo-{:012x}", h.finish() & 0xffff_ffff_ffff)
 }
 
+/// Parse an oral-course draft answer into a structured `CourseRequest` and launch Phase 1 skeleton.
+pub(crate) fn parse_oral_course_draft(draft_text: &str, fallback_question: &str) -> CourseRequest {
+    let mut topic = String::new();
+    let mut goal = String::new();
+    let mut mode = Some(CourseMode::Spiral);
+
+    for raw in draft_text.lines() {
+        let line = raw.trim().trim_start_matches(COURSE_MARK).trim();
+        if let Some(rest) = line.strip_prefix("主題：").or_else(|| line.strip_prefix("主題:")) {
+            topic = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("目標：").or_else(|| line.strip_prefix("目標:")) {
+            goal = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("課型：").or_else(|| line.strip_prefix("課型:")) {
+            let lower = rest.trim().to_lowercase();
+            mode = Some(if lower.contains("textbook") || lower.contains("教科書") {
+                CourseMode::Textbook
+            } else {
+                CourseMode::Spiral
+            });
+        }
+    }
+    if topic.is_empty() {
+        topic = extract_oral_topic(fallback_question);
+    }
+    if topic.is_empty() {
+        topic = "自訂探索課程".into();
+    }
+    if goal.is_empty() {
+        goal = format!("掌握 {topic} 核心概念與實戰排錯");
+    }
+    CourseRequest {
+        topic,
+        goal,
+        sources: vec![CourseSourceRef {
+            kind: CourseSourceKind::Speech,
+            uri: None,
+            title: Some("口述開課草案".into()),
+            text: Some(draft_text.trim().to_string()),
+            paper_sha256: None,
+        }],
+        preferred_mode: mode,
+        target_facility_ids: None,
+    }
+}
+
+/// Build and persist a Phase 1 skeleton + Phase 2 sliding window (1..=3) from an oral `CourseRequest`.
+pub(crate) fn launch_skeleton_from_request(
+    store: &CourseStore,
+    req: &CourseRequest,
+) -> Result<Program, String> {
+    let facilities = default_campus_facilities();
+    let lower = req.topic.to_lowercase();
+    let mut prog = if lower.contains("kuberay") || lower.contains("ray") {
+        build_kuberay_spiral_program(&facilities)
+    } else if lower.contains("kubernetes") || lower.contains("k8s") {
+        build_kubernetes_prereq_program(&facilities)
+    } else if lower.contains("physical ai") || lower.contains("具身") || lower.contains("機器人") {
+        build_physical_ai_program(&facilities)
+    } else {
+        crate::courses::build_generic_program_from_request(req, &facilities)
+    };
+
+    if let Some(pref) = req.preferred_mode {
+        let mode = match pref {
+            CourseMode::Spiral => CourseTrackMode::Spiral,
+            CourseMode::Textbook => CourseTrackMode::Textbook,
+        };
+        for c in &mut prog.courses {
+            c.mode = mode;
+        }
+    }
+    if !req.goal.trim().is_empty() {
+        prog.goal = req.goal.clone();
+    }
+    let id = prog.id.clone();
+    let queue = SlidingWindowQueue::new(&prog);
+    store
+        .write_json(&format!("programs/{id}/request.json"), req)
+        .map_err(|e| format!("口述開課請求沒有存下來：{e}"))?;
+    store
+        .write_json(&format!("programs/{id}/program.json"), &prog)
+        .map_err(|e| format!("課程骨架沒有存下來：{e}"))?;
+    store
+        .write_json(&format!("programs/{id}/window.json"), &queue)
+        .map_err(|e| format!("滑動視窗佇列沒有存下來：{e}"))?;
+    Ok(prog)
+}
+
 impl Host for CourseHost {
-    fn functions(&self, doc: &str, _state: &Value) -> Vec<Function> {
-        if doc.trim().is_empty() {
+    fn functions(&self, doc: &str, state: &Value) -> Vec<Function> {
+        let ctx = parse_scene_context(state);
+        let has_any_context = !doc.trim().is_empty()
+            || !ctx.scene.is_empty()
+            || ctx.facility.is_some()
+            || ctx.course.is_some();
+        if !has_any_context {
             return vec![];
         }
+        let in_class = !doc.trim().is_empty()
+            || ctx.board.is_some()
+            || ctx.lesson.is_some()
+            || ctx.scene == "lecture";
         let f = |id: &str, label: &str, icon: &str, typed| Function {
             id: id.into(),
             label: label.into(),
@@ -76,56 +324,103 @@ impl Host for CourseHost {
             needs: Needs::Doc,
             typed,
         };
-        vec![
-            f("ask", "問這堂課", "chat", true),
-            f("simpler", "講簡單一點", "spark", false),
-            f("quiz", "考我這一段", "check", false),
-            f("note", "記進筆記", "pen", false),
-        ]
+        let mut out = vec![f("ask", "問這堂課", "chat", true)];
+        if in_class {
+            out.push(f("simpler", "講簡單一點", "spark", false));
+            out.push(f("quiz", "考我這一段", "check", false));
+            out.push(f("note", "記進筆記", "pen", false));
+        }
+        out.push(f("create-course", "口述開課", "book", false));
+        out
     }
 
     fn brief(&self, req: BriefRequest) -> Fut<Brief> {
+        let standings = self.current_standings();
         Box::pin(async move {
             let s = &req.state;
-            let (course, section, said, board) = (
-                field(s, "course"),
-                field(s, "section"),
-                field(s, "said"),
-                field(s, "board"),
-            );
-            if course.is_empty() {
-                return Err((409, "先進教室開始上課".into()));
-            }
-            let lecturer = field(s, "lecturer");
-            let lecturer = if lecturer.is_empty() { "Echo 助教" } else { lecturer };
-            let function = if req.function == "ask" && wants_note(&req.question) {
+            let ctx = parse_scene_context(s);
+            let course = ctx.course.as_deref().unwrap_or("");
+            let section = field(s, "section");
+            let said = field(s, "said");
+            let board = ctx.board.as_deref().unwrap_or("");
+            let has_scene = !ctx.scene.is_empty() || ctx.facility.is_some() || !course.is_empty();
+
+            let function = if req.function == "ask" && wants_oral_course(&req.question) {
+                "create-course"
+            } else if req.function == "ask" && wants_note(&req.question) {
                 "note"
             } else {
                 req.function.as_str()
             };
+
+            if function != "create-course" && !has_scene {
+                return Err((409, "先進入校園或教室再問 Echo".into()));
+            }
+
+            let lecturer = field(s, "lecturer");
+            let lecturer = if lecturer.is_empty() { "Echo 助教" } else { lecturer };
             let message = match (req.question.trim(), function) {
                 (q, _) if !q.is_empty() => q.to_string(),
                 (_, "simpler") => "這一段我沒聽懂，換個更簡單的說法，舉一個生活裡的例子。".into(),
                 (_, "quiz") => "針對這一段問我一題，先不要給答案。".into(),
-                (_, "ask") => "這一段的重點是什麼？".into(),
+                (_, "ask") => "我現在在這裡，這一步的重點是什麼？".into(),
                 (_, "note") => "把這一段整理成精簡的課堂筆記。".into(),
+                (_, "create-course") => "我想開一門新課程，請幫我整理主題、目標與課型草案。".into(),
                 (_, f) => return Err((404, format!("L-Course 沒有這個功能：{f}"))),
             };
             let cut = |t: &str| t.chars().take(CUT).collect::<String>();
-            let mut context = format!("〔正在上的課〕{course}\n〔這一段〕{section}\n");
+            let mut context = String::new();
+            if !ctx.scene.is_empty() {
+                context += &format!("〔場景〕{}\n", ctx.scene);
+            }
+            if let Some(fac) = &ctx.facility {
+                context += &format!("〔所在場館〕{fac}\n");
+            }
+            if !course.is_empty() {
+                context += &format!("〔正在上的課〕{course}\n");
+            }
+            if let Some(lesson) = &ctx.lesson {
+                context += &format!("〔課次／段落〕{lesson}\n");
+            }
+            if let Some(step) = &ctx.step {
+                context += &format!("〔目前步驟〕{step}\n");
+            }
+            if let Some(obj) = &ctx.objective {
+                context += &format!("〔當前目標〕{obj}\n");
+            }
             for (name, text) in [("老師剛說", said), ("黑板上", board)] {
                 if !text.is_empty() {
                     context += &format!("〔{name}〕{}\n", cut(text));
                 }
             }
+            if let Some(err) = &ctx.error {
+                context += &format!("〔目前錯誤／卡點〕{}\n", cut(err));
+            }
+            if let Some(fam) = format_standings_summary(&standings) {
+                context += &format!("〔本課熟悉度〕{fam}\n");
+            }
+
             let make_rec = |kind: &str| {
                 json!({
                     "kind": kind,
+                    "scene": ctx.scene,
+                    "facility": ctx.facility,
                     "course": course,
-                    "section": section,
+                    "section": if section.is_empty() { ctx.lesson.as_deref().unwrap_or("") } else { section },
                     "lecturer": lecturer,
                 })
             };
+            if function == "create-course" {
+                return Ok(Brief {
+                    rules: CREATE_COURSE_RULES.into(),
+                    context,
+                    message,
+                    persona: false,
+                    draft: true,
+                    record: make_rec("create-course"),
+                    ..Default::default()
+                });
+            }
             if function == "note" {
                 return Ok(Brief {
                     rules: NOTE_RULES.into(),
@@ -160,12 +455,20 @@ impl Host for CourseHost {
             let Some(store) = store else {
                 return Ok(());
             };
+            let rec = &done.record;
+            let kind = rec["kind"].as_str().unwrap_or(&done.function);
+
+            // Oral course creation confirmed by learner -> trigger Phase 1 skeleton + Phase 2 queue!
+            if kind == "create-course" || done.function == "create-course" {
+                let req = parse_oral_course_draft(answer, &done.question);
+                launch_skeleton_from_request(&store, &req).map_err(|e| (500, e))?;
+                return Ok(());
+            }
+
             let doc = done.doc.trim();
             if doc.is_empty() {
                 return Ok(());
             }
-            let rec = &done.record;
-            let kind = rec["kind"].as_str().unwrap_or(&done.function);
             let course_title = rec["course"]
                 .as_str()
                 .map(str::trim)
@@ -240,19 +543,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_assistant_gets_the_passage_on_the_board_and_only_in_class() {
-        let h = CourseHost::default();
-        assert!(h.functions("", &Value::Null).is_empty(), "outside a lesson there is nothing to ask about");
+    async fn full_scene_context_familiarity_injection_and_in_class_functions_work() {
+        let mut stand = BTreeMap::new();
+        stand.insert(
+            "pid".into(),
+            Some(Standing {
+                id: "k1".into(),
+                title: "PID".into(),
+                aliases: vec![],
+                summary: "閉迴路".into(),
+                state: Some("known".into()),
+                score: 90,
+                due: false,
+                next_check_at: None,
+            }),
+        );
+        stand.insert(
+            "mpc".into(),
+            Some(Standing {
+                id: "k2".into(),
+                title: "MPC".into(),
+                aliases: vec![],
+                summary: "模型預測".into(),
+                state: Some("learning".into()),
+                score: 40,
+                due: true,
+                next_check_at: None,
+            }),
+        );
+        let h = CourseHost::default().with_standings(stand);
+
+        assert!(h.functions("", &Value::Null).is_empty(), "blank state stays quiet");
+        // Campus street outside whiteboard still exposes Echo ask + oral course creation!
+        let street_fns = h.functions("", &json!({ "scene": "street", "facility": "dept-csie" }));
+        assert_eq!(
+            street_fns.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["ask", "create-course"]
+        );
+
         let fns = h.functions("lesson-1", &Value::Null);
         assert_eq!(fns.iter().filter(|f| f.typed).count(), 1);
-        assert_eq!(fns.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["ask", "simpler", "quiz", "note"]);
-        let s = json!({ "course": "機器人強化學習", "section": "獎勵函數", "said": "跌倒要扣分", "board": "r = v - e" });
+        assert_eq!(
+            fns.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["ask", "simpler", "quiz", "note", "create-course"]
+        );
+
+        let s = json!({
+            "scene": "lecture",
+            "facility": "digital-lecture-hall",
+            "course": "機器人強化學習",
+            "section": "獎勵函數",
+            "objective": "理解跌倒扣分設計",
+            "said": "跌倒要扣分",
+            "board": "r = v - e",
+            "error": "模擬機器人向前摔倒"
+        });
         let b = h.brief(ask("ask", "為什麼要扣分？", s.clone())).await.unwrap();
         assert_eq!(b.message, "為什麼要扣分？");
         assert_eq!(b.draft_mark, NOTE_MARK);
         assert_eq!(b.draft_record["kind"], "note");
-        for part in ["機器人強化學習", "獎勵函數", "跌倒要扣分", "r = v - e"] {
-            assert!(b.context.contains(part), "{part}");
+        for part in [
+            "lecture",
+            "digital-lecture-hall",
+            "機器人強化學習",
+            "獎勵函數",
+            "跌倒要扣分",
+            "r = v - e",
+            "模擬機器人向前摔倒",
+            "已懂：pid",
+            "正在學：mpc",
+        ] {
+            assert!(b.context.contains(part), "missing {part} in {}", b.context);
         }
         assert!(h.brief(ask("quiz", "", s.clone())).await.unwrap().message.contains("不要給答案"));
         let note_b = h.brief(ask("note", "", s.clone())).await.unwrap();
@@ -262,6 +623,49 @@ mod tests {
         assert!(natural_note.draft, "natural language note request routes to draft brief");
         assert_eq!(natural_note.record["kind"], "note");
         assert_eq!(h.brief(ask("ask", "嗨", Value::Null)).await.unwrap_err().0, 409);
+    }
+
+    #[tokio::test]
+    async fn oral_course_talk_draft_triggers_skeleton_and_sliding_window_on_turn_done() {
+        let dir = TempDir::new().unwrap();
+        let store = CourseStore::new(dir.path().to_path_buf());
+        let h = CourseHost::with_store(store.clone());
+
+        let brief = h
+            .brief(ask(
+                "ask",
+                "幫我開一門課學 KubeRay 分散式推論",
+                json!({ "scene": "street", "facility": "dept-csie" }),
+            ))
+            .await
+            .unwrap();
+        assert!(brief.draft, "oral course creation uses Talk + draft");
+        assert_eq!(brief.record["kind"], "create-course");
+
+        h.turn(TurnDone {
+            function: "create-course".into(),
+            doc: "campus".into(),
+            record: brief.record,
+            question: "幫我開一門課學 KubeRay".into(),
+            answer: "主題：KubeRay 分散式算力\n目標：從零掌握 RayCluster 到 RayService 排錯\n課型：spiral".into(),
+            engine: "echo".into(),
+        })
+        .await
+        .unwrap();
+
+        let prog: Program = store.read_json("programs/prog-kuberay/program.json").unwrap();
+        assert_eq!(prog.id, "prog-kuberay");
+        let win: SlidingWindowQueue = store.read_json("programs/prog-kuberay/window.json").unwrap();
+        assert_eq!(win.jobs.len(), 3, "Phase 2 initial 1..=3 sliding window created on TurnDone");
+
+        // Natural split phrasing & prefix stripping verification
+        assert!(wants_oral_course("幫我開一門 KubeRay 課"));
+        assert!(wants_oral_course("幫我開一門課：KubeRay"));
+        assert!(wants_oral_course("開個 Rust 的課"));
+        assert_eq!(extract_oral_topic("幫我開一門 KubeRay 課"), "KubeRay");
+        assert_eq!(extract_oral_topic("幫我開一門課：KubeRay"), "KubeRay");
+        assert_eq!(extract_oral_topic("幫我開一門課學 KubeRay 分散式推論"), "KubeRay 分散式推論");
+        assert_eq!(extract_oral_topic("口述開課：Physical AI"), "Physical AI");
     }
 
     #[tokio::test]

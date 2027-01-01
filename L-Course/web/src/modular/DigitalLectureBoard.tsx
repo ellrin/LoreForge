@@ -19,9 +19,10 @@ import { ProfessorPortrait3D } from "./ProfessorPortrait3D";
 import { DocSchematicVisual } from "./DocSchematicVisual";
 import { invokeEcho, openLink } from "./api";
 import { lectureKey } from "./concepts";
-import type { SourceRef } from "./lessonAdapter";
+import { lessonV2ToSeminar, type LessonV2Content, type SourceRef } from "./lessonAdapter";
 import { PredictCard } from "./PredictCard";
 import { PREDICTIONS, type Predict } from "./predictions";
+import { MasterTocPanel, PedagogyStage, buildPedagogyBeatForCue } from "./pedagogy";
 import { loreVoice } from "./voicePlayer";
 
 const STAGE_TAG_ZH: Record<string, string> = {
@@ -381,7 +382,11 @@ export function DigitalLectureBoard({
 
   const [courseKind, setCourseKind] = useState<"doc" | "math">(() => resolveKind(initialTopicId));
   const [shipped, setDocLessons] = useState<DocSeminarLesson[]>(BUILTIN_DOC_SEMINARS);
-  const docLessons = useMemo(() => (guest ? [...shipped, guest] : shipped), [guest, shipped]);
+  const [v2Guest, setV2Guest] = useState<DocSeminarLesson | null>(null);
+  const docLessons = useMemo(() => {
+    const extras = [guest, v2Guest].filter((x): x is DocSeminarLesson => Boolean(x));
+    return extras.length > 0 ? [...shipped, ...extras] : shipped;
+  }, [guest, v2Guest, shipped]);
   const [docId, setDocId] = useState<string>(() => resolveDocLessonId(initialTopicId, docLessons));
   const [mathId, setMathId] = useState<string>(() => {
     const found = LIVING_EQUATION_LESSONS.find((m) => m.id === initialTopicId);
@@ -390,6 +395,12 @@ export function DigitalLectureBoard({
 
   // Single linear cue cursor ("一行一行出現")
   const [cueIdx, setCueIdx] = useState<number>(0);
+  // Spotlight reading blur toggle (can be clicked off at any time)
+  const [spotlightBlurOn, setSpotlightBlurOn] = useState<boolean>(true);
+  // Optional constructive pedagogy move drill drawer in Zone 2 (14 moves / 5 primitives)
+  const [pedagogyOpen, setPedagogyOpen] = useState<boolean>(false);
+  // Textbook-grade Master TOC + Phase 2 Sliding Window drawer
+  const [tocOpen, setTocOpen] = useState<boolean>(false);
   // Post-class summary & adaptive exam ONLY shown after class ends (zero in-class clutter!)
   const [phase, setPhase] = useState<"class" | "afterclass">("class");
   // Quiet lesson switcher popover
@@ -794,7 +805,17 @@ export function DigitalLectureBoard({
       ? {
           doc: activeCourseId,
           title: activeCourseTitle,
-          state: { course: activeCourseTitle, section: activeCue?.heading ?? "", said: activeCue?.spokenLine ?? "", board },
+          state: {
+            scene: "lecture",
+            facility: "digital-lecture-hall",
+            course: activeCourseTitle,
+            lesson: activeCourseId,
+            section: activeCue?.heading ?? "",
+            step: activeCue?.id ?? "",
+            objective: activeCue?.takeaway ?? activeCue?.heading ?? "",
+            said: activeCue?.spokenLine ?? "",
+            board,
+          },
         }
       : null;
     const nextKey = nextDoc ? `${nextDoc.doc}|${activeCue?.id ?? ""}|${nextDoc.state.said}` : "";
@@ -873,6 +894,34 @@ export function DigitalLectureBoard({
       .flatMap((qa, i) => buildAdaptiveQaQuiz(qa, activeCourseId, i) ?? []);
     return [...qaGenerated, ...chosenBase];
   }, [courseKind, docLesson, mathSeminar.quizzes, courseNotes.qaHistory, activeCourseId, maxVisitedBeatIdx]);
+
+  // Progressive blackboard visibility for BOTH math steps AND document sections!
+  // Unreached document beats NEVER appear early (progressive disclosure).
+  const revealedDocBeats = useMemo(() => {
+    if (!activeCue) return 1;
+    let maxIdx = 0;
+    for (let i = 0; i <= safeCueIdx && i < cues.length; i++) {
+      maxIdx = Math.max(maxIdx, cues[i].beatIdx);
+    }
+    return Math.min(docLesson.beats.length, maxIdx + 1);
+  }, [activeCue, safeCueIdx, cues, docLesson.beats.length]);
+
+  const activePedagogyBeat = useMemo(() => {
+    if (!activeCue) return null;
+    const bt = courseKind === "doc" ? docLesson.beats[activeCue.beatIdx] : undefined;
+    const kws = bt?.introduces?.length ? bt.introduces : [activeCue.heading];
+    const conciseSummary =
+      courseKind === "doc" && bt?.causalBridge
+        ? bt.causalBridge
+        : activeCue.takeaway;
+    return buildPedagogyBeatForCue(
+      activeCue.beatIdx,
+      activeCue.heading,
+      conciseSummary,
+      kws,
+      bt?.movePrimary,
+    );
+  }, [activeCue, courseKind, docLesson.beats]);
 
   // Progressive blackboard visibility for math steps (0 during conceptual pre-formula intro!)
   const revealedMathSteps = useMemo(() => {
@@ -990,6 +1039,17 @@ export function DigitalLectureBoard({
     }
   };
 
+  const handleOpenV2Lesson = (lesson: LessonV2Content) => {
+    const sem = lessonV2ToSeminar(lesson, activeProf);
+    setV2Guest(sem);
+    setCourseKind("doc");
+    setDocId(sem.id);
+    setPhase("class");
+    setCueIdx(0);
+    setPedagogyOpen(true);
+    setLiveAnswer(null);
+  };
+
   return (
     <main className="zen-classroom" aria-label="數位講堂上課畫面">
       {/* Whisper-quiet hairline top bar — explicit affordance, clear verb labels, ZERO duplicate exits! */}
@@ -1058,21 +1118,26 @@ export function DigitalLectureBoard({
                 aria-pressed={voiceEnabled}
                 onClick={() => setVoiceEnabled((v) => !v)}
               >
-                {voiceEnabled ? "語音講課：開" : "語音講課：關"}
+                {voiceEnabled ? "語音：開" : "語音：關"}
               </button>
-              {voiceEnabled && (
+              {activePedagogyBeat && (
                 <button
                   type="button"
-                  className={`zen-top-btn${autoAdvance ? " is-on" : ""}`}
-                  aria-pressed={autoAdvance}
-                  onClick={() => setAutoAdvance((v) => !v)}
+                  className={`zen-top-btn${pedagogyOpen ? " is-on" : ""}`}
+                  aria-pressed={pedagogyOpen}
+                  onClick={() => setPedagogyOpen((v) => !v)}
                 >
-                  {autoAdvance ? "自動連播：開" : "自動連播"}
+                  {pedagogyOpen ? "切回圖解" : "建構演練"}
                 </button>
               )}
-              <span className="zen-progress-whisper">
-                第 {safeCueIdx + 1} / {cues.length} 句
-              </span>
+              <button
+                type="button"
+                className={`zen-top-btn${tocOpen ? " is-on" : ""}`}
+                aria-pressed={tocOpen}
+                onClick={() => setTocOpen((v) => !v)}
+              >
+                總目錄
+              </button>
               {safeCueIdx > 0 && !isLastCue && (
                 <button
                   type="button"
@@ -1086,7 +1151,7 @@ export function DigitalLectureBoard({
           )}
           {onToggleTheme && (
             <button type="button" className="zen-top-btn" onClick={onToggleTheme}>
-              {darkMode ? "切換淺色" : "切換深色"}
+              {darkMode ? "淺色" : "深色"}
             </button>
           )}
         </div>
@@ -1097,7 +1162,9 @@ export function DigitalLectureBoard({
         <section className="zen-golden-stage" aria-label="黃金比例三區課堂">
           {/* ZONE 1 (LEFT GOLDEN SQUARE ~61.8% width × 100% height): PURE CHALKBOARD WITH KEYNOTE SPOTLIGHT */}
           <div
-            className={`zen-blackboard-square${courseKind === "doc" ? " is-doc-board" : ""}`}
+            className={`zen-blackboard-square${courseKind === "doc" ? " is-doc-board" : ""}${
+              courseKind === "doc" && revealedDocBeats <= 1 ? " is-single-beat" : ""
+            }`}
             style={{ "--spot-accent": activeProf.accentHex } as React.CSSProperties}
             aria-label="主黑板"
           >
@@ -1106,11 +1173,25 @@ export function DigitalLectureBoard({
                 <div className="zen-board-eyebrow">
                   <span>黑板講義</span>
                   <span className="zen-dot-sep" aria-hidden="true">·</span>
-                  <span>跟著 {activeProf.name} 逐段精讀</span>
+                  <span>第 {safeCueIdx + 1} / {cues.length} 句</span>
                   {docLesson.preprint && <span className="zen-origin-tag">預印本</span>}
                   {docLesson.abstractOnly && <span className="zen-origin-tag">只讀到摘要</span>}
+                  <button
+                    type="button"
+                    className="zen-blur-toggle"
+                    aria-pressed={spotlightBlurOn}
+                    onClick={() => setSpotlightBlurOn((v) => !v)}
+                  >
+                    {spotlightBlurOn ? "關閉聚光模糊" : "開啟聚光模糊"}
+                  </button>
                 </div>
-                {docLesson.beats.map((bt, bIdx) => {
+                {!voiceEnabled && (
+                  <p className="zen-spotlight-why" role="note">
+                    {docLesson.beats[activeCue.beatIdx]?.whyReadFirsthand ||
+                      `為何值得親讀：這段點出「${activeCue.heading}」的關鍵動機與邊界條件，逐行對照最不容易誤解。`}
+                  </p>
+                )}
+                {docLesson.beats.slice(0, revealedDocBeats).map((bt, bIdx) => {
                   const isActiveBeat = bIdx === activeCue.beatIdx;
                   const rawLines = bt.monitorCode.split("\n");
                   const isTight =
@@ -1118,12 +1199,20 @@ export function DigitalLectureBoard({
                     activeCue.focusScope === "tight" &&
                     bt.highlightLines.length > 0 &&
                     bt.highlightLines.length < rawLines.length;
+                  const dimCls = isActiveBeat
+                    ? " is-circled-wide"
+                    : spotlightBlurOn
+                      ? " is-blurred"
+                      : " is-blur-off";
                   return (
                     <article
                       key={bt.id}
                       ref={isActiveBeat ? blackboardFocusRef : undefined}
-                      className={`zen-doc-section${isActiveBeat ? " is-circled-wide" : " is-blurred"}`}
+                      className={`zen-doc-section${dimCls}`}
                       onClick={() => {
+                        if (!isActiveBeat && spotlightBlurOn) {
+                          setSpotlightBlurOn(false);
+                        }
                         const firstCue = cues.findIndex((c) => c.beatIdx === bIdx);
                         if (firstCue >= 0) {
                           setCueIdx(firstCue);
@@ -1168,6 +1257,21 @@ export function DigitalLectureBoard({
                     </article>
                   );
                 })}
+                {revealedDocBeats <= 1 && (
+                  <aside className="zen-board-focus-foot" aria-label="本節聚焦脈絡">
+                    <div className="zen-focus-foot-label">本節脈絡</div>
+                    <p className="zen-focus-foot-text">
+                      {docLesson.beats[activeCue.beatIdx]?.causalBridge || docLesson.summary}
+                    </p>
+                    {(docLesson.beats[activeCue.beatIdx]?.introduces?.length ?? 0) > 0 && (
+                      <div className="zen-focus-foot-terms">
+                        {docLesson.beats[activeCue.beatIdx].introduces.map((term) => (
+                          <span key={term} className="zen-focus-term-pill">{term}</span>
+                        ))}
+                      </div>
+                    )}
+                  </aside>
+                )}
               </div>
             ) : isConceptIntro && mathSeminar.beats[0]?.conceptIntro ? (
               <div className="zen-concept-card" ref={blackboardFocusRef}>
@@ -1238,7 +1342,7 @@ export function DigitalLectureBoard({
 
           {/* RIGHT GOLDEN COLUMN (~38.2% width): TOP 61.8% VISUAL AID + BOTTOM 38.2% PROFESSOR & Q&A */}
           <div className="zen-right-column">
-            {/* ZONE 2 (TOP-RIGHT SECONDARY GOLDEN RECTANGLE): PURE LIVING VISUAL */}
+            {/* ZONE 2 (TOP-RIGHT SECONDARY GOLDEN RECTANGLE): PURE LIVING VISUAL OR CONSTRUCTIVE DRILL */}
             <div className="zen-visual-zone" aria-label="輔助動態視覺">
               {predict ? (
                 <PredictCard key={predict.id} predict={predict} answered={guessed[predict.id] !== undefined}
@@ -1247,6 +1351,21 @@ export function DigitalLectureBoard({
                     setGuessed((g) => ({ ...g, [predict.id]: closeness }));
                     onPredict?.(predict.id, closeness);
                   }} />
+              ) : pedagogyOpen && activePedagogyBeat ? (
+                <PedagogyStage
+                  key={activePedagogyBeat.id}
+                  beat={activePedagogyBeat}
+                  takeaway={
+                    courseKind === "doc" && docLesson.beats[activeCue.beatIdx]?.causalBridge
+                      ? docLesson.beats[activeCue.beatIdx].causalBridge
+                      : activeCue.takeaway
+                  }
+                  keywords={
+                    courseKind === "doc" && docLesson.beats[activeCue.beatIdx]?.introduces?.length
+                      ? docLesson.beats[activeCue.beatIdx].introduces
+                      : [activeCue.heading]
+                  }
+                />
               ) : courseKind === "doc" ? (
                 <div className="zen-visual-canvas-box">
                   <DocSchematicVisual
@@ -1595,6 +1714,13 @@ export function DigitalLectureBoard({
             </div>
           </div>
         </section>
+      )}
+      {tocOpen && (
+        <MasterTocPanel
+          initialDomain={districtId}
+          onClose={() => setTocOpen(false)}
+          onOpenLesson={handleOpenV2Lesson}
+        />
       )}
     </main>
   );

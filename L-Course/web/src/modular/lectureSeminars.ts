@@ -1,3 +1,4 @@
+import type { PedagogyMoveId } from "../../../contracts/types";
 import { campus } from "./campus";
 import type { SourceRef } from "./lessonAdapter";
 import type { LivingEquationLesson } from "./livingEquationEngine";
@@ -81,6 +82,11 @@ export interface DocSeminarBeat {
   introduces: string[];
   /** The passage it comes from; a written lesson without one says 教授補充. */
   source?: SourceRef | null;
+  /** Optional M3 constructive teaching move pair for this beat. */
+  movePrimary?: PedagogyMoveId;
+  moveFallback?: PedagogyMoveId;
+  /** Why this passage is worth reading firsthand (spoken by professor, or 1-line hint when muted). */
+  whyReadFirsthand?: string;
 }
 
 export interface DocSeminarLesson {
@@ -684,11 +690,17 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
 };
 
 /**
- * Built-in rich Line-by-Line Original Docs & Review Paper Seminars (instant offline availability,
- * seamlessly augmented with ALL 24 live pack stages from GET /api/lecture/pack-lessons!).
+ * Built-in Line-by-Line Original Docs & Review Paper Seminars (instant offline availability,
+ * seamlessly augmented with pack stages from GET /api/lecture/pack-lessons and any optional
+ * supplemental `campus.docSeminars` loaded from `/api/packs/campus.json`!).
  */
+function supplementalCampusSeminars(): DocSeminarLesson[] {
+  return Array.isArray(campus.docSeminars) ? campus.docSeminars : [];
+}
+
 export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
   ...campus.lessons,
+  ...supplementalCampusSeminars(),
   {
     id: "doc-paper-robotics-control-survey",
     packId: "review-paper",
@@ -760,6 +772,28 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
   },
 ];
 
+const VALID_PEDAGOGY_MOVES = new Set<PedagogyMoveId>([
+  "keyword-decode",
+  "variable-intro",
+  "stepwise-derivation",
+  "faded-worked-example",
+  "living-equation-tune",
+  "spotlight-reading",
+  "predict-before-reveal",
+  "misconception-bug-hunt",
+  "causal-system-puzzle",
+  "controlled-ab-experiment",
+  "architecture-tradeoff-debate",
+  "fault-triage-triad",
+  "evolution-timeline",
+  "feynman-teachback",
+]);
+
+function asPedagogyMove(raw: unknown): PedagogyMoveId | undefined {
+  if (typeof raw !== "string") return undefined;
+  return VALID_PEDAGOGY_MOVES.has(raw as PedagogyMoveId) ? (raw as PedagogyMoveId) : undefined;
+}
+
 /** Map backend /api/lecture/pack-lessons JSON into DocSeminarLesson[] cleanly */
 export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
   if (!payload || typeof payload !== "object") return [];
@@ -804,6 +838,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
         summary: "本節小結",
         motivation: "起源與痛點",
       };
+      const explicitTakeaway = typeof turn.takeaway === "string" && turn.takeaway.trim() ? turn.takeaway.trim() : null;
       return {
         id: String(turn.id ?? `turn-${idx + 1}`),
         speakerName,
@@ -811,7 +846,7 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
         heading: `第 ${idx + 1} 段 · ${monTitle}`,
         causalBridge: String(turn.causalBridge ?? ""),
         // the way from one idea to the next is not a note
-        takeaway: rawKind.toLowerCase() === "transition" || !turn.monitorTitle ? "" : String(turn.text ?? ""),
+        takeaway: rawKind.toLowerCase() === "transition" || !turn.monitorTitle ? "" : (explicitTakeaway ?? String(turn.text ?? "")),
         professorVoice: String(turn.text ?? ""),
         monitorTitle: monTitle,
         monitorCode: String(turn.monitorCode ?? obj.initialMonitorCode ?? ""),
@@ -819,6 +854,9 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
           ? turn.highlightLines.map((n) => Number(n)).filter((n) => Number.isFinite(n))
           : [],
         introduces: Array.isArray(turn.introduces) ? turn.introduces.map(String) : [],
+        movePrimary: asPedagogyMove(turn.movePrimary),
+        moveFallback: asPedagogyMove(turn.moveFallback),
+        whyReadFirsthand: typeof turn.whyReadFirsthand === "string" && turn.whyReadFirsthand.trim() ? turn.whyReadFirsthand.trim() : undefined,
       };
     });
 
@@ -853,6 +891,15 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
       quizzes,
       predictions: guessesOf(String(obj.id ?? ""), quizzes),
     });
+  }
+
+  // Merge any optional supplemental v2 seminars provided by the active pack's campus.json
+  const seen = new Set(out.map((d) => d.id));
+  for (const sup of supplementalCampusSeminars()) {
+    if (!seen.has(sup.id)) {
+      out.push(sup);
+      seen.add(sup.id);
+    }
   }
   return out;
 }

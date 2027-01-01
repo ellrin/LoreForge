@@ -1,0 +1,93 @@
+{
+  "schema": "lore.course.program/2",
+  "id": "prog-template-example",
+  "version": 1,
+  "title": "範例學程（螺旋建構式結構範本）",
+  "domain": "template-example",
+  "goal": "示範雙層課程骨架、14 招建構式教學節奏、跨館派課與防洗版寫回固定鍵",
+  "isLargeDomain": false,
+  "courses": [
+    {
+      "id": "template-spiral-01",
+      "title": "範例螺旋課",
+      "mode": "spiral",
+      "domainTags": ["theory-seminar", "compute-cluster"],
+      "prereqCourseIds": [],
+      "bridgePages": [
+        {
+          "bridgeId": "bridge-template-prereq",
+          "topicZh": "前置基礎一頁速查",
+          "whyNeededNow": "將遠基礎壓縮為一頁速查卡，不阻塞主幹入門。",
+          "onePageEssence": [
+            "先釐清問題邊界與核心不變量",
+            "完成實作建構後再進入排錯與權衡"
+          ],
+          "targetFutureDistrictId": "k8s-campaign"
+        }
+      ],
+      "keywords": [
+        {
+          "id": "tpl-kw-1",
+          "term": "宣告式狀態",
+          "summary": "描述期望狀態，由控制器持續比對並收斂",
+          "essential": true
+        },
+        {
+          "id": "tpl-kw-2",
+          "term": "閉迴路回授",
+          "summary": "依據觀測誤差即時修正輸出",
+          "essential": true
+        }
+      ],
+      "chapters": [
+        {
+          "id": "tpl-ch-1",
+          "title": "第一螺旋：概念、實作與排錯",
+          "goal": "完整走過理解、動手與排錯三階段",
+          "sections": [
+            {
+              "id": "tpl-s-1",
+              "title": "核心詞彙與動機",
+              "summary": "從真實痛點引入宣告式狀態",
+              "keywordIds": ["tpl-kw-1"]
+            },
+            {
+              "id": "tpl-s-2",
+              "title": "最小原型與排錯驗證",
+              "summary": "組裝最小迴圈並透過觀測訊號排除異常",
+              "keywordIds": ["tpl-kw-2"]
+            }
+          ]
+        }
+      ],
+      "lessons": [
+        {
+          "id": "tpl-l1",
+          "title": "核心詞彙解碼",
+          "mode": "concept",
+          "movePrimary": "keyword-decode",
+          "moveFallback": "spotlight-reading",
+          "sectionIds": ["tpl-s-1"],
+          "keywordIds": ["tpl-kw-1"],
+          "prereqs": [],
+          "facilityId": "digital-lecture-hall",
+          "status": "skeleton",
+          "tags": ["theory-seminar"]
+        },
+        {
+          "id": "tpl-l2",
+          "title": "動手組裝與排錯驗證",
+          "mode": "build",
+          "movePrimary": "faded-worked-example",
+          "moveFallback": "causal-system-puzzle",
+          "sectionIds": ["tpl-s-2"],
+          "keywordIds": ["tpl-kw-2"],
+          "prereqs": ["tpl-l1"],
+          "facilityId": "supercompute-datacenter",
+          "status": "skeleton",
+          "tags": ["compute-cluster"]
+        }
+      ]
+    }
+  ]
+}

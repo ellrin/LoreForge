@@ -72,7 +72,11 @@
         3,
         4,
         5
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "keyword-decode",
+      "moveFallback": "spotlight-reading",
+      "takeaway": "要把期望狀態寫成方便閱讀與修改的純文字檔，系統標準採用 YAML（副檔名通常為 `.yaml`）。"
     },
     {
       "id": "d2",
@@ -94,7 +98,11 @@
         2,
         3,
         5
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "misconception-bug-hunt",
+      "moveFallback": "predict-before-reveal",
+      "takeaway": "既然縮排直接決定了誰屬於誰，YAML 對縮排字元有硬性規定：只允許使用空格縮排（業界慣例統一用兩格空白），禁止混用 Tab 鍵。"
     },
     {
       "id": "d3",
@@ -114,7 +122,11 @@
       "monitorCode": "apiVersion: v1     # 告訴 kube-apiserver 使用哪個規格版本",
       "highlightLines": [
         1
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "faded-worked-example",
+      "moveFallback": "causal-system-puzzle",
+      "takeaway": "不管你要建立什麼資源，一份合法的 `.yaml` 檔案都由四個頂層欄位起手。"
     },
     {
       "id": "d4",
@@ -134,7 +146,11 @@
       "monitorCode": "apiVersion: v1\nkind: SampleResource   # 宣告要建立的資源類型（此處以範例資源類型示意）",
       "highlightLines": [
         2
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "variable-intro",
+      "moveFallback": "living-equation-tune",
+      "takeaway": "第二個頂層欄位是 `kind:`，用來宣告你想建立的資源類型。"
     },
     {
       "id": "d5",
@@ -155,7 +171,11 @@
       "highlightLines": [
         3,
         4
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "stepwise-derivation",
+      "moveFallback": "faded-worked-example",
+      "takeaway": "第三個頂層欄位是 `metadata:`，專門放這份資源本身的身份資訊，例如它的名稱 `name` 以及其他附加標記。"
     },
     {
       "id": "d6",
@@ -176,7 +196,11 @@
       "highlightLines": [
         5,
         6
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "causal-system-puzzle",
+      "moveFallback": "faded-worked-example",
+      "takeaway": "第四個頂層欄位是 `spec:`（規格），用來具體寫下你希望這份資源達到的期望狀態。"
     },
     {
       "id": "d7",
@@ -198,7 +222,11 @@
       "highlightLines": [
         2,
         4
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "predict-before-reveal",
+      "moveFallback": "misconception-bug-hunt",
+      "takeaway": "仔細看這份 YAML 檔：裡面沒有寫「如果不存在就新增、如果存在就改某一行」之類的步驟，只寫出你最終想要的狀態。"
     },
     {
       "id": "d8",
@@ -219,7 +247,11 @@
       "highlightLines": [
         1,
         3
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "controlled-ab-experiment",
+      "moveFallback": "living-equation-tune",
+      "takeaway": "要把 YAML 檔送進系統，初學者常先看到 `kubectl create`。"
     },
     {
       "id": "d9",
@@ -242,7 +274,11 @@
         1,
         2,
         3
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "faded-worked-example",
+      "moveFallback": "causal-system-puzzle",
+      "takeaway": "為了真正發揮聲明式的優勢，日常一律改用 `kubectl apply`。"
     },
     {
       "id": "d10",
@@ -264,7 +300,12 @@
       "highlightLines": [
         1,
         2
-      ]
+      ],
+      "facilityId": "dept-csie",
+      "movePrimary": "spotlight-reading",
+      "moveFallback": "keyword-decode",
+      "takeaway": "由此就能推導出工程團隊都偏愛 `kubectl apply` 的原因：它具備「冪等（idempotent）」特性。",
+      "whyReadFirsthand": "直接對照 create 與 apply 重複執行時的行為，歸納出核心操作結論。"
     },
     {
       "id": "d11",
@@ -302,7 +343,10 @@
             "sceneAction": "healthy-pod"
           }
         ]
-      }
+      },
+      "facilityId": "dept-csie",
+      "movePrimary": "misconception-bug-hunt",
+      "moveFallback": "predict-before-reveal"
     },
     {
       "id": "d12",
@@ -315,7 +359,10 @@
       ],
       "causalBridge": "確認概念已穩固，進入動手檢視四大欄位與比較衝突／套用的實作階段。",
       "text": "概念都接上了。接下來我們實際看一次四個頂層欄位、體驗一次 `create` 的衝突錯誤，最後用聲明式的 `apply` 乾淨收尾。",
-      "sceneAction": "stage-overview"
+      "sceneAction": "stage-overview",
+      "facilityId": "dept-csie",
+      "movePrimary": "feynman-teachback",
+      "moveFallback": "misconception-bug-hunt"
     }
   ],
   "handCardIds": [
@@ -601,5 +648,9 @@
         "note": "聲明式 apply 僅套用差異，重複執行結果一致"
       }
     ]
-  }
+  },
+  "facilityId": "dept-csie",
+  "lessonMode": "build",
+  "movePrimary": "faded-worked-example",
+  "moveFallback": "causal-system-puzzle"
 }

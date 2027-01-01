@@ -1,6 +1,13 @@
+import {
+  CharacterStudioPanel,
+  loadSavedAppearance,
+  saveAppearance,
+  type CharacterAppearance,
+} from "./character";
 import type { SceneProximityTarget } from "./CampusAtmosphere";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import type { DistrictBlueprint, FixtureAnchor, LayoutPreset } from "../../../contracts/types";
+import type { DistrictBlueprint, EchoSceneContext, FixtureAnchor, LayoutPreset } from "../../../contracts/types";
+import { EchoInlineAsk, useEchoFocusContext } from "./EchoInlineAsk";
 import {
   CreateCourseModal,
   DeleteDistrictModal,
@@ -11,6 +18,7 @@ import {
 } from "./AcademyViews";
 import { computeFrontierHexes, ensureDistrictCoords, type HexCoord } from "./academyMapLayout";
 import {
+  COURSE_TEMPLATES,
   DEFAULT_DISTRICTS,
   fetchDistrictBlueprint,
   type DistrictOption,
@@ -20,7 +28,9 @@ import { moodOf, PLAIN, setLook, type Look } from "./look";
 import { AddModal } from "./AddModal";
 import { api, messageOf } from "./api";
 import { BayMissionDrawer, type DiagnosisState } from "./BayMissionDrawer";
-import { CampusStreetScene, type CampusFacilityId } from "./CampusStreetScene";
+import { CampusMinimap } from "./CampusMinimap";
+import { CourseSwitcher } from "./CourseSwitcher";
+import { CampusStreetScene, type CampusFacilityId, type CampusPlayerTelemetry } from "./CampusStreetScene";
 import { conceptsOf, conceptsOfLesson } from "./concepts";
 import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
 import { DigitalLectureBoard, type Telling } from "./DigitalLectureBoard";
@@ -38,7 +48,7 @@ import {
 import { toSeminar, type Lesson } from "./lessonAdapter";
 import type { DocSeminarLesson } from "./lectureSeminars";
 import type { ModularWorldScene } from "./ModularWorldScene";
-import { TemplateFacilityScene } from "./TemplateFacilityScene";
+import { TemplateFacilityScene, type InteriorInspectionAngle } from "./TemplateFacilityScene";
 import { RoboticsFoundryScene } from "./RoboticsFoundryScene";
 import {
   ROBOTICS_BAYS,
@@ -58,12 +68,20 @@ import {
   type QuestStepAction,
 } from "./rpgData";
 import {
+  backupAndMigrateLegacyProgress,
   buildResolvedQuests,
-  courseSites, learnedHalls,
+  courseSites,
+  hydrateBackendCourseSteps,
   isBayMainCleared,
+  learnedHalls,
   resolveCoursePlan,
   resolveObjective,
 } from "./objectiveResolver";
+import {
+  computeCourseRoadLighting,
+  findBuildingSpec,
+  sceneViewForBuilding,
+} from "./roadGraph";
 import { BUILDING_STAGES, type TacticalStepDef } from "./stageCatalog";
 import { useMarginNotes } from "./useMarginNotes";
 import { useWorld, type Command } from "./useWorld";
@@ -122,8 +140,63 @@ const ROBOTICS_STEPS: TacticalStepDef[] = [
 ];
 
 type AppView = "home" | "map" | "street" | "datacenter" | "robotics" | "lecture" | "homebase" | "template" | "district";
-type OverlayMode = "none" | "add" | "archive" | "station" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo";
+type OverlayMode = "none" | "add" | "archive" | "station" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo" | "settings";
+type SettingsTab = "character" | "controls" | "theme";
 type TimePhase = "morning" | "afternoon" | "dusk" | "night";
+
+interface LoreThemeDef {
+  id: string;
+  name: string;
+  dark: boolean;
+  sw: [string, string, string, string];
+}
+
+const LORE_THEMES: LoreThemeDef[] = [
+  { id: "hacker", name: "駭客終端", dark: true, sw: ["#121712", "#16c94d", "#39ff6a", "#a8ffbc"] },
+  { id: "amber", name: "琥珀終端", dark: true, sw: ["#1c1a16", "#ff8a1f", "#ffb000", "#ffd98a"] },
+  { id: "ice", name: "冰晶藍", dark: true, sw: ["#172028", "#2fb2e6", "#5ce1ff", "#b8f2ff"] },
+  { id: "ultraviolet", name: "紫外線", dark: true, sw: ["#1b1530", "#8c5cff", "#ae7aff", "#dcc8ff"] },
+  { id: "redalert", name: "紅色警戒", dark: true, sw: ["#1d1517", "#e8323f", "#ff4752", "#ffa3a8"] },
+  { id: "neon", name: "霓虹夜市", dark: true, sw: ["#161731", "#ff3fb4", "#2de2e6", "#ffd23f"] },
+  { id: "shibuya", name: "澀谷雨夜", dark: true, sw: ["#151c26", "#ff5fa2", "#4fd8ff", "#a98cff"] },
+  { id: "hongkong", name: "香港霓虹", dark: true, sw: ["#122220", "#ff5147", "#2ee6a6", "#ffc845"] },
+  { id: "synthwave", name: "落日合成", dark: true, sw: ["#1e1329", "#ff8a3d", "#ff4fa0", "#b691ff"] },
+  { id: "aurora", name: "極光", dark: true, sw: ["#121b2a", "#4cf5a8", "#46c8ff", "#d58cff"] },
+  { id: "lavender", name: "薰衣草", dark: false, sw: ["#ebe7f6", "#b7abdb", "#6f4fd0", "#5232ad"] },
+  { id: "lemon", name: "檸檬塔", dark: false, sw: ["#faf2d2", "#ffdf5e", "#f5c518", "#e9a200"] },
+  { id: "mint", name: "薄荷", dark: false, sw: ["#e2f3eb", "#9eccb5", "#0b7a5d", "#08604a"] },
+  { id: "blueberry", name: "藍莓", dark: false, sw: ["#e3e8f6", "#a6b3db", "#3a4bb0", "#2a3888"] },
+  { id: "strawberry", name: "草莓", dark: false, sw: ["#f9e4ea", "#d9a2b4", "#c8254f", "#9c1a3c"] },
+  { id: "giftbox", name: "甜點禮盒", dark: false, sw: ["#f8efe4", "#e0457b", "#3ec7a0", "#f5c518"] },
+  { id: "peachlavender", name: "蜜桃薰衣草", dark: false, sw: ["#fae7da", "#ff8a5c", "#9b7fe6", "#e86a9e"] },
+  { id: "sakuramatcha", name: "櫻花抹茶", dark: false, sw: ["#f5eaee", "#f08cae", "#8dba4a", "#8c4f42"] },
+  { id: "blueberrylemon", name: "藍莓檸檬", dark: false, sw: ["#e6ebf7", "#4a5fd0", "#f5c518", "#a462d4"] },
+  { id: "caramelpistachio", name: "焦糖開心果", dark: false, sw: ["#f2e7d6", "#d68b3a", "#93c572", "#cf6f84"] },
+];
+
+const LORE_THEME_MAP = new Map(LORE_THEMES.map((t) => [t.id, t]));
+const WALK_SPEED_STORAGE_KEY = "lcourse.walkSpeed.v1";
+const DEFAULT_WALK_SPEED = 2.8;
+
+function readInitialLoreThemeId(): string {
+  try {
+    const domId = document.documentElement.dataset.theme;
+    if (domId && LORE_THEME_MAP.has(domId)) return domId;
+    const raw = window.localStorage.getItem("lore.theme");
+    const parsed = raw ? (raw.startsWith("\"") ? JSON.parse(raw) : raw) : null;
+    if (typeof parsed === "string" && LORE_THEME_MAP.has(parsed)) return parsed;
+  } catch { /* ignore storage errors */ }
+  return "ice";
+}
+
+function readInitialWalkSpeed(): number {
+  try {
+    const raw = window.localStorage.getItem(WALK_SPEED_STORAGE_KEY);
+    const n = raw ? Number(raw) : NaN;
+    if (Number.isFinite(n) && n >= 1.0 && n <= 4.0) return Number(n.toFixed(1));
+  } catch { /* ignore storage errors */ }
+  return DEFAULT_WALK_SPEED;
+}
 
 interface PendingReward {
   id: string;
@@ -143,6 +216,9 @@ declare global {
       setLayout: (layout: LayoutPreset) => void;
       setDistrict: (id: string) => void;
       setTheme: (dark: boolean) => void;
+      setLoreTheme: (themeId: string) => void;
+      openSettings: (open: boolean, tab?: SettingsTab) => void;
+      setWalkSpeed: (mult: number) => void;
       setTimePhase: (phase: TimePhase) => void;
       openQuest: (open: boolean) => void;
       openReview: (open: boolean) => void;
@@ -160,7 +236,12 @@ declare global {
       openLecture: (topicId?: string, focusBoard?: boolean) => void;
       setLectureFocused: (focused: boolean) => void;
       walkToLecturePodium: (professorId?: string) => void;
-      walkToFacility: (facilityId: CampusFacilityId | "template") => void;
+      walkToFacility: (facilityId: string) => void;
+      enterBuilding: (buildingId: string) => void;
+      inspectTemplateInterior: (buildingId: string) => void;
+      focusBuildingExterior: (buildingId: string) => boolean;
+      setInteriorCamera: (angle: InteriorInspectionAngle | null) => void;
+      getGeometryDiagnostics: () => unknown;
       getState: () => unknown;
     };
   }
@@ -234,15 +315,83 @@ export function ModularApp() {
   const lectureSceneRef = useRef<LectureHallScene | null>(null);
   const templateHostRef = useRef<HTMLDivElement | null>(null);
   const templateSceneRef = useRef<TemplateFacilityScene | null>(null);
-  const streetSpawnFacilityRef = useRef<CampusFacilityId | "template" | undefined>(undefined);
+  const streetSpawnFacilityRef = useRef<string | undefined>(undefined);
   const districtIdRef = useRef("k8s-campaign");
+
+  // Run M0 one-time legacy progress backup & exact-ID normalization before reading stored progress
+  useMemo(() => {
+    try {
+      backupAndMigrateLegacyProgress(window.localStorage);
+    } catch { /* non-browser or restricted storage */ }
+  }, []);
 
   const [view, setView] = useState<AppView>("home");
   const [nearFacilityId, setNearFacilityId] = useState<CampusFacilityId | null>(null);
+  const [activeBuildingId, setActiveBuildingId] = useState<string | null>(null);
+  const [backendStepsRev, setBackendStepsRev] = useState(0);
+  const [playerTelemetry, setPlayerTelemetry] = useState<CampusPlayerTelemetry>({
+    x: 0,
+    z: 1.4,
+    yaw: Math.PI,
+    nearBuildingId: null,
+  });
   const [districts, setDistricts] = useState<DistrictOption[]>(loadInitialDistricts);
   const [districtId, setDistrictId] = useState<string>(() => loadInitialDistricts()[0]?.id ?? "k8s-campaign");
-  const [darkMode, setDarkMode] = useState(true);
-  const [timePhase, setTimePhase] = useState<TimePhase>("night");
+  const [themeId, setThemeId] = useState<string>(readInitialLoreThemeId);
+  const lastDarkThemeRef = useRef<string>(LORE_THEME_MAP.get(readInitialLoreThemeId())?.dark ? readInitialLoreThemeId() : "ice");
+  const lastLightThemeRef = useRef<string>(!LORE_THEME_MAP.get(readInitialLoreThemeId())?.dark ? readInitialLoreThemeId() : "giftbox");
+  const darkMode = LORE_THEME_MAP.get(themeId)?.dark ?? true;
+  const [timePhase, setTimePhase] = useState<TimePhase>(() => (LORE_THEME_MAP.get(readInitialLoreThemeId())?.dark ?? true) ? "night" : "afternoon");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("character");
+  const [walkSpeed, setWalkSpeedState] = useState<number>(readInitialWalkSpeed);
+  const [characterAppearance, setCharacterAppearance] = useState<CharacterAppearance>(() => loadSavedAppearance());
+
+  const selectLoreTheme = useCallback((nextId: string, persist = true) => {
+    const def = LORE_THEME_MAP.get(nextId);
+    if (!def) return;
+    if (def.dark) lastDarkThemeRef.current = def.id;
+    else lastLightThemeRef.current = def.id;
+    setThemeId(def.id);
+    if (persist) {
+      try { window.localStorage.setItem("lore.theme", def.id); } catch { /* ignore */ }
+      const loreTheme = (window as unknown as { LoreTheme?: { choose?: (id: string) => void } }).LoreTheme;
+      if (loreTheme?.choose) {
+        loreTheme.choose(def.id);
+      } else {
+        void fetch("/api/theme", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ theme: def.id }),
+        }).catch(() => undefined);
+      }
+    }
+  }, []);
+
+  const setDarkMode = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setThemeId((currId) => {
+      const currDark = LORE_THEME_MAP.get(currId)?.dark ?? true;
+      const wantDark = typeof next === "function" ? next(currDark) : next;
+      if (wantDark === currDark) return currId;
+      const targetId = wantDark ? lastDarkThemeRef.current : lastLightThemeRef.current;
+      try { window.localStorage.setItem("lore.theme", targetId); } catch { /* ignore */ }
+      return targetId;
+    });
+  }, []);
+
+  const handleWalkSpeedChange = useCallback((mult: number) => {
+    const clamped = Math.max(1.0, Math.min(4.0, Number((Number.isFinite(mult) ? mult : DEFAULT_WALK_SPEED).toFixed(1))));
+    setWalkSpeedState(clamped);
+    try { window.localStorage.setItem(WALK_SPEED_STORAGE_KEY, String(clamped)); } catch { /* ignore */ }
+    streetSceneRef.current?.setWalkSpeedMultiplier(clamped);
+    window.dispatchEvent(new CustomEvent("lcourse-walk-speed", { detail: clamped }));
+  }, []);
+
+  const handleAppearanceChange = useCallback((next: CharacterAppearance) => {
+    setCharacterAppearance(next);
+    saveAppearance(next);
+    streetSceneRef.current?.applyAppearance(next);
+    window.dispatchEvent(new CustomEvent("lcourse-appearance", { detail: next }));
+  }, []);
 
   // v2 Shared Macro-Facility State (Supercompute Data Center + Robotics Foundry + Digital Lecture Hall + Home Base)
   const [dcBays, setDcBays] = useState<DataCenterBaySpec[]>(DATACENTER_BAYS);
@@ -287,6 +436,7 @@ export function ModularApp() {
   const [stationState, setStationState] = useState<{ busy: boolean; problem: string | null }>({ busy: false, problem: null });
   const [reviewScope, setReviewScope] = useState<string[] | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
+  const [echoInlineOpen, setEchoInlineOpen] = useState(false);
   /** When the lesson or mission in front of the learner was opened: its real time goes to L-Chron. */
   const openedAt = useRef(Date.now());
   const minutesSpent = () => Math.min(120, Math.round((Date.now() - openedAt.current) / 6000) / 10);
@@ -423,7 +573,19 @@ export function ModularApp() {
   const decodedTerms = useMemo(() => union(talkedTerms, [...DATACENTER_MISSIONS, ...ROBOTICS_MISSIONS]
     .filter((m) => completedDcStageIds.includes(m.stageId)).flatMap((m) => m.decodesTerms)), [talkedTerms, completedDcStageIds]);
 
-  const coursePlan = useMemo(() => resolveCoursePlan(activeDistrict, completedDcStageIds), [activeDistrict, completedDcStageIds]);
+  // Hydrate canonical course steps from backend (/api/courses/{id}/steps) whenever active course changes
+  useEffect(() => {
+    let alive = true;
+    void hydrateBackendCourseSteps(districtId).then((plan) => {
+      if (alive && plan) setBackendStepsRev((r) => r + 1);
+    });
+    return () => { alive = false; };
+  }, [districtId]);
+
+  const coursePlan = useMemo(
+    () => resolveCoursePlan(activeDistrict, completedDcStageIds),
+    [activeDistrict, completedDcStageIds, backendStepsRev],
+  );
   const selectedStation = coursePlan.templateStations.find(st => st.id === selectedStationId);
   const stationDone = !!selectedStation && completedDcStageIds.includes(selectedStation.stageId);
   const courseProgress = useMemo(
@@ -437,6 +599,32 @@ export function ModularApp() {
     () => resolveObjective(activeDistrict, view, courseProgress),
     [activeDistrict, view, courseProgress],
   );
+  const echoContext: EchoSceneContext = useMemo(() => {
+    const rawFacility = activeBuildingId ?? nearFacilityId ?? resolvedObjective.targetBuildingId;
+    const facilityName = rawFacility ? (findBuildingSpec(rawFacility)?.title ?? rawFacility) : null;
+    return {
+      scene: view,
+      facility: facilityName,
+      course: activeDistrict?.title ?? districtId,
+      lesson: view === "lecture" ? lectureTopicId : guest?.board.id ?? null,
+      step: resolvedObjective.stepId,
+      objective: resolvedObjective.stepLabel,
+      board: view === "lecture" && lectureFocused ? lectureTopicId : null,
+      error: stationState.problem ?? null,
+    };
+  }, [
+    view,
+    activeBuildingId,
+    nearFacilityId,
+    resolvedObjective,
+    activeDistrict,
+    districtId,
+    lectureTopicId,
+    guest,
+    lectureFocused,
+    stationState.problem,
+  ]);
+  useEchoFocusContext(echoContext, view !== "home");
   useEffect(() => {
     if (report && (overlay !== "none" || selectedBayId || resolvedObjective.inViewTarget?.id !== report.id)) {
       loreVoice.stop();
@@ -482,20 +670,64 @@ export function ModularApp() {
       .catch(() => undefined); // the mood of the field stays
   }, [districtId]);
 
-  // Sync dark/light theme across Home, Map, Data Center, Robotics Foundry, Lecture, HomeBase, and 3D scene
+  // Sync LoreForge 20-theme choice from shared /api/theme (private/shared/ui.toml) on mount & focus
+  useEffect(() => {
+    let alive = true;
+    const pullSharedTheme = () => {
+      void fetch("/api/theme", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { theme?: string } | null) => {
+          if (!alive || !data?.theme) return;
+          if (LORE_THEME_MAP.has(data.theme)) selectLoreTheme(data.theme, false);
+        })
+        .catch(() => undefined);
+    };
+    pullSharedTheme();
+    const onLoreTheme = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (id && LORE_THEME_MAP.has(id)) selectLoreTheme(id, false);
+    };
+    const onVisible = () => { if (!document.hidden) pullSharedTheme(); };
+    document.addEventListener("lore-theme", onLoreTheme);
+    window.addEventListener("focus", pullSharedTheme);
+    document.addEventListener("visibilitychange", onVisible);
+
+    // Also respect external direct data-theme changes (e.g. LoreTheme / tests)
+    const obs = new MutationObserver(() => {
+      const domId = document.documentElement.dataset.theme;
+      if (domId && LORE_THEME_MAP.has(domId)) {
+        const def = LORE_THEME_MAP.get(domId)!;
+        if (def.dark) lastDarkThemeRef.current = def.id;
+        else lastLightThemeRef.current = def.id;
+        setThemeId((prev) => (prev === domId ? prev : domId));
+      }
+    });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => {
+      alive = false;
+      document.removeEventListener("lore-theme", onLoreTheme);
+      window.removeEventListener("focus", pullSharedTheme);
+      document.removeEventListener("visibilitychange", onVisible);
+      obs.disconnect();
+    };
+  }, [selectLoreTheme]);
+
+  // Sync active LoreForge 20-theme across Home, Map, Data Center, Robotics Foundry, Lecture, HomeBase, and 3D scenes
   useEffect(() => {
     const root = document.documentElement;
+    const def = LORE_THEME_MAP.get(themeId) ?? LORE_THEME_MAP.get("ice")!;
     setLook(look);
-    root.dataset.theme = darkMode ? "ice" : "blueberry";
-    root.dataset.mode = darkMode ? "dark" : "light";
-    sceneRef.current?.applyTheme(darkMode);
-    streetSceneRef.current?.applyTheme(darkMode);
-    dcSceneRef.current?.applyTheme(darkMode);
-    robSceneRef.current?.applyTheme(darkMode);
-    lectureSceneRef.current?.applyTheme(darkMode);
-    templateSceneRef.current?.applyTheme(darkMode);
-    setTimePhase(darkMode ? "night" : "afternoon");
-  }, [darkMode, look]);
+    if (root.dataset.theme !== def.id) root.dataset.theme = def.id;
+    const modeStr = def.dark ? "dark" : "light";
+    if (root.dataset.mode !== modeStr) root.dataset.mode = modeStr;
+    sceneRef.current?.applyTheme(def.dark);
+    streetSceneRef.current?.applyTheme(def.dark);
+    dcSceneRef.current?.applyTheme(def.dark);
+    robSceneRef.current?.applyTheme(def.dark);
+    lectureSceneRef.current?.applyTheme(def.dark);
+    templateSceneRef.current?.applyTheme(def.dark);
+    setTimePhase(def.dark ? "night" : "afternoon");
+  }, [themeId, look]);
 
   useEffect(() => {
     const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
@@ -525,9 +757,9 @@ export function ModularApp() {
     }
   }, [districtId, activeStageKey, isRobotics]);
 
-  const exitToStreetFrom = (facilityId?: CampusFacilityId | "template") => {
+  const exitToStreetFrom = (facilityId?: string) => {
     setSelectedStationId(null);
-    streetSpawnFacilityRef.current = facilityId;
+    streetSpawnFacilityRef.current = facilityId === "template" ? (activeBuildingId ?? "template") : facilityId;
     setOverlay("none");
     setSelectedBayId(null);
     setMasterWalkState("idle");
@@ -542,6 +774,37 @@ export function ModularApp() {
     setOverlay(due.length > 0 ? "review" : "none");
   });
 
+  const enterCampusBuilding = useEffectEvent((buildingId: string) => {
+    const targetView = sceneViewForBuilding(buildingId);
+    setActiveBuildingId(buildingId);
+    setSelectedBayId(null);
+    setSelectedStationId(null);
+    setMasterWalkState("idle");
+    setArrivedMasterName(null);
+    if (targetView === "datacenter" || targetView === "robotics" || targetView === "homebase" || targetView === "lecture") {
+      openHall(targetView);
+      if (targetView === "lecture") {
+        setLectureReturnView("street");
+        setLectureFocused(false);
+        setNearProfessorId(null);
+      }
+      setView(targetView);
+    } else {
+      openHall("template");
+      setView("template");
+    }
+  });
+
+  const roadLighting = useMemo(
+    () =>
+      computeCourseRoadLighting(
+        [playerTelemetry.x, playerTelemetry.z],
+        coursePlan.buildingRouteIds,
+        resolvedObjective.targetBuildingId,
+      ),
+    [playerTelemetry.x, playerTelemetry.z, coursePlan.buildingRouteIds, resolvedObjective.targetBuildingId],
+  );
+
   // Mount Lore 3D Academy Campus Promenade ("street")
   useEffect(() => {
     if (view !== "street" || !streetHostRef.current) return;
@@ -551,20 +814,22 @@ export function ModularApp() {
         setOverlay("station");
       },
       onEnterArchive: () => setOverlay("archive"),
-      onEnterCustomFacility: () => {
-        openHall("template");
-        setSelectedStationId(null);
-        setView("template");
+      onEnterCustomFacility: (id) => {
+        enterCampusBuilding(id);
+      },
+      onEnterBuilding: (buildingId) => {
+        enterCampusBuilding(buildingId);
       },
       onEnterFacility: (fid) => {
         openHall(fid);
         setSelectedBayId(null);
         setMasterWalkState("idle");
         setArrivedMasterName(null);
-        if (fid === "datacenter") setView("datacenter");
-        else if (fid === "robotics") setView("robotics");
-        else if (fid === "homebase") setView("homebase");
+        if (fid === "datacenter") { setActiveBuildingId("supercompute-datacenter"); setView("datacenter"); }
+        else if (fid === "robotics") { setActiveBuildingId("robotics-foundry"); setView("robotics"); }
+        else if (fid === "homebase") { setActiveBuildingId("home-base"); setView("homebase"); }
         else if (fid === "lecture") {
+          setActiveBuildingId("digital-lecture-hall");
           setLectureReturnView("street");
           setLectureFocused(false);
           setNearProfessorId(null);
@@ -575,19 +840,27 @@ export function ModularApp() {
       onNearFacilityChange: (fid) => {
         setNearFacilityId(fid);
       },
+      onPlayerTelemetry: setPlayerTelemetry,
       onClickEcho: () => {
         setOverlay("echo");
       },
     });
     streetSceneRef.current = street;
     street.applyTheme(darkMode);
-    street.applyOutfitAccent(equippedOutfitId);
+    street.setWalkSpeedMultiplier(walkSpeed);
+    if (characterAppearance) street.applyAppearance(characterAppearance);
+    else street.applyOutfitAccent(equippedOutfitId);
+    street.setCourseRoadLighting(roadLighting, coursePlan.accentHex);
 
     return () => {
       street.dispose();
       streetSceneRef.current = null;
     };
   }, [view]);
+
+  useEffect(() => {
+    streetSceneRef.current?.setCourseRoadLighting(roadLighting, coursePlan.accentHex);
+  }, [view, roadLighting, coursePlan.accentHex]);
 
   useEffect(() => {
     const street = streetSceneRef.current;
@@ -653,14 +926,30 @@ export function ModularApp() {
   useEffect(() => {
     const hall = templateSceneRef.current;
     if (!hall) return;
+    const spec = activeBuildingId ? findBuildingSpec(activeBuildingId) ?? null : null;
+    const tplKind =
+      spec &&
+      (spec.templateId === "observation-lab" ||
+        spec.templateId === "immersion-street" ||
+        spec.templateId === "seminar-salon" ||
+        spec.templateId === "generic-seminar")
+        ? spec.templateId
+        : coursePlan.templateKind ?? "generic-seminar";
     const first = coursePlan.templateStations[0];
-    hall.loadTemplate(coursePlan.templateKind ?? "generic-seminar", coursePlan.templateStations, {
-      id: "tpl-scholar",
-      name: first?.npcName ?? coursePlan.defaultProfessorName,
-      role: first?.npcRole ?? "學院駐館導師",
-    }, coursePlan.accentHex, completedDcStageIds);
+    hall.loadTemplate(
+      tplKind,
+      coursePlan.templateStations,
+      {
+        id: "tpl-scholar",
+        name: first?.npcName ?? spec?.visualDiff.npcRoleLabel ?? coursePlan.defaultProfessorName,
+        role: first?.npcRole ?? spec?.title ?? "學院駐館導師",
+      },
+      spec?.visualDiff.accentHex ?? coursePlan.accentHex,
+      completedDcStageIds,
+      spec,
+    );
     if (selectedStationId) hall.walkToStation(selectedStationId);
-  }, [view, coursePlan]);
+  }, [view, coursePlan, activeBuildingId]);
 
   useEffect(() => {
     templateSceneRef.current?.updateCompletedStages(completedDcStageIds);
@@ -1433,9 +1722,51 @@ export function ModularApp() {
       setLayout: (l) => handleChangeDistrictLayout(districtId, l),
       setDistrict: (id) => {
         setSelectedStationId(null);
+        setDistricts((prev) => {
+          if (prev.some((d) => d.id === id)) return prev;
+          const tpl = COURSE_TEMPLATES.find((c) => c.id === id);
+          if (tpl) return ensureDistrictCoords([...prev, tpl]);
+          if (id === "kuberay-campaign") {
+            return ensureDistrictCoords([
+              ...prev,
+              {
+                id: "kuberay-campaign",
+                title: "KubeRay 分散式算力",
+                shortTitle: "KubeRay",
+                topicSummary: "CRD · Operator · RayCluster · GPU 節點",
+                domain: "systems",
+                defaultLayout: "linear-avenue",
+                accent: "#A3FF12",
+                buildings: [],
+              },
+            ]);
+          }
+          if (id === "physical-ai") {
+            return ensureDistrictCoords([
+              ...prev,
+              {
+                id: "physical-ai",
+                title: "Physical AI 跨域學程",
+                shortTitle: "Physical AI",
+                topicSummary: "基礎力學 · 控制理論 · 馬達致動 · 世界模型與機器人",
+                domain: "robotics",
+                defaultLayout: "branching-campus",
+                accent: "#F59E0B",
+                buildings: [],
+              },
+            ]);
+          }
+          return prev;
+        });
         setDistrictId(id);
       },
       setTheme: (d) => setDarkMode(d),
+      setLoreTheme: (id) => selectLoreTheme(id, true),
+      openSettings: (o, tab) => {
+        if (tab) setSettingsTab(tab);
+        setOverlay(o ? "settings" : "none");
+      },
+      setWalkSpeed: (mult) => handleWalkSpeedChange(mult),
       setTimePhase: (p) => handleChangeTimePhase(p),
       openQuest: (o) => setOverlay(o ? "quest" : "none"),
       openReview: (o) => setOverlay(o ? "review" : "none"),
@@ -1471,6 +1802,20 @@ export function ModularApp() {
       setLectureFocused: (focused) => setLectureFocused(focused),
       walkToLecturePodium: (profId) => lectureSceneRef.current?.walkToPodium(profId),
       walkToFacility: (fid) => streetSceneRef.current?.walkToFacility(fid),
+      enterBuilding: (buildingId) => enterCampusBuilding(buildingId),
+      inspectTemplateInterior: (buildingId) => {
+        setActiveBuildingId(buildingId);
+        setOverlay("none");
+        setSelectedStationId(null);
+        setView("template");
+      },
+      focusBuildingExterior: (buildingId) => streetSceneRef.current?.focusBuildingExterior(buildingId) ?? false,
+      setInteriorCamera: (angle) => templateSceneRef.current?.setInspectionCamera(angle),
+      getGeometryDiagnostics: () => ({
+        view,
+        street: streetSceneRef.current?.getGeometryDiagnostics() ?? null,
+        template: templateSceneRef.current?.getGeometryDiagnostics() ?? null,
+      }),
       getState: () => ({
         view,
         districts: districts.map((d) => ({ id: d.id, title: d.title, layout: d.defaultLayout })),
@@ -1554,7 +1899,7 @@ export function ModularApp() {
     </button>
   );
 
-  const proximityHud = overlay === "none" && (
+  const proximityHud = overlay === "none" && !echoInlineOpen && (
     report ? (
       <button type="button" className="hud-field-report" onClick={interact}>
         <strong>{report.name}</strong>
@@ -1661,6 +2006,14 @@ export function ModularApp() {
     <>
       {screen()}
       {panels}
+      {view !== "home" && (
+        <EchoInlineAsk
+          context={echoContext}
+          open={echoInlineOpen}
+          onOpenChange={setEchoInlineOpen}
+          onOralCourseCreated={(_pid, title) => setToast(`已透過 Echo 啟動「${title}」課程骨架`)}
+        />
+      )}
       {lookFor && (
         <LookModal district={lookFor} dark={darkMode} onApplied={(next) => setLooks((prev) => ({ ...prev, [lookFor.id]: next }))}
           onClose={() => { setLook(look); setLookFor(null); }} />
@@ -1669,6 +2022,157 @@ export function ModularApp() {
         <AddModal key={JSON.stringify([adding.reference, adding.field, adding.file?.name])} start={adding} onAdded={handleAdded} onCourse={handleNewCourse}
           onTemplate={view === "map" ? () => { setOverlay("none"); setCreateOpen(true); } : undefined}
           onClose={() => { setPendingTargetHex(null); setOverlay("none"); }} />
+      )}
+      {overlay === "settings" && (
+        <div
+          className="game-settings-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-label="遊戲設定與角色造型"
+          onClick={(e) => { if (e.target === e.currentTarget) setOverlay("none"); }}
+        >
+          <div className="game-settings-modal">
+            <header className="game-settings-head">
+              <div className="game-settings-title-wrap">
+                <h2 className="game-settings-title">遊戲設定 · 角色造型</h2>
+                <div className="game-settings-tabs" role="tablist" aria-label="設定分頁">
+                  <button
+                    type="button"
+                    role="tab"
+                    className="game-settings-tab"
+                    aria-selected={settingsTab === "character"}
+                    onClick={() => setSettingsTab("character")}
+                  >
+                    角色造型（捏臉・捏身材）
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="game-settings-tab"
+                    aria-selected={settingsTab === "controls"}
+                    onClick={() => setSettingsTab("controls")}
+                  >
+                    移動速度
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="game-settings-tab"
+                    aria-selected={settingsTab === "theme"}
+                    onClick={() => setSettingsTab("theme")}
+                  >
+                    外觀主題（20 套）
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="hud-btn hud-btn-quiet"
+                onClick={() => setOverlay("none")}
+              >
+                關閉
+              </button>
+            </header>
+
+            <div className={`game-settings-body${settingsTab === "character" ? " is-studio" : ""}`}>
+              {settingsTab === "character" && (
+                <CharacterStudioPanel
+                  appearance={characterAppearance}
+                  onChange={handleAppearanceChange}
+                  onClose={() => setOverlay("none")}
+                />
+              )}
+
+              {settingsTab === "controls" && (
+                <section className="settings-card">
+                  <div className="settings-card-head">
+                    <h3>角色移動速度倍率</h3>
+                    <span className="settings-speed-readout">{walkSpeed.toFixed(1)}×</span>
+                  </div>
+                  <div className="settings-slider-row">
+                    <span>1.0×</span>
+                    <input
+                      type="range"
+                      min={1.0}
+                      max={4.0}
+                      step={0.1}
+                      value={walkSpeed}
+                      aria-label="角色移動速度倍率"
+                      onChange={(e) => handleWalkSpeedChange(Number(e.target.value))}
+                    />
+                    <span>4.0×</span>
+                  </div>
+                  <div className="settings-speed-presets" role="group" aria-label="速度快捷預設">
+                    {[1.0, 2.0, 2.8, 3.5, 4.0].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className="settings-preset-btn"
+                        aria-pressed={Math.abs(walkSpeed - v) < 0.05}
+                        onClick={() => handleWalkSpeedChange(v)}
+                      >
+                        {v === 2.8 ? "2.8×（推薦）" : `${v.toFixed(1)}×`}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {settingsTab === "theme" && (
+                <section className="settings-card">
+                  <div className="settings-card-head">
+                    <h3>LoreForge 20 套共用外觀主題</h3>
+                    <span style={{ fontSize: 14, color: "var(--muted)" }}>
+                      目前：{LORE_THEME_MAP.get(themeId)?.name ?? themeId}
+                    </span>
+                  </div>
+                  <div>
+                    <div className="settings-theme-group-title">淺色主題（10 套）</div>
+                    <div className="settings-theme-grid">
+                      {LORE_THEMES.filter((t) => !t.dark).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className="settings-theme-btn"
+                          aria-pressed={themeId === t.id}
+                          onClick={() => selectLoreTheme(t.id, true)}
+                        >
+                          <span className="settings-theme-swatches" aria-hidden="true">
+                            {t.sw.map((c, idx) => (
+                              <span key={idx} className="settings-theme-swatch" style={{ background: c }} />
+                            ))}
+                          </span>
+                          <span>{t.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="settings-theme-group-title">深色主題（10 套）</div>
+                    <div className="settings-theme-grid">
+                      {LORE_THEMES.filter((t) => t.dark).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className="settings-theme-btn"
+                          aria-pressed={themeId === t.id}
+                          onClick={() => selectLoreTheme(t.id, true)}
+                        >
+                          <span className="settings-theme-swatches" aria-hidden="true">
+                            {t.sw.map((c, idx) => (
+                              <span key={idx} className="settings-theme-swatch" style={{ background: c }} />
+                            ))}
+                          </span>
+                          <span>{t.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+          </div>
+        </div>
       )}
       {(toast ?? world.notice) && (
         <button type="button" className="app-toast" role="status" onClick={() => setToast(null)}>{toast ?? world.notice}</button>
@@ -1689,6 +2193,7 @@ export function ModularApp() {
           onEnterMap={() => setView("map")}
           onContinue={continueToday}
           onOpenReview={() => setOverlay("review")}
+          onOpenSettings={() => setOverlay("settings")}
           onToggleTheme={() => setDarkMode((v) => !v)}
         />
       );
@@ -1720,6 +2225,7 @@ export function ModularApp() {
             }}
             onRequestLook={setLookFor}
             onRequestDelete={(d) => setDeleteTargetId(d.id)}
+            onOpenSettings={() => setOverlay("settings")}
             onToggleTheme={() => setDarkMode((v) => !v)}
           />
           {createOpen && (
@@ -1746,7 +2252,10 @@ export function ModularApp() {
   
     if (view === "street" || view === "template") {
       const inHall = view === "template";
-      const location = inHall ? coursePlan.templateFacilityTitle ?? "學科實驗館" : "Lore 學院大道";
+      const activeBuildingSpec = activeBuildingId ? findBuildingSpec(activeBuildingId) ?? null : null;
+      const location = inHall
+        ? activeBuildingSpec?.title ?? coursePlan.templateFacilityTitle ?? "學科實驗館"
+        : "Lore 大學城";
       const echoDestination = inHall ? "template" : nearFacilityId ?? coursePlan.primaryFacility;
       const followEcho = () => {
         setOverlay("none");
@@ -1755,13 +2264,25 @@ export function ModularApp() {
       };
       const FACILITY_TITLES: Record<string, string> = {
         datacenter: "超級運算機房",
-        lecture: "數位講堂",
-        robotics: "機器人全端工廠",
-        homebase: "主角的家",
+        lecture: "綜合講堂",
+        robotics: "Physical AI 館",
+        homebase: "宿舍",
       };
       return (
         <main className="modular-stage" aria-label={location}>
           <div className="modular-canvas-host" ref={inHall ? templateHostRef : streetHostRef} aria-label={`${location} 3D 場景`} />
+
+          {!inHall && overlay === "none" && (
+            <CampusMinimap
+              darkMode={darkMode}
+              playerX={playerTelemetry.x}
+              playerZ={playerTelemetry.z}
+              playerYaw={playerTelemetry.yaw}
+              accentHex={coursePlan.accentHex}
+              lighting={roadLighting}
+              onSelectBuilding={(bid) => streetSceneRef.current?.walkToFacility(bid)}
+            />
+          )}
   
           <div className="hud-top-left">
             <button
@@ -1780,7 +2301,11 @@ export function ModularApp() {
               {!inHall && activeDistrict && (
                 <>
                   <span className="hud-sep">·</span>
-                  <span className="hud-loc-sub">{activeDistrict.title}</span>
+                  <CourseSwitcher
+                    districts={districts}
+                    activeDistrict={activeDistrict}
+                    onSelect={(d) => handleEnterDistrict(d)}
+                  />
                 </>
               )}
             </header>
@@ -1799,6 +2324,9 @@ export function ModularApp() {
             </button>
             <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
               手冊
+            </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "settings"} onClick={() => toggleOverlay("settings")}>
+              設定
             </button>
             <span className="hud-divider" aria-hidden="true" />
             <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
@@ -2047,6 +2575,9 @@ export function ModularApp() {
             <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
               手冊
             </button>
+            <button type="button" className="hud-btn" aria-expanded={overlay === "settings"} onClick={() => toggleOverlay("settings")}>
+              設定
+            </button>
             <span className="hud-divider" aria-hidden="true" />
             <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
               {darkMode ? "切換淺色" : "切換深色"}
@@ -2160,6 +2691,14 @@ export function ModularApp() {
               onClick={() => toggleOverlay("manual")}
             >
               手冊
+            </button>
+            <button
+              type="button"
+              className="hud-btn"
+              aria-expanded={overlay === "settings"}
+              onClick={() => toggleOverlay("settings")}
+            >
+              設定
             </button>
             <span className="hud-divider" aria-hidden="true" />
             <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
@@ -2290,6 +2829,14 @@ export function ModularApp() {
             onClick={() => toggleOverlay("manual")}
           >
             手冊
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-expanded={overlay === "settings"}
+            onClick={() => toggleOverlay("settings")}
+          >
+            設定
           </button>
           <span className="hud-divider" aria-hidden="true" />
           <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>

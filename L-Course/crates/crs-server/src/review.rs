@@ -4,13 +4,16 @@
 //! first check the day after, so the first night is not lost.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use chrono::Local;
-use crs_core::learning::{ConceptRecord, same_term};
+use crs_core::learning::{
+    ConceptRecord, MAX_PENDING_CARDS_PER_LESSON, partition_lesson_brain_cards, same_term,
+};
 use crs_core::GameCommand;
 use lore_cards::Standing;
 use lore_cards::pending::{self, PendingDraft, PendingError};
@@ -18,6 +21,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{AppState, play};
+
+static LATEST_STANDINGS: OnceLock<Mutex<BTreeMap<String, Option<Standing>>>> = OnceLock::new();
+
+fn shared_standings() -> &'static Mutex<BTreeMap<String, Option<Standing>>> {
+    LATEST_STANDINGS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Latest L-Brain standings snapshot shared with `focus::CourseHost` and `/api/echo/ask`.
+pub fn latest_standings() -> BTreeMap<String, Option<Standing>> {
+    shared_standings().lock().unwrap().clone()
+}
+
+/// Update the shared standings snapshot (called after `sync` and in unit tests).
+pub fn publish_standings(map: &BTreeMap<String, Option<Standing>>) {
+    *shared_standings().lock().unwrap() = map.clone();
+}
 
 /// L-Deck asks every minute; L-Brain is asked again at most this often.
 const FRESH: Duration = Duration::from_secs(45);
@@ -75,8 +94,30 @@ pub async fn sync(st: &AppState, now: bool) {
         let mut c = st.standing.lock().unwrap();
         c.at = Some(Instant::now());
         c.by_term = words.iter().map(|w| w.to_lowercase()).zip(found.iter().cloned()).collect();
+        publish_standings(&c.by_term);
     }
-    let new: Vec<&(String, ConceptRecord)> = concepts.iter().zip(&found).filter(|((_, c), f)| f.is_none() && !c.sent && c.superseded_by.is_none()).map(|(c, _)| c).collect();
+    // Anti-spam rule: only checked concepts without an existing L-Brain card are eligible,
+    // capped at MAX_PENDING_CARDS_PER_LESSON (3) per sync; remainder wait for chapter-end batch.
+    let unchecked_filtered: Vec<ConceptRecord> = concepts
+        .iter()
+        .zip(&found)
+        .filter(|((_, c), f)| f.is_none() && c.check_passed && !c.sent && c.superseded_by.is_none())
+        .map(|((_, c), _)| c.clone())
+        .collect();
+    let (send_terms, defer_terms) =
+        partition_lesson_brain_cards(&unchecked_filtered, MAX_PENDING_CARDS_PER_LESSON);
+    let new: Vec<&(String, ConceptRecord)> = concepts
+        .iter()
+        .zip(&found)
+        .filter(|((_, c), f)| {
+            f.is_none()
+                && !c.sent
+                && c.check_passed
+                && c.superseded_by.is_none()
+                && send_terms.iter().any(|t| same_term(t, &c.card.term))
+        })
+        .map(|(c, _)| c)
+        .collect();
     let mut problem = None;
     let mut sent: Vec<String> = vec![];
     if !new.is_empty() {
@@ -85,12 +126,16 @@ pub async fn sync(st: &AppState, now: bool) {
             if drafts.iter().any(|x| same_term(&x.title, &c.card.term)) {
                 continue;
             }
+            let fixed_key = crs_core::learning::program_concept_key(
+                c.program_id.as_deref().unwrap_or(d),
+                &c.card.term,
+            );
             drafts.push(PendingDraft {
                 title: c.card.term.clone(),
                 kind: "concept".into(),
                 summary: c.card.summary.clone(),
                 body: body_of(c),
-                tags: vec![format!("course/{d}")],
+                tags: vec![format!("course/{d}"), fixed_key],
                 links: vec![],
                 source: format!("LoreCourse：{}", if c.card.source.is_empty() { d } else { &c.card.source }),
             });
@@ -113,6 +158,9 @@ pub async fn sync(st: &AppState, now: bool) {
                     c.card_id = found[i].as_ref().map(|s| s.id.clone());
                 }
                 c.sent |= sent.iter().any(|t| same_term(t, &c.card.term));
+                if defer_terms.iter().any(|t| same_term(t, &c.card.term)) && !c.sent {
+                    c.chapter_queued = true;
+                }
             }
         }
     });

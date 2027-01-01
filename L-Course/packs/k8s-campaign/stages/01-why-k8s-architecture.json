@@ -68,7 +68,11 @@
         2,
         3,
         4
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "evolution-timeline",
+      "moveFallback": "spotlight-reading",
+      "takeaway": "平常在單一台電腦跑一個程式很單純；但當伺服器變成十台、二十台，半夜某個程式異常中止或流量暴增，靠人逐台登入重啟根本來不及。"
     },
     {
       "id": "d2",
@@ -89,7 +93,11 @@
       "highlightLines": [
         1,
         5
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "keyword-decode",
+      "moveFallback": "spotlight-reading",
+      "takeaway": "當你把多台伺服器交給 Kubernetes 統一管理時，這一整群機器合起來稱為一個「叢集（Cluster）」。"
     },
     {
       "id": "d3",
@@ -110,7 +118,11 @@
       "highlightLines": [
         1,
         2
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "predict-before-reveal",
+      "moveFallback": "misconception-bug-hunt",
+      "takeaway": "在一個叢集裡面，機器會依職責分成兩種角色。"
     },
     {
       "id": "d4",
@@ -132,7 +144,11 @@
       "highlightLines": [
         2,
         3
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "faded-worked-example",
+      "moveFallback": "causal-system-puzzle",
+      "takeaway": "那真正把應用程式跑起來的機器呢？就是第二種角色——「工作節點（Worker Node）」。"
     },
     {
       "id": "d5",
@@ -153,7 +169,12 @@
       "highlightLines": [
         2,
         5
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "spotlight-reading",
+      "moveFallback": "keyword-decode",
+      "takeaway": "架構切出來了，但工程師平常怎麼跟叢集說話？答案是終端機工具 `kubectl`。",
+      "whyReadFirsthand": "分清楚叢集裡的兩種角色後，接著需要一個開發者用來對叢集下指令的工具。"
     },
     {
       "id": "d6",
@@ -175,7 +196,11 @@
         1,
         2,
         3
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "causal-system-puzzle",
+      "moveFallback": "faded-worked-example",
+      "takeaway": "這些 `kubectl` 請求不會直接連去工作節點，而是統一送到控制平面的總入口——`kube-apiserver`（常簡稱 apiserver）。"
     },
     {
       "id": "d7",
@@ -197,7 +222,11 @@
       "highlightLines": [
         1,
         3
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "misconception-bug-hunt",
+      "moveFallback": "predict-before-reveal",
+      "takeaway": "apiserver 本身不負責長期存放資料，它會把驗證通過的資訊寫進 `etcd`。"
     },
     {
       "id": "d8",
@@ -220,7 +249,11 @@
         1,
         2,
         4
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "variable-intro",
+      "moveFallback": "living-equation-tune",
+      "takeaway": "資料記好了，但叢集可能有好幾台工作節點，新任務到底該派給哪一台？這個判斷交給 `kube-scheduler`（常簡稱 scheduler）。"
     },
     {
       "id": "d9",
@@ -242,7 +275,11 @@
       "highlightLines": [
         2,
         3
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "stepwise-derivation",
+      "moveFallback": "faded-worked-example",
+      "takeaway": "排程決定完成後，最後一棒交給駐守在每台工作節點上的代理程式——`kubelet`。"
     },
     {
       "id": "d10",
@@ -265,7 +302,11 @@
         1,
         2,
         4
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "causal-system-puzzle",
+      "moveFallback": "faded-worked-example",
+      "takeaway": "把前面幾個元件串起來看，你會發現一個關鍵性質：使用者送進 apiserver 並寫入 `etcd` 的，其實是「希望叢集長成什麼樣子」——這稱為「期望狀態（desired state）」。"
     },
     {
       "id": "d11",
@@ -293,7 +334,12 @@
         3,
         4,
         5
-      ]
+      ],
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "spotlight-reading",
+      "moveFallback": "keyword-decode",
+      "takeaway": "因此，每次你在終端機送出一個新任務，都會走同一條「完整指令流」：`kubectl` 送請求給 `kube-apiserver` → 驗證後將期望狀態寫入 `etcd` → `kube-scheduler` 替任務挑好工作節點 → 目標節點上的 `kubelet` 偵測指派後實際啟動程式。",
+      "whyReadFirsthand": "由前面所有元件職責與期望狀態原則，整理出標準的完整指令流。"
     },
     {
       "id": "d12",
@@ -340,7 +386,10 @@
             "sceneAction": "kubectl-flow"
           }
         ]
-      }
+      },
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "misconception-bug-hunt",
+      "moveFallback": "predict-before-reveal"
     },
     {
       "id": "d13",
@@ -352,7 +401,10 @@
       ],
       "causalBridge": "觀念對齊後，準備透過操作指令實際檢查本機環境與指令流入口。",
       "text": "這樣一拆解就清楚多了：每個元件只管一件事，而且彼此都透過 `kube-apiserver` 溝通。接著我們直接用幾道查詢指令確認客戶端、本機叢集狀態與這條指令流的入口。",
-      "sceneAction": "stage-overview"
+      "sceneAction": "stage-overview",
+      "facilityId": "digital-lecture-hall",
+      "movePrimary": "feynman-teachback",
+      "moveFallback": "misconception-bug-hunt"
     }
   ],
   "handCardIds": [
@@ -647,5 +699,9 @@
         "note": "完整指令流：kubectl → apiserver → etcd → scheduler → kubelet"
       }
     ]
-  }
+  },
+  "facilityId": "digital-lecture-hall",
+  "lessonMode": "concept",
+  "movePrimary": "keyword-decode",
+  "moveFallback": "spotlight-reading"
 }
