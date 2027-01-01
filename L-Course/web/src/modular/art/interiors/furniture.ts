@@ -133,23 +133,30 @@ export function furniture(art: ReturnType<typeof artAssembly>,
   }
 
   function tier(x: number, z: number, rise: number, yaw: number) {
-    // Local +Z runs behind the seat. Turn each bank toward the board.
+    // Local +Z runs behind the seat. Grounded university amphitheater desk + 3 fixed seats.
     const sin = Math.sin(yaw), cos = Math.cos(yaw);
     function part(name: Parameters<typeof box>[0], w: number, h: number, d: number,
       u: number, y: number, v: number, pitch = 0) {
       shape("beam", name, w, h, d, x + cos*u + sin*v, rise+y, z - sin*u + cos*v, yaw, pitch);
     }
-    part("oak", 3.16, .057, .54, 0, .762, -.52);
-    part("walnut", 3.08, .06, .07, 0, .71, -.66);
-    for (const s of sides) part("steel", .058, .73, .084, s*1.36, .365, -.5);
+    // Solid oak writing surface + under-desk book shelf + full modesty apron
+    part("oak", 3.16, .062, .56, 0, .74, -.44);
+    part("walnut", 3.12, .50, .048, 0, .46, -.68);
+    part("slate", 2.98, .032, .26, 0, .56, -.52);
+    // Sturdy grounded side end-panels + steel base shoes + center stanchion resting on `rise`
+    for (const s of sides) {
+      part("walnut", .078, .71, .46, s * 1.48, .355, -.46);
+      part("steel", .10, .05, .54, s * 1.48, .025, -.46);
+    }
+    part("steel", .068, .71, .085, 0, .355, -.58);
     for (let i=-1;i<=1;i++) {
-      const u=i*1.04;
-      part("denim", .78, .115, .58, u, .48, .35);
-      part("denim", .79, .59, .12, u, .765, .64, .1);
+      const u=i*1.02;
+      part("denim", .76, .115, .56, u, .47, .26);
+      part("denim", .78, .58, .12, u, .75, .54, .1);
       for (const s of sides) {
-        part("steel", .048, .52, .065, u+s*.36, .26, .43);
-        part("steel", .04, .31, .04, u+s*.39, .54, .54);
-        part("oak", .066, .047, .41, u+s*.39, .71, .4);
+        part("steel", .052, .48, .072, u+s*.35, .24, .34);
+        part("steel", .044, .30, .044, u+s*.38, .53, .45);
+        part("oak", .066, .047, .40, u+s*.38, .70, .32);
       }
     }
   }

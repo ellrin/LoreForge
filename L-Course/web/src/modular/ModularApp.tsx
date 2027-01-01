@@ -2498,7 +2498,7 @@ export function ModularApp() {
               }
               secondaryBackLabel={guest || lectureReturnView === "street" ? "離開至學院大道" : "進入 3D 教室"}
               onSecondaryBack={() => {
-                if (guest) { leaveGuest(); setView("street"); return; }
+                if (guest) { leaveGuest(); exitToStreetFrom(activeBuildingId ?? undefined); return; }
                 if (lectureReturnView === "street") {
                   setLectureFocused(false);
                   exitToStreetFrom("lecture");

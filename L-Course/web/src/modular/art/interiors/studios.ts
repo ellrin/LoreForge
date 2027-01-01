@@ -27,9 +27,6 @@ function lecture(r: Room, professor: string) {
   box("desk", 0.62, 0.34, 0.034, 11.38, 1.41, 5.43);
   box("ice", 0.085, 0.042, 0.012, 11.38, 1.42, 5.452);
   lamp(10.77, 5.2, 1.213);
-  box("acoustic", 1.62, 0.26, 1.11, 18, 4.43, 13.4);
-  box("slate", 1.15, 0.22, 0.84, 18, 4.21, 13.4);
-  shape("round", "glass", 0.19, 0.13, 0.19, 18, 4.21, 12.95, 0, quarter);
   if (r.spec.id === "dept-math") instrument(r, 26.53, 5, 0.22);
   person("faculty", professor, 9.1, 6.04, 0.6, "professor", undefined, 0.22);
   box("walnut", 0.23, 1.38, 23, left + 0.68, 0.69, 12.1);
@@ -45,7 +42,7 @@ function lecture(r: Room, professor: string) {
       box("felt", i === 4 ? 7.68 : 10.88, rise, 2.4, 18 + s * (i === 4 ? 9.42 : 7.82), rise / 2, z);
       box("oak", 1.14, 0.035, 2.38, 18 + s * 12.69, rise + 0.0175, z);
       for (let j = i === 4 ? 1 : 0; j < 3; j++)
-        tier(18 + s * (4.04 + j * 3.21), z + 0.27 - j * j * 0.094, rise, s * j * 0.063);
+        tier(18 + s * (4.06 + j * 3.16), z + 0.14, rise, 0);
     }
   }
   footprint(right - 1, 12.1, 1.65, 23.6, false);
@@ -67,8 +64,8 @@ function lecture(r: Room, professor: string) {
   books(31.85, 1.14, 13.7);
   person("assistant", "課程助教", 32.92, 13.1, -1.3, "mentor");
   person("questions", "奕辰", 33.14, 14.77, -2.1, "student", "indigo");
-  person("aisle", "思妤", 12.16, 14.71, -1.32, "student", "linen");
-  person("east", "以安", 23.58, 14.59, 1.3, "student", "indigo");
+  person("aisle", "思妤", 14.3, 14.65, 1.15, "student", "linen");
+  person("east", "以安", 21.7, 14.65, -1.15, "student", "indigo");
   person("west", "品萱", 3.3, 14.2, 1.1, "student", "eecs-birch");
   person("notes", "承翰", 3.62, 15.66, -2.85);
 }

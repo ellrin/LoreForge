@@ -1138,7 +1138,8 @@ export class CampusStreetScene {
     const pos = site
       ? site.world(0, site.front + (site.spec ? DOOR_MAT.start + DOOR_MAT.depth + 1.4 : 2.6))
       : point(0, 1.4);
-    this.teleportForTest(pos.x, pos.y, site?.yaw ?? 0, 12.4, .32);
+    // Exiting a building faces outward (away from the doorway toward the boulevard); initial avenue spawn faces North.
+    this.teleportForTest(pos.x, pos.y, site?.yaw ?? 0, 12.4, .32, site ? site.yaw : undefined);
     if (site) this.exitGraceUntil = performance.now() + 650;
   }
 
@@ -1160,7 +1161,7 @@ export class CampusStreetScene {
     return true;
   }
 
-  public teleportForTest(x: number, z: number, yaw = 0, distance = 12.4, pitch = .32): void {
+  public teleportForTest(x: number, z: number, yaw = 0, distance = 12.4, pitch = .32, facing?: number): void {
     this.cancelInput();
     this.entered = undefined;
     this.entering = undefined;
@@ -1169,7 +1170,7 @@ export class CampusStreetScene {
     this.distance = clamp(distance, 6, 110);
     this.pitch = clamp(pitch, .16, 1.15);
     this.player.pos.copy(this.safePoint(point(x, z)));
-    this.player.facing = this.echo.facing = yaw + Math.PI;
+    this.player.facing = this.echo.facing = facing ?? yaw + Math.PI;
     this.echo.pos.copy(this.shoulder());
     for (const actor of [this.player, this.echo]) {
       actor.root.rotation.y = actor.facing;
